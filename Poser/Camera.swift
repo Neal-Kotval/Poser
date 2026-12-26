@@ -73,7 +73,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                                              guidePlacement: guidePlacement) }
             if let center = coach?.targetBox?.midX { targetX = center }
             pendingReading = nil
-            coachInstruction = nil
+            coachInstruction = shotSpec.map(CoachInstruction.start(for:))
             poseScore = nil
             outlineOverlap = nil
             coachEnabled = coach != nil
@@ -393,9 +393,8 @@ struct CameraScreen: View {
     let queueProgress: (current: Int, total: Int)?
     let embedded: Bool
     let isActive: Bool
-    let isGuideOverlayVisible: Bool
     let onCapture: (UIImage) -> Void
-    let onPoseGuide: (() -> Void)?
+    let onShotPlan: (() -> Void)?
     let onStartOver: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -405,7 +404,7 @@ struct CameraScreen: View {
     @State private var showReferencePreview = false
     @Binding var guidePlacement: PoseGuidePlacement
 
-    init(mode: Mode, recipe: ShotRecipe?, targetX: CGFloat, guidePlacement: Binding<PoseGuidePlacement>, targetPose: PoseSkeleton? = nil, shotGeometry: ShotGeometry? = nil, shotSpec: ShotSpec? = nil, referenceImage: UIImage? = nil, referenceTitle: String? = nil, queueProgress: (current: Int, total: Int)? = nil, embedded: Bool = false, isActive: Bool = true, isGuideOverlayVisible: Bool = false, onCapture: @escaping (UIImage) -> Void, onPoseGuide: (() -> Void)? = nil, onStartOver: (() -> Void)? = nil) {
+    init(mode: Mode, recipe: ShotRecipe?, targetX: CGFloat, guidePlacement: Binding<PoseGuidePlacement>, targetPose: PoseSkeleton? = nil, shotGeometry: ShotGeometry? = nil, shotSpec: ShotSpec? = nil, referenceImage: UIImage? = nil, referenceTitle: String? = nil, queueProgress: (current: Int, total: Int)? = nil, embedded: Bool = false, isActive: Bool = true, onCapture: @escaping (UIImage) -> Void, onShotPlan: (() -> Void)? = nil, onStartOver: (() -> Void)? = nil) {
         self.mode = mode
         self.recipe = recipe
         self.targetX = targetX
@@ -418,10 +417,77 @@ struct CameraScreen: View {
         self.queueProgress = queueProgress
         self.embedded = embedded
         self.isActive = isActive
-        self.isGuideOverlayVisible = isGuideOverlayVisible
         self.onCapture = onCapture
-        self.onPoseGuide = onPoseGuide
+        self.onShotPlan = onShotPlan
         self.onStartOver = onStartOver
+    }
+
+    private var coachBar: some View {
+        HStack(spacing: 10) {
+            if let instruction, instruction.kind.arrowCaption != nil {
+                EmptyView()
+            } else if let instruction {
+                Image(systemName: instruction.symbol)
+                    .font(.system(size: 19, weight: .semibold))
+                Text(instruction.text)
+                    .font(.system(size: 15, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Image(systemName: abs(camera.roll) < 3 ? "person.crop.rectangle" : "level")
+                    .font(.system(size: 19, weight: .medium))
+                Text(abs(camera.roll) < 3 ? (targetPose == nil ? camera.subjectHint : camera.poseHint)
+                     : "Straighten the phone")
+                    .font(.system(size: 15, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if instruction?.kind.arrowCaption == nil { Spacer(minLength: 0) }
+            if targetPose != nil || (shotSpec?.silhouette.count ?? 0) >= 3 {
+                VStack(spacing: 1) {
+                    Text("POSE")
+                        .font(.system(size: 8, weight: .bold))
+                        .tracking(0.5)
+                    Text(camera.poseScore.map { "\($0)%" } ?? "—")
+                        .font(.system(size: 15, weight: .bold))
+                        .monospacedDigit()
+                }
+                .accessibilityLabel(camera.poseScore.map { "Pose match \($0) percent" }
+                    ?? "Looking for pose match")
+            }
+            Button { showPose.toggle() } label: {
+                Image(systemName: showPose ? "eye.slash" : "eye")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(showPose ? "Hide pose" : "Show pose")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .poserGlass()
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, 18)
+    }
+
+    private var arrowLayer: some View {
+        let kind = instruction?.kind
+        return ZStack {
+            if let instruction {
+                CoachArrow(instruction: instruction, roll: camera.roll)
+                    .id(instruction.kind)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: kind)
+        // Feel the match without looking away from the subject.
+        .sensoryFeedback(.success, trigger: kind) { old, new in old != new && new == .hold }
+    }
+
+    private var instruction: CoachInstruction? {
+        #if DEBUG
+        // Launch with `-PoserCoachArrow stepBack` to see an arrow without a live camera.
+        if let kind = UserDefaults.standard.string(forKey: "PoserCoachArrow").flatMap(CoachInstruction.Kind.init(rawValue:)) {
+            return CoachInstruction(kind, kind.arrowCaption ?? kind.rawValue, symbol: "arrow.up")
+        }
+        #endif
+        return camera.coachInstruction
     }
 
     var body: some View {
@@ -441,8 +507,8 @@ struct CameraScreen: View {
                     CameraPreview(session: camera.session)
                         .ignoresSafeArea()
                 }
-                if showGrid && !isGuideOverlayVisible { ThirdsGrid().ignoresSafeArea() }
-                if showPose && mode == .guide && !isGuideOverlayVisible,
+                if showGrid { ThirdsGrid().ignoresSafeArea() }
+                if showPose && mode == .guide,
                    (shotSpec?.silhouette.count ?? 0) > 2 || targetPose != nil {
                     AdjustableCameraGuide(spec: shotSpec, pose: targetPose, targetX: targetX,
                                           frameAspect: camera.liveFrameAspect,
@@ -450,6 +516,7 @@ struct CameraScreen: View {
                                           placement: $guidePlacement)
                         .ignoresSafeArea()
                 }
+                if mode == .guide, recipe != nil { arrowLayer }
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "camera")
@@ -536,58 +603,21 @@ struct CameraScreen: View {
                                 .tracking(1)
                         }
                         Spacer(minLength: 0)
-                        Button { onPoseGuide?() } label: {
-                            Image(systemName: "figure.stand")
-                                .font(.system(size: 21, weight: .medium))
+                        Button { onShotPlan?() } label: {
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 19, weight: .medium))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                                 .poserGlass(interactive: true)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Open pose and camera setup")
+                        .accessibilityLabel("Open shot plan")
                     }
                     .padding(.horizontal, 18)
                 }
                 Spacer()
                 if mode == .guide, recipe != nil, camera.isReady {
-                    HStack(spacing: 10) {
-                        if let instruction = camera.coachInstruction {
-                            Image(systemName: instruction.symbol)
-                                .font(.system(size: 19, weight: .semibold))
-                            Text(instruction.text)
-                                .font(.system(size: 15, weight: .semibold))
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Image(systemName: abs(camera.roll) < 3 ? "person.crop.rectangle" : "level")
-                                .font(.system(size: 19, weight: .medium))
-                            Text(abs(camera.roll) < 3 ? (targetPose == nil ? camera.subjectHint : camera.poseHint)
-                                 : "Tilt \(Int(abs(camera.roll)))° to level")
-                                .font(.system(size: 15, weight: .medium))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        if targetPose != nil || (shotSpec?.silhouette.count ?? 0) >= 3 {
-                            VStack(spacing: 1) {
-                                Text("POSE")
-                                    .font(.system(size: 8, weight: .bold))
-                                    .tracking(0.5)
-                                Text(camera.poseScore.map { "\($0)%" } ?? "—")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .monospacedDigit()
-                            }
-                            .accessibilityLabel(camera.poseScore.map { "Pose match \($0) percent" }
-                                ?? "Looking for pose match")
-                        }
-                        Button { showPose.toggle() } label: {
-                            Image(systemName: showPose ? "eye.slash" : "eye")
-                                .frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(showPose ? "Hide pose" : "Show pose")
-                    }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 4)
-                    .poserGlass()
-                    .padding(.horizontal, 18)
+                    coachBar
                 } else if mode == .scan {
                     Text(camera.isDemo ? "Sample scene for simulator testing" : "Point at the place where you want to shoot")
                         .font(.system(size: 14, weight: .medium, design: .rounded))
@@ -621,8 +651,6 @@ struct CameraScreen: View {
                 .padding(.bottom, embedded ? 140 : 30)
             }
             .foregroundStyle(.white)
-            .opacity(isGuideOverlayVisible ? 0 : 1)
-            .allowsHitTesting(!isGuideOverlayVisible)
         }
         .sheet(isPresented: $showReferencePreview) {
             if let referenceImage {
@@ -689,6 +717,107 @@ struct CameraScreen: View {
         )) {
             Button("OK", role: .cancel) { camera.message = nil }
         } message: { Text(camera.message ?? "") }
+    }
+}
+
+/// Moves in the direction to go, so the photographer can follow it while watching the subject.
+private struct CoachArrow: View {
+    let instruction: CoachInstruction
+    let roll: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if let caption = instruction.kind.arrowCaption {
+            GeometryReader { geometry in
+                VStack(spacing: 10) {
+                    arrow
+                    Text(caption).font(.system(size: 14, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.55), radius: 5)
+                .position(x: geometry.size.width * anchor.x, y: geometry.size.height * anchor.y)
+            }
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(instruction.text)
+        }
+    }
+
+    private var anchor: UnitPoint {
+        switch instruction.kind {
+        case .panLeft: UnitPoint(x: 0.17, y: 0.42)
+        case .panRight: UnitPoint(x: 0.83, y: 0.42)
+        // Beside the subject, never over their face.
+        case .tiltUp, .tiltDown, .raisePhone, .lowerPhone: UnitPoint(x: 0.82, y: 0.42)
+        case .level: UnitPoint(x: 0.5, y: 0.42)
+        default: UnitPoint(x: 0.5, y: 0.6)
+        }
+    }
+
+    @ViewBuilder private var arrow: some View {
+        switch instruction.kind {
+        case .panLeft: chevrons("chevron.left", vertical: false, forward: false)
+        case .panRight: chevrons("chevron.right", vertical: false, forward: true)
+        case .tiltUp: chevrons("chevron.up", vertical: true, forward: false)
+        case .tiltDown: chevrons("chevron.down", vertical: true, forward: true)
+        case .stepCloser: onGround(chevrons("chevron.up", vertical: true, forward: false, size: 62))
+        case .stepBack: onGround(chevrons("chevron.down", vertical: true, forward: true, size: 62))
+        case .raisePhone: phone(up: true)
+        case .lowerPhone: phone(up: false)
+        case .subjectTurnRight: onGround(turn("arrow.clockwise", degrees: 180))
+        case .subjectTurnLeft: onGround(turn("arrow.counterclockwise", degrees: -180))
+        case .level: horizon
+        case .findSubject, .adjustPose, .checkSetup, .hold: EmptyView()
+        }
+    }
+
+    /// Three chevrons that light up one after another toward the target.
+    private func chevrons(_ symbol: String, vertical: Bool, forward: Bool, size: CGFloat = 38) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: -size * 0.1)) : AnyLayout(HStackLayout(spacing: 0))
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
+            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) / 1.1
+            layout {
+                ForEach(0..<3, id: \.self) { index in
+                    let order = Double(forward ? index : 2 - index) / 3
+                    let age = (phase - order + 1).truncatingRemainder(dividingBy: 1)
+                    Image(systemName: symbol)
+                        .font(.system(size: size, weight: .bold))
+                        .opacity(reduceMotion ? 1 : 1 - 0.75 * age)
+                }
+            }
+        }
+    }
+
+    private func onGround(_ content: some View) -> some View {
+        content.rotation3DEffect(.degrees(55), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
+    }
+
+    private func turn(_ symbol: String, degrees: Double) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 96, weight: .semibold))
+            .phaseAnimator(reduceMotion ? [0.0] : [0.0, 1.0]) { view, phase in
+                view.rotationEffect(.degrees(phase * degrees)).opacity(phase == 0 ? 1 : 0.35)
+            } animation: { $0 == 0 ? nil : .easeInOut(duration: 1.1) }
+    }
+
+    private func phone(up: Bool) -> some View {
+        VStack(spacing: 6) {
+            if up { Image(systemName: "chevron.up").font(.system(size: 26, weight: .bold)) }
+            Image(systemName: "iphone.gen3").font(.system(size: 46, weight: .medium))
+            if !up { Image(systemName: "chevron.down").font(.system(size: 26, weight: .bold)) }
+        }
+        .phaseAnimator(reduceMotion ? [0.0] : [0.0, 1.0]) { view, phase in
+            view.offset(y: (up ? -1 : 1) * (phase * 44 - 22) * (reduceMotion ? 0 : 1)).opacity(phase == 0 ? 1 : 0.35)
+        } animation: { $0 == 0 ? nil : .easeInOut(duration: 0.9) }
+    }
+
+    /// The solid line stays level with the world; straighten until it covers the dashed one.
+    private var horizon: some View {
+        ZStack {
+            Capsule().stroke(style: StrokeStyle(lineWidth: 2, dash: [6, 6])).frame(width: 170, height: 2)
+            Capsule().frame(width: 170, height: 4).rotationEffect(.degrees(-roll))
+        }
+        .frame(height: 60)
     }
 }
 

@@ -248,6 +248,24 @@ struct CoachInstruction: Equatable {
     enum Kind: String, Equatable {
         case findSubject, stepBack, stepCloser, raisePhone, lowerPhone, subjectTurnRight, subjectTurnLeft
         case tiltUp, tiltDown, level, panLeft, panRight, adjustPose, checkSetup, hold
+
+        /// The few words under a moving arrow. Nil when only text can explain the tip.
+        var arrowCaption: String? {
+            switch self {
+            case .stepBack: "Step back"
+            case .stepCloser: "Step closer"
+            case .raisePhone: "Raise phone"
+            case .lowerPhone: "Lower phone"
+            case .subjectTurnRight: "Turn to their right"
+            case .subjectTurnLeft: "Turn to their left"
+            case .tiltUp: "Aim up"
+            case .tiltDown: "Aim down"
+            case .panLeft: "Aim left"
+            case .panRight: "Aim right"
+            case .level: "Straighten"
+            case .findSubject, .adjustPose, .checkSetup, .hold: nil
+            }
+        }
     }
 
     let kind: Kind
@@ -266,21 +284,29 @@ struct CoachInstruction: Equatable {
     }
 
     static let findSubject = CoachInstruction(.findSubject, "Get your subject in the frame", symbol: "person.crop.rectangle")
+    /// Where to stand, shown until the camera sees the subject.
+    static func start(for spec: ShotSpec) -> CoachInstruction {
+        let height = spec.heightBucket.map { "Phone \($0.position)" }
+        let distance = spec.distanceMeters.map { "\(ShotSpec.steps($0)) away" }
+        guard height != nil || distance != nil else { return findSubject }
+        let text = height.map { h in distance.map { "\(h), \($0)" } ?? h } ?? "Stand \(distance ?? "")"
+        return CoachInstruction(.findSubject, text, symbol: "person.crop.rectangle")
+    }
     static let level = CoachInstruction(.level, "Straighten the phone", symbol: "level")
     static let panLeft = CoachInstruction(.panLeft, "Turn the phone slightly left", symbol: "arrow.left")
     static let panRight = CoachInstruction(.panRight, "Turn the phone slightly right", symbol: "arrow.right")
     static let aimUp = CoachInstruction(.tiltUp, "Aim the phone slightly up", symbol: "arrow.up")
     static let aimDown = CoachInstruction(.tiltDown, "Aim the phone slightly down", symbol: "arrow.down")
-    static let checkSetup = CoachInstruction(.checkSetup, "Check the reference setup", symbol: "viewfinder")
+    static let checkSetup = CoachInstruction(.checkSetup, "Compare with the photo, then shoot", symbol: "viewfinder")
     static let hold = CoachInstruction(.hold, "Looks right. Take the shot", symbol: "checkmark.circle.fill")
 
     static func stepBack(meters: Double?) -> CoachInstruction {
-        CoachInstruction(.stepBack, meters.map { "Step back \(formatMeters($0))" } ?? "Step back a little",
+        CoachInstruction(.stepBack, meters.map { "Take \(ShotSpec.steps($0)) back" } ?? "Step back a little",
                          symbol: "arrow.down", amount: meters)
     }
 
     static func stepCloser(meters: Double?) -> CoachInstruction {
-        CoachInstruction(.stepCloser, meters.map { "Step \(formatMeters($0)) closer" } ?? "Step a little closer",
+        CoachInstruction(.stepCloser, meters.map { "Take \(ShotSpec.steps($0)) closer" } ?? "Step a little closer",
                          symbol: "arrow.up", amount: meters)
     }
 
@@ -289,7 +315,7 @@ struct CoachInstruction: Equatable {
         let verb = raise ? "Raise" : "Lower"
         let text = target != current
             ? "\(verb) the phone \(target.phrase)"
-            : "\(verb) the phone ≈\(Int((abs(centimeters) / 10).rounded()) * 10) cm"
+            : "\(verb) the phone a little"
         return CoachInstruction(raise ? .raisePhone : .lowerPhone, text,
                                 symbol: raise ? "arrow.up.to.line" : "arrow.down.to.line",
                                 amount: abs(centimeters), targetHeight: target)
@@ -297,32 +323,37 @@ struct CoachInstruction: Equatable {
 
     /// Positive degrees mean the subject should turn to their right.
     static func subjectTurn(degrees: Double) -> CoachInstruction {
-        let rounded = max(5, Int((abs(degrees) / 5).rounded()) * 5)
+        let turn = "Ask them to turn\(abs(degrees) < 45 ? " a little" : "") to their"
         return degrees > 0
-            ? CoachInstruction(.subjectTurnRight, "Ask them to turn ≈\(rounded)° to their right",
-                               symbol: "arrow.turn.up.right", amount: Double(rounded))
-            : CoachInstruction(.subjectTurnLeft, "Ask them to turn ≈\(rounded)° to their left",
-                               symbol: "arrow.turn.up.left", amount: Double(rounded))
+            ? CoachInstruction(.subjectTurnRight, "\(turn) right", symbol: "arrow.turn.up.right", amount: abs(degrees))
+            : CoachInstruction(.subjectTurnLeft, "\(turn) left", symbol: "arrow.turn.up.left", amount: abs(degrees))
     }
 
     static func tilt(degrees: Double) -> CoachInstruction {
-        let rounded = max(5, Int((abs(degrees) / 5).rounded()) * 5)
+        let text = ShotGeometry.tiltLabel(degrees: degrees)
         return degrees > 0
-            ? CoachInstruction(.tiltUp, "Tilt the phone up ≈\(rounded)°", symbol: "arrow.uturn.up", amount: Double(rounded))
-            : CoachInstruction(.tiltDown, "Tilt the phone down ≈\(rounded)°", symbol: "arrow.uturn.down", amount: Double(rounded))
+            ? CoachInstruction(.tiltUp, text, symbol: "arrow.uturn.up", amount: abs(degrees))
+            : CoachInstruction(.tiltDown, text, symbol: "arrow.uturn.down", amount: abs(degrees))
     }
 
     static func adjustPose(_ cue: String) -> CoachInstruction {
         CoachInstruction(.adjustPose, cue, symbol: "figure.stand")
     }
 
-    private static func formatMeters(_ meters: Double) -> String {
-        let rounded = max(0.5, (meters * 2).rounded() / 2)
-        return "≈\(rounded.formatted(.number.precision(.fractionLength(0...1)))) m"
-    }
 }
 
 extension CameraHeightBucket {
+    var position: String {
+        switch self {
+        case .ground: "near the ground"
+        case .knee: "at knee height"
+        case .hip: "at hip height"
+        case .chest: "at chest height"
+        case .eye: "at eye level"
+        case .overhead: "above your head"
+        }
+    }
+
     var phrase: String {
         switch self {
         case .ground: "to the ground"
@@ -339,8 +370,8 @@ struct CoachTolerances {
     /// Coarse distance steps in meters; finer framing is left to the subject-size check.
     var distanceFraction = 0.25
     var heightRatio = 0.10
-    var yawDegrees = 20.0
-    var pitchDegrees = 5.0
+    var yawDegrees = 25.0
+    var pitchDegrees = 8.0
     var rollDegrees = 3.0
     var centerOffset = 0.08
     var sizeFraction = 0.12
@@ -419,7 +450,7 @@ final class LiveCoach {
     }
 
     func evaluate() -> CoachInstruction {
-        guard let box = smoothed.subjectBox else { return .findSubject }
+        guard let box = smoothed.subjectBox else { return .start(for: spec) }
         let limits = tolerances
 
         if let roll, abs(roll) > limits.rollDegrees { return .level }

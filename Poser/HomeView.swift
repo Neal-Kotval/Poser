@@ -88,7 +88,6 @@ struct HomeView: View {
     @State private var analysis: PhotoAnalysis?
     @State private var selectedRecipe: ShotRecipe?
     @State private var capturedImage: UIImage?
-    @State private var showingPoseTutorial = false
     @State private var isAnalyzing = false
     @State private var errorMessage: String?
     @State private var savedMessage: String?
@@ -139,7 +138,7 @@ struct HomeView: View {
     @State private var pageTransitionID = UUID()
 
     private var isBottomNavigationVisible: Bool {
-        !showingPoseTutorial && !isReferenceSearchFocused && !isSearchKeyboardVisible
+        !isReferenceSearchFocused && !isSearchKeyboardVisible
     }
     @State private var startingSetup = ReferenceStartingSetup()
 
@@ -167,8 +166,8 @@ struct HomeView: View {
         }
         .tint(Palette.primaryText)
         .fontDesign(.rounded)
-        // The live camera and pose guide are always dark.
-        .preferredColorScheme(isDark || showingPoseTutorial || (activeTab == .camera && showLiveCamera) ? .dark : .light)
+        // The live camera is always dark.
+        .preferredColorScheme(isDark || (activeTab == .camera && showLiveCamera) ? .dark : .light)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             if isReferenceSearchFocused { isSearchKeyboardVisible = true }
         }
@@ -177,22 +176,8 @@ struct HomeView: View {
             // a keyboard that is still moving off screen.
             isSearchKeyboardVisible = false
         }
-        .overlay {
-            if showingPoseTutorial, let selectedRecipe {
-                PoseTutorialView(analysis: analysis, recipe: selectedRecipe,
-                                 referenceImage: referenceImage, referencePlan: referencePlan,
-                                 startingSetup: $startingSetup) {
-                    withAnimation(.easeInOut(duration: 0.45)) { showingPoseTutorial = false }
-                } onClose: {
-                    withAnimation(.easeInOut(duration: 0.45)) { showingPoseTutorial = false }
-                }
-                .transition(.opacity)
-                .zIndex(1)
-            }
-        }
         .onAppear {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-PoserOpenHome") { activeTab = .home }
             seedDemoProfileIfRequested()
             #endif
         }
@@ -312,16 +297,15 @@ struct HomeView: View {
             referenceTitle: shootQueue.isEmpty ? nil : matchingTitle(for: shootQueue[currentShotIndex]),
             queueProgress: shootQueue.isEmpty ? nil : (currentShotIndex + 1, shootQueue.count),
             embedded: true,
-            isActive: activeTab == .camera || previewedTab == .camera || isCameraTransitioning,
-            isGuideOverlayVisible: showingPoseTutorial
+            isActive: activeTab == .camera || previewedTab == .camera || isCameraTransitioning
         ) { image in
             if !shootQueue.isEmpty || (selectedRecipe != nil && referenceImage != nil) {
                 handleCapturedShot(image)
             } else {
                 Task { await scanScene(image) }
             }
-        } onPoseGuide: {
-            openPoseGuide()
+        } onShotPlan: {
+            withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = false }
         } onStartOver: {
             reset()
         }
@@ -449,6 +433,10 @@ struct HomeView: View {
                     }
                 }
             }
+            return
+        }
+        if args.contains("-PoserTryPose") {
+            openReferenceShoot(ReferenceCatalog.items[0])
             return
         }
         guard args.contains("-PoserDemoProfile") else { return }
@@ -1256,8 +1244,8 @@ struct HomeView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Palette.primaryText)
                     Text(referencePlan == nil
-                         ? "Based on on-device analysis; refine in the pose guide."
-                         : "Suggested from the photo; refine in the pose guide.")
+                         ? "Based on on-device analysis; the camera guides you from here."
+                         : "Suggested from the photo; the camera guides you from here.")
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.secondaryText)
                 }
@@ -1267,17 +1255,17 @@ struct HomeView: View {
                 instruction(symbol: "arrow.left.and.right", title: "Distance", body: analysis.map {
                     $0.shotSpec.distanceMeters != nil ? $0.geometry.distanceLabel :
                     "Start \(ShotSpec.formatDistance(startingSetup.distanceMeters)) away" +
-                    ($0.faceDistanceMeters != nil ? " (face estimate)" : " (adjustable)")
+                    ($0.faceDistanceMeters != nil ? " (face estimate)" : "")
                 } ?? recipe.camera)
                 rowDivider
                 instruction(symbol: "iphone", title: "Phone height", body: analysis.map {
                     $0.shotSpec.cameraHeightRatio != nil ? $0.geometry.adjustmentLabel :
-                    "Start ≈\(startingSetup.heightMeters.formatted(.number.precision(.fractionLength(1)))) m high (adjustable)"
+                    "Start \(CameraHeightBucket(ratio: startingSetup.heightMeters / $0.shotSpec.subjectHeightMeters).position)"
                 } ?? "Analyzing reference")
                 rowDivider
                 instruction(symbol: "angle", title: "Camera tilt", body: analysis.map {
                     $0.shotSpec.pitchDegrees != nil ? $0.geometry.angleLabel :
-                    "Start at \(Int(startingSetup.tiltDegrees))° (adjustable)"
+                    ShotGeometry.tiltLabel(degrees: startingSetup.tiltDegrees)
                 } ?? "Analyzing reference")
                 rowDivider
                 instruction(symbol: "figure.stand", title: "Pose", body: analysis?.poseSkeleton?.shortCue
@@ -1285,15 +1273,15 @@ struct HomeView: View {
                             ?? "Pose not measured; use the photo as your guide.")
             }
             if let analysis, analysis.shotSpec.source != .pose3D {
-                Text("These starting values are adjustable in the pose guide. Height and tilt are not measured from this photo.")
+                Text("These are starting points. Height and tilt are not measured from this photo.")
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button {
-                openPoseGuide()
+                openCamera()
             } label: {
-                Text("See pose guide")
+                Text("Open camera")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Palette.background)
                     .frame(maxWidth: .infinity)
@@ -1527,18 +1515,22 @@ struct HomeView: View {
     private func applyAnalyzedReference(_ image: UIImage, imageData: Data?, requestID: UUID) async throws -> Bool {
         let result = try await AnalysisService.analyze(image, imageData: imageData)
         guard requestID == flowID else { return false }
-        let plan = await preprocessReference(image, analysis: result)
-        guard requestID == flowID else { return false }
         referenceImage = image
         liveGuidePlacement = .identity
         analysis = result
-        referencePlan = plan
+        referencePlan = nil
         geminiShotFeedback = nil
         geminiMessage = nil
         startingSetup = ReferenceStartingSetup(spec: result.shotSpec,
                                                faceDistanceMeters: result.faceDistanceMeters)
-        if let plan { startingSetup.apply(plan, preserving: result.shotSpec) }
         selectedRecipe = result.recipe
+        // The camera does not wait for Gemini; its plan fills in the shot plan when it arrives.
+        Task {
+            guard let plan = await preprocessReference(image, analysis: result),
+                  requestID == flowID, referenceImage === image else { return }
+            referencePlan = plan
+            startingSetup.apply(plan, preserving: result.shotSpec)
+        }
         return true
     }
 
@@ -1563,7 +1555,9 @@ struct HomeView: View {
         selectedRecipe = nil
         isAnalyzing = true
         do {
-            _ = try await applyAnalyzedReference(image, imageData: imageData, requestID: requestID)
+            if try await applyAnalyzedReference(image, imageData: imageData, requestID: requestID), !scene {
+                openCamera()
+            }
         } catch {
             guard requestID == flowID else { return }
             errorMessage = error.localizedDescription
@@ -1572,10 +1566,8 @@ struct HomeView: View {
         isAnalyzing = false
     }
 
-    private func openPoseGuide() {
-        showLiveCamera = true
-        activeTab = .camera
-        withAnimation(.easeInOut(duration: 0.3)) { showingPoseTutorial = true }
+    private func openCamera() {
+        withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = true; activeTab = .camera }
     }
 
     private func importInspiration(_ image: UIImage, source: InspirationSource, imageData: Data? = nil) async {
@@ -1748,7 +1740,6 @@ struct HomeView: View {
             capturedImage = nil
             showLiveCamera = true
             withAnimation(.easeOut(duration: 0.32)) { activeTab = .camera }
-            withAnimation(.easeInOut(duration: 0.3)) { showingPoseTutorial = true }
         } catch {
             guard requestID == flowID else { return }
             errorMessage = error.localizedDescription
@@ -1881,7 +1872,6 @@ struct HomeView: View {
         currentShotIndex = 0
         isSavingShot = false
         isPreparingReference = false
-        showingPoseTutorial = false
         isAnalyzing = false
         showShotDetails = false
         startingSetup = ReferenceStartingSetup()

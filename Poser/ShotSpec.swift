@@ -87,10 +87,10 @@ struct ShotSpec: Equatable {
 
     var distanceLabel: String? { distanceMeters.map(Self.formatDistance) }
 
-    /// Positive degrees mean the subject should turn to their right.
-    var subjectTurnDegrees: Int? {
-        guard let yaw = subjectYawDegrees, abs(yaw) >= 15 else { return nil }
-        return Int((yaw / 5).rounded()) * 5
+    /// Walking steps, which are easier to judge on location than meters.
+    static func steps(_ meters: Double) -> String {
+        let count = max(1, Int((meters / 0.75).rounded()))
+        return count == 1 ? "a step" : "about \(count) steps"
     }
 
     static func formatDistance(_ meters: Double) -> String {

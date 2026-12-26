@@ -20,61 +20,17 @@ struct ShotGeometry {
     }
 
     var adjustmentLabel: String {
-        if let height = spec?.cameraHeightMeters, let bucket = spec?.heightBucket {
-            let rounded = (height * 10).rounded() / 10
-            let value = rounded.formatted(.number.precision(.fractionLength(1)))
-            return "Phone ≈\(value) m high\n(\(bucket.label.lowercased()))"
-        }
-        return "Height not measured"
+        spec?.heightBucket?.label ?? "Height not measured"
     }
 
     var angleLabel: String {
         guard spec?.pitchDegrees != nil else { return "Match background lines" }
-        if tiltDegrees >= 5 { return "Tilt up ≈\(tiltDegrees)°" }
-        if tiltDegrees <= -5 { return "Tilt down ≈\(-tiltDegrees)°" }
-        return "Keep the phone level"
-    }
-}
-
-/// A compact side view of the measured setup. The available screen width limits
-/// the drawing, so distance uses a monotonic scale while the label keeps the
-/// measured value. Heights and pitch use the same vertical screen coordinates.
-struct ShotDiagramLayout {
-    let floor: CGFloat
-    let figureWidth: CGFloat
-    let figureHeight: CGFloat
-    let photographerX: CGFloat
-    let subjectX: CGFloat
-    let phonePoint: CGPoint
-    let aimPoint: CGPoint
-
-    static func distanceFraction(_ meters: Double) -> CGFloat {
-        let distance = min(8, max(0.5, meters))
-        return CGFloat((log(1 + distance) - log(1.5)) / (log(9) - log(1.5)))
+        return Self.tiltLabel(degrees: Double(tiltDegrees))
     }
 
-    init(size: CGSize, geometry: ShotGeometry) {
-        floor = size.height * 0.79
-        figureWidth = min(128, size.width * 0.30)
-        figureHeight = min(206, size.height * 0.57)
-
-        let maximumSeparation = max(0, min(360, size.width - figureWidth - 20))
-        let minimumSeparation = min(figureWidth * 1.55, maximumSeparation)
-        let fraction = Self.distanceFraction(geometry.distanceMeters)
-        let separation = minimumSeparation + (maximumSeparation - minimumSeparation) * fraction
-        photographerX = (size.width - separation) / 2
-        subjectX = (size.width + separation) / 2
-
-        let subjectHeight = max(1.2, geometry.spec?.subjectHeightMeters ?? ShotSpecEstimator.defaultSubjectHeight)
-        let pointsPerMeter = figureHeight * 0.75 / CGFloat(subjectHeight)
-        let phoneY = min(floor - figureHeight * 0.06,
-                         max(floor - figureHeight * 0.9,
-                             floor - CGFloat(geometry.cameraHeightMeters) * pointsPerMeter))
-        phonePoint = CGPoint(x: photographerX + figureWidth * 0.36, y: phoneY)
-        let pitch = CGFloat(geometry.tiltDegrees) * .pi / 180
-        let aimX = subjectX - figureWidth * 0.20
-        aimPoint = CGPoint(x: aimX,
-                           y: phoneY - tan(pitch) * (aimX - phonePoint.x))
+    static func tiltLabel(degrees: Double) -> String {
+        guard abs(degrees) >= 5 else { return "Keep the phone level" }
+        return "Tilt the phone \(degrees > 0 ? "up" : "down")\(abs(degrees) < 15 ? " a little" : "")"
     }
 }
 

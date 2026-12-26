@@ -140,6 +140,15 @@ final class LiveCoachTests: XCTestCase {
         LiveCoach(spec: spec).update(reading: reading, pitchDegrees: pitch, rollDegrees: roll)
     }
 
+    func testStartsWithWhereToStandUntilSubjectAppears() {
+        let start = LiveCoach(spec: spec).update(reading: nil, pitchDegrees: 0, rollDegrees: 0)
+        XCTAssertEqual(start.kind, .findSubject)
+        XCTAssertEqual(start.text, "Phone at knee height, about 3 steps away")
+        XCTAssertEqual(CoachInstruction.start(for: ShotSpec(source: .pose2D, distanceMeters: 0.8)).text, "Stand a step away")
+        XCTAssertEqual(CoachInstruction.start(for: ShotSpec(source: .fallback)), .findSubject)
+        XCTAssertEqual(CoachInstruction.stepBack(meters: 1.5).text, "Take about 2 steps back")
+    }
+
     func testHoldsWhenEverythingMatches() {
         XCTAssertEqual(instruction(for: reading()).kind, .hold)
     }
@@ -157,10 +166,10 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(result.text, "Lower the phone to knee height")
     }
 
-    func testSmallHeightChangeWithinBucketUsesCentimeters() {
+    func testSmallHeightChangeWithinBucketStaysSimple() {
         let result = instruction(for: reading(height: 0.18))
         XCTAssertEqual(result.kind, .raisePhone)
-        XCTAssertEqual(result.text, "Raise the phone ≈20 cm")
+        XCTAssertEqual(result.text, "Raise the phone a little")
     }
 
     func testSubjectTurnsTowardTheirRightToPutCameraOnTheirLeft() {
@@ -168,7 +177,7 @@ final class LiveCoachTests: XCTestCase {
                         subjectYawDegrees: 30, subjectBox: box, imageAspect: 0.75)
         let result = instruction(for: reading(yaw: 0))
         XCTAssertEqual(result.kind, .subjectTurnRight)
-        XCTAssertEqual(result.text, "Ask them to turn ≈30° to their right")
+        XCTAssertEqual(result.text, "Ask them to turn a little to their right")
     }
 
     func testAngleDifferenceWrapsAround() {
@@ -181,7 +190,7 @@ final class LiveCoachTests: XCTestCase {
         live.visionPitchDegrees = 0
         let result = instruction(for: live, pitch: 0)
         XCTAssertEqual(result.kind, .tiltUp)
-        XCTAssertEqual(result.text, "Tilt the phone up ≈10°")
+        XCTAssertEqual(result.text, "Tilt the phone up a little")
     }
 
     func testMotionPitchDoesNotReplaceMissingVisionPitch() {
