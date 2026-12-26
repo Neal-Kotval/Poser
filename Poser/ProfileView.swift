@@ -20,6 +20,7 @@ struct ProfileView: View {
     @State private var avatarError: String?
     @State private var avatarVersion = 0
     @State private var profileCard: UIImage?
+    @State private var showingSoftLook = ProcessInfo.processInfo.arguments.contains("-PoserSoftProfile")
     @Namespace private var tabNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -129,6 +130,18 @@ struct ProfileView: View {
                 }
             }
         }
+        #if DEBUG
+        .fullScreenCover(isPresented: $showingSoftLook) {
+            ProfileSoftView(profileStore: profileStore, shootStore: shootStore,
+                            inspirationStore: inspirationStore,
+                            onOpenReference: { item in
+                                showingSoftLook = false
+                                onOpenReference(item)
+                            },
+                            onAddPoses: onAddPoses,
+                            onClose: { showingSoftLook = false })
+        }
+        #endif
         .alert("Profile photo", isPresented: Binding(
             get: { avatarError != nil },
             set: { if !$0 { avatarError = nil } }
@@ -164,6 +177,10 @@ struct ProfileView: View {
                     if insights.currentStreak > 0 {
                         streakChip(insights.currentStreak)
                     }
+                    #if DEBUG
+                    Spacer(minLength: 0)
+                    softLookButton
+                    #endif
                 }
                 if let bio = profileStore.profile.bio {
                     Text(bio)
@@ -195,6 +212,23 @@ struct ProfileView: View {
             }
         }
     }
+
+    #if DEBUG
+    /// Test builds only: opens the experimental soft profile look.
+    private var softLookButton: some View {
+        Button { showingSoftLook = true } label: {
+            Image(systemName: "sparkles")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Palette.primaryText)
+                .frame(width: 30, height: 30)
+                .poserGlass(cornerRadius: 15, interactive: true)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Try soft look")
+    }
+    #endif
 
     private func headerButtonLabel(_ title: String, symbol: String?) -> some View {
         HStack(spacing: 6) {

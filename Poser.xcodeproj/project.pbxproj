@@ -32,6 +32,7 @@
 		5A0C1E7B2D4F6A8B9C0D1E06 /* ShotSpecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E05 /* ShotSpecTests.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E08 /* LiveCoach.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E07 /* LiveCoach.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E0C /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E0B /* ProfileView.swift */; };
+		5A0C1E7B2D4F6A8B9C0D5F01 /* ProfileSoftView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D5F02 /* ProfileSoftView.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E0E /* UserProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E0D /* UserProfileStore.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E12 /* TypesenseConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E11 /* TypesenseConfig.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E14 /* TypesenseClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E13 /* TypesenseClient.swift */; };
@@ -77,6 +78,7 @@
 		5A0C1E7B2D4F6A8B9C0D1E05 /* ShotSpecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotSpecTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E07 /* LiveCoach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveCoach.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E0B /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
+		5A0C1E7B2D4F6A8B9C0D5F02 /* ProfileSoftView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSoftView.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E0D /* UserProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserProfileStore.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E11 /* TypesenseConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypesenseConfig.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E13 /* TypesenseClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypesenseClient.swift; sourceTree = "<group>"; };
@@ -155,6 +157,7 @@
 				5A0C1E7B2D4F6A8B9C0D1E03 /* ShotSpecEstimator.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E07 /* LiveCoach.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E0B /* ProfileView.swift */,
+				5A0C1E7B2D4F6A8B9C0D5F02 /* ProfileSoftView.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E0D /* UserProfileStore.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E11 /* TypesenseConfig.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E13 /* TypesenseClient.swift */,
@@ -296,6 +299,7 @@
 				5A0C1E7B2D4F6A8B9C0D1E04 /* ShotSpecEstimator.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E08 /* LiveCoach.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E0C /* ProfileView.swift in Sources */,
+				5A0C1E7B2D4F6A8B9C0D5F01 /* ProfileSoftView.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E0E /* UserProfileStore.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E12 /* TypesenseConfig.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E14 /* TypesenseClient.swift in Sources */,
