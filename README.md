@@ -18,7 +18,9 @@ Open `Poser.xcodeproj` in Xcode and run the Poser target on iOS 26 or later. For
 
 Scene matching searches the local inspiration library and the bundled examples. Optional Typesense keyword search uses a configured remote index; image similarity falls back to on-device matching on the free tier. See [Tools/Typesense/README.md](Tools/Typesense/README.md). The on-device flow does not require a model key.
 
-## Optional Gemini image guidance
+## Optional Gemini image guidance (planned for deprecation)
+
+> **Direction note:** Pre-shot and post-shot text advice (including cloud Gemini guidance) is planned to be phased out in favor of a 100% on-device, two-speed live viewfinder: a fast 4 Hz graphic HUD (reactive silhouette limb highlights, level/height reticles, haptics, local backlit and saliency checks) paired with an event-driven fine-tuned local Qwen VLM (`mlx-swift`, 4-bit 0.8B/2B) for semantic framing cues and bounding boxes at $0 marginal API cost. See [PRODUCT.md](PRODUCT.md#planned-direction-on-device-graphic-driven-live-guidance--local-qwen-vlm) for details.
 
 When a user chooses a reference photo, Poser sends it to Gemini during preparation. Gemini returns a short shot summary and visible pose, framing, lighting, and qualitative camera cues. The app maps clear camera cues to starting suggestions and uses pose style only to illustrate joints that Vision could not see. These suggestions are not measurements of the original camera; Vision remains the source of measured geometry and the live pose score. On the shot review screen, **Get photo tips** optionally sends the reference and captured photo to Gemini for qualitative feedback.
 

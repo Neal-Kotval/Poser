@@ -52,3 +52,29 @@ Combines on-device Apple Vision pose/scene matching and optional Gemini qualitat
 2. **Social-app muscle memory, utility-grade speed.** Borrowing Instagram/BeReal layout rhythm reduces friction without turning the app into noisy social media.
 3. **One tap from inspiration to camera.** Every saved or discovered pose should launch a guided shoot with minimal detours.
 4. **Honest on-device feedback.** Keep mock social metadata clearly non-attributive and Vision/Gemini guidance transparent about what is measured vs. estimated.
+
+## Planned Direction: On-Device Graphic-Driven Live Guidance + Local Qwen VLM
+
+Poser is phasing out pre-shot and post-shot text advice (and cloud Gemini API calls) in favor of a **100% on-device, graphic-driven live camera experience** with $0 marginal cost per user. Live guidance uses a **two-speed local architecture**:
+
+1. **Fast loop (4 Hz, deterministic CV + Core Motion -> instant viewfinder graphics):**
+   - Built on existing Apple Vision, Core Motion, and segmentation signals in `LiveCoach.swift`, `PoseMatcher.swift`, and `Camera.swift`.
+   - **Reactive silhouette guide:** Muted/dashed outline when misaligned, shifting to crisp white/green on lock. Highlight only the single most misaligned limb/segment with a soft amber pulse and a small directional arc instead of text strings and percentage badges.
+   - **Camera alignment reticles:** Minimal center split-line level for roll, visual horizon checks (`VNDetectHorizonRequest`), and a thin vertical edge gauge with a target tick for camera height and pitch.
+   - **Lock-in feedback:** Haptic tap (`UIImpactFeedbackGenerator`) and subtle shutter ring pulse when framing, level, and pose align (with optional short-hold auto-capture for solo/tripod shots).
+   - **Local lighting & distraction cues:** Subtle backlit/exposure icon when subject face luminance is far darker than the background (via `vImage` on the existing segmentation mask and face box), plus Vision attention saliency (`VNGenerateAttentionBasedSaliencyImageRequest`) outside the person mask to flag bright background distractions.
+   - **Visual guardrails:** Keep the tappable reference thumbnail for quick pose/expression peeks, and use a curved rotation arrow (or minimal 2-word whisper) for 3D body yaw when a 2D outline alone is ambiguous.
+
+2. **Slow loop (event-driven every ~2 to 4s on settled frames, fine-tuned local Qwen VLM via `mlx-swift`):**
+   - Handles semantic framing and composition beyond deterministic CV (background distractions like parked cars/signs, architectural framing like arches/doorways, window light pockets, and scene-aware composition shifts).
+   - **Target models (4-bit MLX, in-app on-demand download):**
+     - `Qwen3.5-0.8B` (~500 to 650 MB disk, ~1.2 to 1.8 GB peak RAM, ~0.5 to 1.2s/check): safest tier to coexist live with `AVCaptureSession` + Vision.
+     - `Qwen3.5-2B` / `Qwen3-VL-2B` (~1.3 to 1.6 GB disk, ~2.5 to 3.5 GB peak RAM, ~1.2 to 2.5s/check): higher visual quality, likely gated to 8 GB+/Pro iPhones with tighter Vision throttling during inference.
+   - **Structured graphic output, not chat text:** QLoRA fine-tuned (feasible locally on a 12 GB desktop GPU such as an RTX 5070) on `(336 to 448px frame + compact CV JSON) -> ~15 to 25 output tokens` returning structured framing actions (`shift`, distraction/target bounding boxes, and a <=6-word whisper) that render directly onto the graphic viewfinder.
+   - **Live runtime constraints:** Trigger only when Core Motion gyro settles (~0.3 to 0.5s steady) or on scene change (capped at ~2 to 4s intervals), pause at `.hold`, cap `MLX.GPU` cache limits, skip overlapping Vision ticks during VLM prefill to keep `CameraPreview` at 60 FPS, and back off to pure Vision HUD when `ProcessInfo.thermalState` reaches `.serious`.
+   - **Optional baseline note:** On iOS 27+ Apple Intelligence devices, Apple's built-in multimodal `FoundationModels` (`Attachment(pixelBuffer)` + `@Generable`) is a zero-download fallback for coarse scene cues, though limited by a 4,096-token context window and lack of pixel-accurate bounding boxes.
+
+- **Validation & migration path:**
+  1. **Hardware spike first (before dataset/training):** Load stock 4-bit `Qwen3.5-0.8B` and `Qwen3.5-2B` via `mlx-swift` in a test branch alongside active `CameraScreen` + `LiveFrameAnalyzer` on a physical iPhone to benchmark peak RAM (jetsam headroom), latency, 60 FPS preview stability, and 3-minute thermals in Xcode Instruments.
+  2. **Upgrade the fast graphic HUD:** Refactor `PoseMatcher.swift` and `LiveCoach.swift` to emit continuous alignment deltas and mismatched limb vectors directly to `AdjustableCameraGuide` in `Camera.swift`.
+  3. **Train & integrate the slow VLM loop:** Fine-tune the validated Qwen tier on distilled + hand-curated `(448px frame + CV state) -> structured framing JSON` data, ship via on-demand download, and remove `GeminiImageCoach.swift` / Firebase AI Logic once pre/post-shot text advice is phased out.
