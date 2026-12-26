@@ -81,6 +81,22 @@ final class MatchingTests: XCTestCase {
         XCTAssertEqual(ReferenceLikeStore(defaults: defaults).likedIDs, ["pin-b"])
     }
 
+    func testHomeFeedLoadsInPagesOfTwoDozen() {
+        XCTAssertEqual(HomeFeedPaging.nextCount(current: 0, total: 816), 24)
+        XCTAssertEqual(HomeFeedPaging.nextCount(current: 24, total: 816), 48)
+        XCTAssertEqual(HomeFeedPaging.nextCount(current: 804, total: 816), 816)
+        XCTAssertEqual(HomeFeedPaging.nextCount(current: 24, total: 10), 10)
+        XCTAssertEqual(HomeFeedPaging.loadDelay, .seconds(1))
+        XCTAssertFalse(HomeFeedPaging.shouldLoadMore(contentHeight: 0, viewportHeight: 800,
+                                                     remaining: 0, visibleCount: 24, total: 816))
+        XCTAssertFalse(HomeFeedPaging.shouldLoadMore(contentHeight: 4000, viewportHeight: 800,
+                                                     remaining: 2000, visibleCount: 24, total: 816))
+        XCTAssertTrue(HomeFeedPaging.shouldLoadMore(contentHeight: 4000, viewportHeight: 800,
+                                                    remaining: 400, visibleCount: 24, total: 816))
+        XCTAssertFalse(HomeFeedPaging.shouldLoadMore(contentHeight: 4000, viewportHeight: 800,
+                                                     remaining: 400, visibleCount: 816, total: 816))
+    }
+
     func testFeedImagesUseOriginalResolutionInsteadOfSmallThumbnails() throws {
         for reference in [ReferenceCatalog.items[0], ReferenceCatalog.items[407], ReferenceCatalog.items[815]] {
             let feed = try XCTUnwrap(reference.feedImage)

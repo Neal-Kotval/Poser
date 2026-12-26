@@ -24,8 +24,8 @@ final class ReferenceLikeStore: ObservableObject {
 private enum ReferencePreviewCache {
     static let images: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 96
-        cache.totalCostLimit = 40 * 1024 * 1024
+        cache.countLimit = 48
+        cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
 }
@@ -53,6 +53,11 @@ struct ReferenceAsset: Identifiable {
     var preview: UIImage? { loadImage(in: "previews") }
     /// Feed cards use the original bundled image, decoded off the main thread.
     /// Small previews remain available for scene matching and placeholders.
+    var cachedFeedImage: UIImage? {
+        guard let url = Bundle.main.url(forResource: assetName, withExtension: "jpg",
+                                        subdirectory: "PinterestLibrary/images") else { return nil }
+        return ReferencePreviewCache.images.object(forKey: url.path as NSString)
+    }
     var feedImage: UIImage? {
         guard let url = Bundle.main.url(forResource: assetName, withExtension: "jpg",
                                         subdirectory: "PinterestLibrary/images") else { return nil }

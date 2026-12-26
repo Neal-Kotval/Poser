@@ -1,6 +1,12 @@
 import SwiftUI
 import PhotosUI
 
+private struct FeedScrollSample: Equatable {
+    var contentHeight: CGFloat
+    var viewportHeight: CGFloat
+    var remaining: CGFloat
+}
+
 private struct ReferenceTagFrameKey: PreferenceKey {
     static var defaultValue: CGRect = .null
     // Pages without this view report .null; never let them erase a real frame.
@@ -27,6 +33,20 @@ enum HomePaging {
         guard abs(translation.width) >= max(96, viewportWidth * 0.28),
               abs(translation.width) > abs(translation.height) * 2 else { return nil }
         return translation.width < 0 ? 1 : -1
+    }
+}
+
+enum HomeFeedPaging {
+    static let pageSize = 24
+    static let loadDelay: Duration = .seconds(1)
+
+    static func nextCount(current: Int, total: Int, pageSize: Int = pageSize) -> Int {
+        min(total, max(current, 0) + pageSize)
+    }
+
+    static func shouldLoadMore(contentHeight: CGFloat, viewportHeight: CGFloat,
+                               remaining: CGFloat, visibleCount: Int, total: Int) -> Bool {
+        contentHeight > viewportHeight && remaining < 900 && visibleCount < total
     }
 }
 
@@ -102,6 +122,10 @@ struct HomeView: View {
     @State private var referenceQuery = ""
     @State private var localReferences: [ReferenceAsset] = ReferenceCatalog.feedItems
     @State private var remoteReferences: [ReferenceAsset]?
+    @State private var visibleFeedCount = HomeFeedPaging.pageSize
+    @State private var lastPagedContentHeight: CGFloat = 0
+    @State private var isLoadingMoreFeed = false
+    @State private var feedPageTask: Task<Void, Never>?
     @State private var isRemoteSearching = false
     @State private var referenceSearchTask: Task<Void, Never>?
     @State private var isReferenceSearchExpanded = false
@@ -302,7 +326,7 @@ struct HomeView: View {
 
     private var homePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 switch homeFeedMode {
                 case .forYou:
                     forYouFeed
@@ -313,6 +337,15 @@ struct HomeView: View {
             .frame(maxWidth: 620)
             .padding(.bottom, 104)
             .frame(maxWidth: .infinity)
+        }
+        .onScrollGeometryChange(for: FeedScrollSample.self) { geometry in
+            FeedScrollSample(
+                contentHeight: geometry.contentSize.height,
+                viewportHeight: geometry.containerSize.height,
+                remaining: geometry.contentSize.height - geometry.visibleRect.maxY
+            )
+        } action: { _, sample in
+            loadMoreFeedIfNeeded(sample)
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -546,6 +579,10 @@ struct HomeView: View {
             referenceSearchTask?.cancel()
             localReferences = ReferenceCatalog.feedItems
             remoteReferences = nil
+            visibleFeedCount = HomeFeedPaging.pageSize
+            lastPagedContentHeight = 0
+            feedPageTask?.cancel()
+            isLoadingMoreFeed = false
             isRemoteSearching = false
             isEditingInspiration = false
             selectedInspiration = []
@@ -670,7 +707,7 @@ struct HomeView: View {
     }
 
     private var forYouFeed: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             if !isReferenceSearchExpanded {
                 homeFilterStrip
             }
@@ -697,6 +734,7 @@ struct HomeView: View {
             }
 
             let references = filteredReferences
+            let visibleReferences = Array(references.prefix(visibleFeedCount))
             if references.isEmpty {
                 ContentUnavailableView {
                     Label("No references found", systemImage: "magnifyingglass")
@@ -712,14 +750,51 @@ struct HomeView: View {
                 .padding(.top, PoserSpace.xLarge)
             } else {
                 LazyVStack(alignment: .leading, spacing: 22) {
-                    ForEach(Array(references.enumerated()), id: \.element.id) { index, asset in
+                    ForEach(Array(visibleReferences.enumerated()), id: \.element.id) { index, asset in
                         if let image = asset.preview {
                             feedCard(asset, image: image, totalCount: index == 0 ? references.count : nil)
                         }
                     }
+                    if isLoadingMoreFeed {
+                        FeedLoadIndicator()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 20)
+                    }
                 }
                 .padding(.top, PoserSpace.xSmall)
             }
+        }
+        .onChange(of: filteredReferences.map(\.id)) { _, ids in
+            feedPageTask?.cancel()
+            isLoadingMoreFeed = false
+            visibleFeedCount = min(HomeFeedPaging.pageSize, ids.count)
+            lastPagedContentHeight = 0
+        }
+    }
+
+    private func loadMoreFeedIfNeeded(_ sample: FeedScrollSample) {
+        guard homeFeedMode == .forYou,
+              !isLoadingMoreFeed,
+              sample.contentHeight > lastPagedContentHeight,
+              HomeFeedPaging.shouldLoadMore(contentHeight: sample.contentHeight,
+                                            viewportHeight: sample.viewportHeight,
+                                            remaining: sample.remaining,
+                                            visibleCount: visibleFeedCount,
+                                            total: filteredReferences.count) else { return }
+        lastPagedContentHeight = sample.contentHeight
+        isLoadingMoreFeed = true
+        let page = Array(filteredReferences.dropFirst(visibleFeedCount).prefix(HomeFeedPaging.pageSize))
+        let total = filteredReferences.count
+        feedPageTask?.cancel()
+        feedPageTask = Task {
+            async let loaded: Void = Task.detached(priority: .userInitiated) {
+                for asset in page { _ = asset.feedImage }
+            }.value
+            try? await Task.sleep(for: HomeFeedPaging.loadDelay)
+            await loaded
+            guard !Task.isCancelled else { return }
+            visibleFeedCount = HomeFeedPaging.nextCount(current: visibleFeedCount, total: total)
+            isLoadingMoreFeed = false
         }
     }
 
@@ -1975,6 +2050,25 @@ private struct ReferenceLikeButton: View {
     }
 }
 
+private struct FeedLoadIndicator: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var spinning = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0.12, to: 0.82)
+            .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .frame(width: 18, height: 18)
+            .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
+            .animation(reduceMotion ? nil : .linear(duration: 0.85).repeatForever(autoreverses: false),
+                       value: spinning)
+            .padding(13)
+            .poserGlass(cornerRadius: 22)
+            .onAppear { spinning = true }
+            .accessibilityLabel("Loading more poses")
+    }
+}
+
 private struct ReferenceFeedPhoto: View {
     let asset: ReferenceAsset
     let placeholder: UIImage
@@ -1986,6 +2080,10 @@ private struct ReferenceFeedPhoto: View {
             .interpolation(.high)
             .scaledToFill()
             .task(id: asset.id) {
+                if let cached = asset.cachedFeedImage {
+                    fullImage = cached
+                    return
+                }
                 let reference = asset
                 let loaded = await Task.detached(priority: .userInitiated) {
                     reference.feedImage
@@ -1993,7 +2091,6 @@ private struct ReferenceFeedPhoto: View {
                 guard !Task.isCancelled else { return }
                 fullImage = loaded
             }
-            .onDisappear { fullImage = nil }
     }
 }
 
