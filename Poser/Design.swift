@@ -2,14 +2,15 @@ import SwiftUI
 
 // MARK: - Foundations
 
+/// The app-wide colors, light and dark. `SoftPalette` holds the values.
 enum Palette {
-    static let background = Color(red: 0.035, green: 0.04, blue: 0.055)
-    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
-    static let elevated = Color(uiColor: .tertiarySystemGroupedBackground)
-    static let border = Color.white.opacity(0.12)
-    static let primaryText = Color.white
-    static let secondaryText = Color(red: 0.68, green: 0.68, blue: 0.68)
-    static let tertiaryText = Color(red: 0.48, green: 0.48, blue: 0.48)
+    static let background = SoftPalette.canvas
+    static let surface = SoftPalette.card
+    static let elevated = SoftPalette.cream
+    static let border = SoftPalette.ink.opacity(0.12)
+    static let primaryText = SoftPalette.ink
+    static let secondaryText = SoftPalette.muted
+    static let tertiaryText = SoftPalette.soft
 }
 
 enum PoserSpace {
@@ -75,6 +76,7 @@ struct PhotoTagPills: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .environment(\.colorScheme, .dark) // White text over photos needs the dark material.
     }
 
     private var pills: some View {

@@ -112,6 +112,7 @@ struct HomeView: View {
     @State private var selectedCompletedShot: CompletedShot?
     @State private var flowID = UUID()
     @State private var showLiveCamera = true
+    @AppStorage("poser.darkLook") private var isDark = true
     @State private var showShotDetails = false
     private static let catalogByID: [UUID: ReferenceAsset] = Dictionary(
         ReferenceCatalog.items.map { ($0.id, $0) },
@@ -164,8 +165,10 @@ struct HomeView: View {
             .background(Palette.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
         }
-        .tint(.white)
-        .preferredColorScheme(.dark)
+        .tint(Palette.primaryText)
+        .fontDesign(.rounded)
+        // The live camera and pose guide are always dark.
+        .preferredColorScheme(isDark || showingPoseTutorial || (activeTab == .camera && showLiveCamera) ? .dark : .light)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             if isReferenceSearchFocused { isSearchKeyboardVisible = true }
         }
@@ -189,6 +192,7 @@ struct HomeView: View {
         }
         .onAppear {
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-PoserOpenHome") { activeTab = .home }
             seedDemoProfileIfRequested()
             #endif
         }
@@ -209,6 +213,7 @@ struct HomeView: View {
             } onCancel: {
                 importReviewBatch = nil
             }
+            .preferredColorScheme(isDark ? .dark : .light)
         }
         .overlay {
             if isLoadingImports || isSavingImports {
@@ -233,6 +238,7 @@ struct HomeView: View {
         }
         .sheet(item: $selectedCompletedShot) { shot in
             completedShotDetail(shot)
+                .preferredColorScheme(isDark ? .dark : .light)
         }
         .alert("Could not continue", isPresented: Binding(
             get: { errorMessage != nil },
@@ -319,6 +325,7 @@ struct HomeView: View {
         } onStartOver: {
             reset()
         }
+        .environment(\.colorScheme, .dark)
         } else {
             shootPage
         }
@@ -410,7 +417,7 @@ struct HomeView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .padding(.top, 8)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Palette.primaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 70)
                 }
@@ -498,10 +505,10 @@ struct HomeView: View {
                 Button { Task { await startSelectedShoot() } } label: {
                     Text(isPreparingReference ? "Preparing your shots…" : "Continue with \(selectedMatches.count) \(selectedMatches.count == 1 ? "shot" : "shots")")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(Palette.background)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
-                        .background(.white, in: RoundedRectangle(cornerRadius: PoserRadius.control))
+                        .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
                 }
                 .buttonStyle(.plain)
                 .disabled(selectedMatches.isEmpty || isPreparingReference)
@@ -536,9 +543,9 @@ struct HomeView: View {
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
             }
-            .foregroundStyle(selected ? .white : Palette.secondaryText)
+            .foregroundStyle(Palette.primaryText.opacity(selected ? 1 : 0.75))
             .frame(maxWidth: .infinity, minHeight: 56)
-            .background(.white.opacity(selected ? 0.16 : 0), in: Capsule())
+            .background(Palette.primaryText.opacity(selected ? 0.16 : 0), in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -605,13 +612,13 @@ struct HomeView: View {
             Text("poser")
                 .font(PoserType.wordmark)
                 .tracking(-1.5)
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.primaryText)
             HStack {
                 if activeTab == .camera, !showLiveCamera {
                     Button { reset() } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Palette.primaryText)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -719,7 +726,7 @@ struct HomeView: View {
                         .foregroundStyle(Palette.secondaryText)
                         .lineLimit(1)
                     if isRemoteSearching {
-                        ProgressView().tint(.white).scaleEffect(0.75)
+                        ProgressView().tint(Palette.primaryText).scaleEffect(0.75)
                     }
                     Spacer()
                     Button("Clear") {
@@ -827,7 +834,7 @@ struct HomeView: View {
                 .foregroundStyle(isSelected ? Palette.background : Palette.secondaryText)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 34)
-                .background(isSelected ? Palette.primaryText : Color.white.opacity(0.08), in: Capsule())
+                .background(isSelected ? Palette.primaryText : Palette.primaryText.opacity(0.08), in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -895,7 +902,7 @@ struct HomeView: View {
                     .accessibilityIdentifier("referenceSearchField")
                     .onSubmit { closeReferenceSearch() }
                 if isRemoteSearching {
-                    ProgressView().tint(.white).scaleEffect(0.8)
+                    ProgressView().tint(Palette.primaryText).scaleEffect(0.8)
                 }
                 if !referenceQuery.isEmpty {
                     Button {
@@ -962,7 +969,7 @@ struct HomeView: View {
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(isSelected ? Palette.background : Palette.primaryText)
-                .background(isSelected ? .white : .white.opacity(0.08), in: Capsule())
+                .background(isSelected ? Palette.primaryText : Palette.primaryText.opacity(0.08), in: Capsule())
                 .contentShape(Capsule())
         }
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
@@ -1151,7 +1158,7 @@ struct HomeView: View {
             HStack {
                 Text("Choose your shots")
                     .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Palette.primaryText)
                 Spacer()
                 Text("\(selectedMatches.count) selected")
                     .font(.system(size: 13, weight: .medium))
@@ -1211,20 +1218,20 @@ struct HomeView: View {
     }
 
     private var rowDivider: some View {
-        Color.white.opacity(0.16)
+        Palette.primaryText.opacity(0.16)
             .frame(height: 1)
             .padding(.leading, 40)
     }
 
     private var analyzingView: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ProgressView().tint(.white)
+            ProgressView().tint(Palette.primaryText)
             Text(isPreparingReference ? "Preparing your shot" : "Reading your photo")
                 .font(.system(size: 23, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.primaryText)
             Text(isPreparingReference ? "Finding the setup for your reference." : "Finding the subject, framing, and light.")
                 .font(.system(size: 15))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(Palette.primaryText.opacity(0.55))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 70)
@@ -1247,7 +1254,7 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(referencePlan?.summary ?? analysis.summary)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Palette.primaryText)
                     Text(referencePlan == nil
                          ? "Based on on-device analysis; refine in the pose guide."
                          : "Suggested from the photo; refine in the pose guide.")
@@ -1288,10 +1295,10 @@ struct HomeView: View {
             } label: {
                 Text("See pose guide")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Palette.background)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 17)
-                    .background(.white, in: RoundedRectangle(cornerRadius: PoserRadius.control))
+                    .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
             }
             .buttonStyle(.plain)
             DisclosureGroup("More setup details", isExpanded: $showShotDetails) {
@@ -1312,11 +1319,11 @@ struct HomeView: View {
         HStack(alignment: .top, spacing: 15) {
             Image(systemName: symbol)
                 .font(.system(size: 18))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(Palette.primaryText.opacity(0.75))
                 .frame(width: 25)
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                Text(body).font(.system(size: 14)).foregroundStyle(.white.opacity(0.58))
+                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.primaryText)
+                Text(body).font(.system(size: 14)).foregroundStyle(Palette.primaryText.opacity(0.58))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -1333,11 +1340,11 @@ struct HomeView: View {
             }
             Text(shootQueue.isEmpty ? "Your shot" : "Review your shot")
                 .font(.system(size: 28, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.primaryText)
             if let comparisonNote {
                 Text(comparisonNote)
                     .font(.system(size: 15))
-                    .foregroundStyle(.white.opacity(0.58))
+                    .foregroundStyle(Palette.primaryText.opacity(0.58))
             }
             if GeminiImageCoach.isConfigured, let referenceImage {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1351,7 +1358,7 @@ struct HomeView: View {
                     Text("Sends both photos to Gemini when you tap.")
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.secondaryText)
-                    if isGeneratingFeedback { ProgressView().tint(.white) }
+                    if isGeneratingFeedback { ProgressView().tint(Palette.primaryText) }
                     if let geminiShotFeedback { Text(geminiShotFeedback).font(.system(size: 14)) }
                     if let geminiMessage { Text(geminiMessage).font(.system(size: 13)).foregroundStyle(Palette.secondaryText) }
                 }
@@ -1376,7 +1383,7 @@ struct HomeView: View {
                     Text("\(poseScore)%")
                         .font(.system(size: 20, weight: .semibold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.primaryText)
                 .padding(14)
                 .background(Palette.surface, in: RoundedRectangle(cornerRadius: PoserRadius.control))
             }
@@ -1404,10 +1411,10 @@ struct HomeView: View {
                 } label: {
                     Text(isSavingShot ? "Saving shot…" : currentShotIndex + 1 < shootQueue.count ? "Use shot and continue" : "Use shot and finish")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(Palette.background)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 17)
-                        .background(.white, in: RoundedRectangle(cornerRadius: PoserRadius.control))
+                        .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
                 }
                 .buttonStyle(.plain)
                 .disabled(isSavingShot)
@@ -1422,7 +1429,7 @@ struct HomeView: View {
                 }
                 .disabled(isSavingShot)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.primaryText)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
             } else {
@@ -1443,10 +1450,10 @@ struct HomeView: View {
                         Label(added ? "Added to profile" : "Add to profile",
                               systemImage: added ? "checkmark" : "person.crop.square")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(Palette.background)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 17)
-                            .background(.white, in: RoundedRectangle(cornerRadius: PoserRadius.control))
+                            .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
                             .opacity(added ? 0.6 : 1)
                     }
                     .buttonStyle(.plain)
@@ -1459,10 +1466,10 @@ struct HomeView: View {
                 } label: {
                     Text("Save to Photos")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(referenceImage == nil ? .black : .white)
+                        .foregroundStyle(referenceImage == nil ? Palette.background : Palette.primaryText)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 17)
-                        .background(referenceImage == nil ? Color.white : Palette.elevated,
+                        .background(referenceImage == nil ? Palette.primaryText : Palette.elevated,
                                     in: RoundedRectangle(cornerRadius: PoserRadius.control))
                 }
                 .buttonStyle(.plain)
@@ -1470,7 +1477,7 @@ struct HomeView: View {
                     withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = true; activeTab = .camera }
                 }
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Palette.primaryText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
             }
@@ -1482,7 +1489,7 @@ struct HomeView: View {
             Text(label)
                 .font(.system(size: 10, weight: .bold))
                 .tracking(1)
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.primaryText)
                 .padding(.horizontal, 8)
                 .frame(height: 27)
             Image(uiImage: image)
@@ -1908,7 +1915,7 @@ private struct ReferenceFeedCard: View {
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(Palette.primaryText)
                     .frame(width: 30, height: 30)
-                    .background(Color.white.opacity(0.10), in: Circle())
+                    .background(Palette.primaryText.opacity(0.10), in: Circle())
                     .overlay(Circle().stroke(Palette.border, lineWidth: 1))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(post.accountName)
@@ -2038,6 +2045,7 @@ private struct ReferenceLikeButton: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 36)
             .poserGlass(cornerRadius: 18, interactive: true)
+            .environment(\.colorScheme, .dark) // Sits on the photo, so it keeps white text on dark glass.
             .frame(minWidth: 44, minHeight: 44, alignment: .bottomLeading)
             .contentShape(Rectangle())
         }
@@ -2057,7 +2065,7 @@ private struct FeedLoadIndicator: View {
     var body: some View {
         Circle()
             .trim(from: 0.12, to: 0.82)
-            .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .stroke(Palette.primaryText.opacity(0.92), style: StrokeStyle(lineWidth: 2, lineCap: .round))
             .frame(width: 18, height: 18)
             .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
             .animation(reduceMotion ? nil : .linear(duration: 0.85).repeatForever(autoreverses: false),
@@ -2267,10 +2275,10 @@ struct ImportReviewView: View {
             Button { onConfirm(chosen) } label: {
                 Text("Add \(chosen.count) \(chosen.count == 1 ? "photo" : "photos")")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Palette.background)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 17)
-                    .background(.white, in: RoundedRectangle(cornerRadius: PoserRadius.control))
+                    .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
             }
             .buttonStyle(.plain)
             .disabled(chosen.isEmpty)
@@ -2278,6 +2286,6 @@ struct ImportReviewView: View {
         }
         .padding(24)
         .background(Palette.background.ignoresSafeArea())
-        .foregroundStyle(.white)
+        .foregroundStyle(Palette.primaryText)
     }
 }

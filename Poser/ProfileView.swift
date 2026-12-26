@@ -20,6 +20,7 @@ struct ProfileView: View {
     @State private var avatarError: String?
     @State private var avatarVersion = 0
     @State private var profileCard: UIImage?
+    @AppStorage("poser.darkLook") private var isDark = true
     @State private var showingSoftLook = ProcessInfo.processInfo.arguments.contains("-PoserSoftProfile")
     @Namespace private var tabNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -210,6 +211,16 @@ struct ProfileView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+
+                Button { isDark.toggle() } label: {
+                    Image(systemName: isDark ? "sun.max" : "moon")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Palette.primaryText)
+                        .frame(width: 44, height: 44)
+                        .poserGlass(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isDark ? "Switch to light" : "Switch to dark")
             }
         }
     }
@@ -688,7 +699,7 @@ struct ProfileView: View {
         .padding(.horizontal, 6)
         .background(Palette.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .stroke(milestone.isEarned ? Color.white.opacity(0.22) : Palette.border, lineWidth: 1))
+            .stroke(milestone.isEarned ? Palette.primaryText.opacity(0.22) : Palette.border, lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(milestone.title): \(milestone.detail). "
             + (milestone.isEarned ? "Earned." : "\(milestone.progress) of \(milestone.goal)."))
@@ -1190,7 +1201,7 @@ struct ShotCommentsSheet: View {
             .scrollDismissesKeyboard(.interactively)
             composer
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Palette.primaryText)
         .background(Palette.background.ignoresSafeArea())
         .alert("Poser", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
@@ -1241,7 +1252,7 @@ struct ShotCommentsSheet: View {
                 .background(Palette.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             Button("Post") { post() }
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(trimmed.isEmpty ? Palette.tertiaryText : .white)
+                .foregroundStyle(trimmed.isEmpty ? Palette.tertiaryText : Palette.primaryText)
                 .disabled(trimmed.isEmpty)
                 .frame(minWidth: 44, minHeight: 38)
         }
@@ -1274,7 +1285,7 @@ struct ProfileAvatarBadge: View {
             } else {
                 Text(profileStore.initials)
                     .font(.system(size: size * 0.38, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Palette.primaryText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Palette.elevated)
             }

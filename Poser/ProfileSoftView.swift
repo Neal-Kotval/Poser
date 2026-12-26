@@ -3,7 +3,7 @@ import PhotosUI
 import SwiftUI
 
 // A test profile with a cute, clean, calm look: warm paper background, soft cards,
-// cream pills, gentle springs, and a handwritten accent used only for small notes.
+// cream pills, and gentle springs.
 // It reads the same stores as `ProfileView`; nothing here changes stored data
 // except likes and comments, which use the shared `ShootStore` methods.
 
@@ -37,10 +37,6 @@ enum SoftPalette {
 }
 
 enum SoftType {
-    /// The handwritten grace note. Noteworthy ships with iOS and scales with Dynamic Type.
-    static func hand(_ size: CGFloat, relativeTo style: Font.TextStyle = .body) -> Font {
-        .custom("Noteworthy-Light", size: size, relativeTo: style)
-    }
     static let name = Font.system(.title2, design: .rounded, weight: .semibold)
     static let title = Font.system(.headline, design: .rounded, weight: .semibold)
     static let body = Font.system(.subheadline, design: .rounded)
@@ -63,7 +59,7 @@ struct ProfileSoftView: View {
     let shareCard: UIImage?
     let onClose: () -> Void
 
-    @AppStorage("poser.softLookDark") private var isDark = false
+    @AppStorage("poser.darkLook") private var isDark = true
     @State private var editingProfile = false
     @State private var tab: SoftTab = ProcessInfo.processInfo.arguments.contains("-PoserSoftProgress") ? .progress : .shots
     @State private var openShot: CompletedShot?
@@ -133,7 +129,7 @@ struct ProfileSoftView: View {
             } onCancel: {
                 editingProfile = false
             }
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(isDark ? .dark : .light)
         }
         .sheet(item: $openShot) { shot in
             SoftPostView(shotID: shot.id, shootStore: shootStore, profileStore: profileStore)
@@ -204,7 +200,7 @@ struct ProfileSoftView: View {
                 Text(insights.currentStreak > 0
                      ? "on a \(insights.currentStreak)-day streak ✿"
                      : "take a shot today to start a streak ✿")
-                    .font(SoftType.hand(17, relativeTo: .callout))
+                    .font(SoftType.body)
                     .foregroundStyle(SoftPalette.soft)
             }
 
@@ -379,7 +375,7 @@ struct ProfileSoftView: View {
                 Text("how it's going")
                     .font(SoftType.title)
                 Text(insights.trendHeadline.lowercased())
-                    .font(SoftType.hand(16, relativeTo: .callout))
+                    .font(SoftType.body)
                     .foregroundStyle(SoftPalette.muted)
                 if insights.recentScores.count >= 2 {
                     Chart {
@@ -430,7 +426,7 @@ struct ProfileSoftView: View {
                 }
                 if let id = tappedCharm, let milestone = insights.milestones.first(where: { $0.id == id }) {
                     Text(milestone.isEarned ? "\(milestone.detail) ✿" : "\(milestone.detail) · \(milestone.progress)/\(milestone.goal)")
-                        .font(SoftType.hand(16, relativeTo: .callout))
+                        .font(SoftType.body)
                         .foregroundStyle(SoftPalette.muted)
                         .frame(maxWidth: .infinity)
                         .multilineTextAlignment(.center)
@@ -502,7 +498,7 @@ struct ProfileSoftView: View {
             Text(title)
                 .font(SoftType.title)
             Text(note)
-                .font(SoftType.hand(16, relativeTo: .callout))
+                .font(SoftType.body)
                 .foregroundStyle(SoftPalette.soft)
                 .multilineTextAlignment(.center)
         }
@@ -531,7 +527,7 @@ private struct SoftShotCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             HStack {
                 Text(shot.createdAt.formatted(.dateTime.month(.abbreviated).day()).lowercased())
-                    .font(SoftType.hand(15, relativeTo: .footnote))
+                    .font(SoftType.caption)
                     .foregroundStyle(SoftPalette.muted)
                 Spacer(minLength: 4)
                 if shot.isLiked {
@@ -588,7 +584,7 @@ struct SoftPostView: View {
     @ObservedObject var shootStore: ShootStore
     @ObservedObject var profileStore: UserProfileStore
 
-    @AppStorage("poser.softLookDark") private var isDark = false
+    @AppStorage("poser.darkLook") private var isDark = true
     @State private var photo: UIImage?
     @State private var reference: UIImage?
     @State private var viewerStart: Int?
@@ -612,7 +608,7 @@ struct SoftPostView: View {
                 if let shot {
                     VStack(alignment: .leading, spacing: 20) {
                         Text(shot.createdAt.formatted(date: .long, time: .omitted).lowercased())
-                            .font(SoftType.hand(18, relativeTo: .body))
+                            .font(SoftType.body)
                             .foregroundStyle(SoftPalette.muted)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 28)
@@ -648,13 +644,13 @@ struct SoftPostView: View {
                                 .font(SoftType.title)
                             if shot.commentList.isEmpty {
                                 Text("leave yourself a little note about this one")
-                                    .font(SoftType.hand(16, relativeTo: .callout))
+                                    .font(SoftType.body)
                                     .foregroundStyle(SoftPalette.soft)
                             }
                             ForEach(shot.commentList) { comment in
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(comment.text)
-                                        .font(SoftType.hand(17, relativeTo: .body))
+                                        .font(SoftType.body)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Text("\(comment.author.lowercased()) · \(comment.createdAt.formatted(.relative(presentation: .named)))")
                                         .font(SoftType.caption)
@@ -708,7 +704,7 @@ struct SoftPostView: View {
                             .overlay { Image(uiImage: page.image).resizable().scaledToFill() }
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         Text(page.label == "REFERENCE" ? "the inspo" : "my try")
-                            .font(SoftType.hand(15, relativeTo: .footnote))
+                            .font(SoftType.caption)
                             .foregroundStyle(SoftPalette.muted)
                     }
                     .padding(EdgeInsets(top: 8, leading: 8, bottom: 6, trailing: 8))
