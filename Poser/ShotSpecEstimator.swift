@@ -262,6 +262,14 @@ enum Pose2DReader {
         return CGRect(x: minX, y: top, width: maxX - minX, height: bottom - top)
     }
 
+    /// The largest person, so a passerby Vision happens to list first is not the subject.
+    static func mainPerson(_ people: [VNHumanBodyPoseObservation]) -> VNHumanBodyPoseObservation? {
+        func size(_ person: VNHumanBodyPoseObservation) -> CGFloat {
+            box(points(person)).map { $0.width * $0.height } ?? 0
+        }
+        return people.max { size($0) < size($1) }
+    }
+
     /// Nose-to-ankle span in normalized image height, when the whole body is visible.
     static func noseToAnkle(_ points: [PoseJoint: CGPoint]) -> CGFloat? {
         guard hasUprightBodyEvidence(points), let nose = points[.nose] else { return nil }
@@ -358,21 +366,22 @@ enum ShotSpecEstimator {
         let segmentation = VNGeneratePersonSegmentationRequest()
         segmentation.qualityLevel = .balanced
         segmentation.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        let instances = VNGeneratePersonInstanceMaskRequest()
         // Run separately so one unavailable model does not block the others.
         var requests: [(String, VNRequest)] = [("3D pose", pose3D)]
         if let pose2DRequest { requests.append(("2D pose", pose2DRequest)) }
-        requests += [("horizon", horizon), ("segmentation", segmentation)]
+        requests += [("horizon", horizon), ("segmentation", segmentation), ("person instances", instances)]
         for (name, request) in requests {
             log.add("\(name): \(VisionRunner.perform(request, on: handler).map { "FAILED \($0)" } ?? "ok")")
         }
 
-        let resolvedPose2D = reusePose2D ? pose2D : pose2DRequest?.results?.first
+        let resolvedPose2D = reusePose2D ? pose2D : pose2DRequest?.results.flatMap(Pose2DReader.mainPerson)
         let points2D = resolvedPose2D.map(Pose2DReader.points) ?? [:]
         let horizonDegrees = horizon.results?.first.map { Double($0.angle) * 180 / .pi }
         let personBox = Pose2DReader.box(points2D)
-        let silhouette = segmentation.results?.first.map {
-            silhouettePoints(mask: $0.pixelBuffer, personBox: personBox)
-        } ?? []
+        let silhouette = bestSilhouette(
+            combined: segmentation.results?.first.map { silhouettePoints(mask: $0.pixelBuffer, personBox: personBox) } ?? [],
+            people: instances.results?.first.map(instanceOutlines) ?? [], joints: Array(points2D.values))
         log.add("horizon \(horizonDegrees.map(fmt) ?? "none"), silhouette \(silhouette.count) points, 2D joints \(points2D.count)")
         let aspect = size.width / max(size.height, 1)
 
@@ -437,17 +446,55 @@ enum ShotSpecEstimator {
     }
 
     static func silhouettePoints(mask: CVPixelBuffer, personBox: CGRect? = nil) -> [CGPoint] {
+        selectSilhouette(contours: contours(in: mask), personBox: personBox)
+    }
+
+    /// Each detected person's largest outline.
+    private static func instanceOutlines(_ observation: VNInstanceMaskObservation) -> [[CGPoint]] {
+        observation.allInstances.compactMap { instance in
+            guard let mask = try? observation.generateMask(forInstances: IndexSet(integer: instance)) else { return nil }
+            return contours(in: mask).max { area($0) < area($1) }
+        }.filter { area($0) >= 0.0008 }
+    }
+
+    /// The combined mask keeps limbs better but misses some people and can merge several.
+    /// Uses whichever outline holds more of the subject's joints.
+    static func bestSilhouette(combined: [CGPoint], people: [[CGPoint]], joints: [CGPoint]) -> [CGPoint] {
+        guard !joints.isEmpty else { return combined.isEmpty && people.count == 1 ? people[0] : combined }
+        func covered(_ outline: [CGPoint]) -> Int {
+            guard outline.count >= 3 else { return 0 }
+            let path = CGMutablePath()
+            path.addLines(between: outline)
+            path.closeSubpath()
+            return joints.filter { path.contains($0) }.count
+        }
+        guard let person = people.max(by: { covered($0) < covered($1) }) else { return combined }
+        // Joints on someone far smaller belong to a bystander; a close-up can hide the subject's own.
+        if let largest = people.max(by: { area($0) < area($1) }), area(largest) > 4 * area(person) { return largest }
+        let own = covered(person), merged = covered(combined)
+        return own > merged || (own == merged && own > 0 && people.count > 1) ? person : combined
+    }
+
+    private static func contours(in mask: CVPixelBuffer) -> [[CGPoint]] {
         let request = VNDetectContoursRequest()
         request.detectsDarkOnLight = false
         request.maximumImageDimension = 256
         let handler = VNImageRequestHandler(cvPixelBuffer: mask, options: [:])
         guard (try? handler.perform([request])) != nil,
               let observation = request.results?.first else { return [] }
-        let contours = observation.topLevelContours.compactMap { contour -> [CGPoint]? in
+        return observation.topLevelContours.compactMap { contour in
             guard let simplified = try? contour.polygonApproximation(epsilon: 0.003) else { return nil }
-            return simplified.normalizedPoints.map { CGPoint(x: CGFloat($0.x), y: 1 - CGFloat($0.y)) }
+            // Rounding puts people cut off by the photo's edge a hair outside 0...1.
+            return simplified.normalizedPoints.map {
+                CGPoint(x: min(max(CGFloat($0.x), 0), 1), y: min(max(1 - CGFloat($0.y), 0), 1))
+            }
         }
-        return selectSilhouette(contours: contours, personBox: personBox)
+    }
+
+    private static func area(_ points: [CGPoint]) -> CGFloat {
+        abs(zip(points, points.dropFirst() + points.prefix(1)).reduce(CGFloat.zero) {
+            $0 + $1.0.x * $1.1.y - $1.1.x * $1.0.y
+        }) / 2
     }
 
     /// A segmentation mask can contain several people. Match its contour to the pose used for
@@ -459,10 +506,7 @@ enum ShotSpecEstimator {
             }) else { return nil }
             let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
             guard bounds.width >= 0.03, bounds.height >= 0.08 else { return nil }
-            let doubleArea = zip(points, points.dropFirst() + points.prefix(1)).reduce(CGFloat.zero) {
-                $0 + $1.0.x * $1.1.y - $1.1.x * $1.0.y
-            }
-            let area = abs(doubleArea) / 2
+            let area = area(points)
             guard area >= 0.005 else { return nil }
             return (points, bounds, area)
         }

@@ -203,6 +203,22 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(selected, target)
     }
 
+    func testBestSilhouetteKeepsTheOutlineHoldingMoreOfTheBody() {
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> [CGPoint] {
+            [CGPoint(x: x, y: y), CGPoint(x: x + w, y: y), CGPoint(x: x + w, y: y + h), CGPoint(x: x, y: y + h)]
+        }
+        let joints = [CGPoint(x: 0.3, y: 0.2), CGPoint(x: 0.3, y: 0.5), CGPoint(x: 0.3, y: 0.8)]
+        let full = rect(0.2, 0.1, 0.2, 0.8), legless = rect(0.2, 0.1, 0.2, 0.5), stranger = rect(0.7, 0.1, 0.2, 0.8)
+        let merged = rect(0.1, 0.1, 0.85, 0.8)
+        XCTAssertEqual(ShotSpecEstimator.bestSilhouette(combined: full, people: [legless], joints: joints), full)
+        XCTAssertEqual(ShotSpecEstimator.bestSilhouette(combined: [], people: [stranger, full], joints: joints), full)
+        XCTAssertEqual(ShotSpecEstimator.bestSilhouette(combined: merged, people: [stranger, full], joints: joints), full)
+        let closeUp = rect(0.4, 0.05, 0.6, 0.9), bystander = rect(0.25, 0.15, 0.1, 0.7)
+        XCTAssertEqual(ShotSpecEstimator.bestSilhouette(combined: merged, people: [bystander, closeUp], joints: joints), closeUp)
+        XCTAssertTrue(ShotSpecEstimator.bestSilhouette(combined: [], people: [stranger], joints: joints).isEmpty)
+        XCTAssertTrue(ShotSpecEstimator.bestSilhouette(combined: [], people: [full, stranger], joints: []).isEmpty)
+    }
+
     func testSilhouetteRejectsUnassociatedOrAmbiguousPeople() {
         let left = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.35, y: 0.1),
                     CGPoint(x: 0.35, y: 0.8), CGPoint(x: 0.1, y: 0.8)]

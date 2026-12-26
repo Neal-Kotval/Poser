@@ -183,7 +183,7 @@ enum AnalysisService {
 
             let observations = Array((classify.results ?? []).prefix(15))
             let labels = observations.prefix(8).map(\.identifier)
-            let pose = person.results?.first
+            let pose = person.results.flatMap(Pose2DReader.mainPerson)
             let poseSkeleton = pose.flatMap(PoseSkeleton.detected)
             let primaryFace = face.results?.max(by: {
                 $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
