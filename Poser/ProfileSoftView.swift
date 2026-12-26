@@ -8,24 +8,32 @@ import SwiftUI
 // except likes and comments, which use the shared `ShootStore` methods.
 
 enum SoftPalette {
-    static let canvas = Color(red: 0.949, green: 0.949, blue: 0.941)      // #F2F2F0
-    static let card = Color.white
-    static let cream = Color(red: 0.941, green: 0.929, blue: 0.910)       // #F0EDE8
-    static let ink = Color(red: 0.102, green: 0.102, blue: 0.102)         // #1A1A1A
-    static let muted = Color(red: 0.412, green: 0.412, blue: 0.404)       // #696967
-    static let soft = Color(red: 0.541, green: 0.541, blue: 0.541)        // #8A8A8A
-    static let line = Color.black.opacity(0.07)
+    static let canvas = tone(0xF2F2F0, 0x1B1A19)
+    static let card = tone(0xFFFFFF, 0x292725)
+    static let cream = tone(0xF0EDE8, 0x33302D)
+    static let ink = tone(0x1A1A1A, 0xF3EFE9)
+    static let muted = tone(0x696967, 0xC4BEB6)
+    static let soft = tone(0x8A8A8A, 0x9C968F)
+    static let line = ink.opacity(0.1)
     static let shadow = Color.black.opacity(0.07)
 
-    static let blush = Color(red: 0.965, green: 0.839, blue: 0.839)       // #F6D6D6
-    static let sage = Color(red: 0.847, green: 0.902, blue: 0.827)        // #D8E6D3
-    static let sky = Color(red: 0.839, green: 0.894, blue: 0.941)         // #D6E4F0
-    static let butter = Color(red: 0.961, green: 0.914, blue: 0.784)      // #F5E9C8
-    static let lilac = Color(red: 0.890, green: 0.855, blue: 0.941)       // #E3DAF0
+    static let blush = tone(0xF6D6D6, 0x5E3F42)
+    static let sage = tone(0xD8E6D3, 0x43533F)
+    static let sky = tone(0xD6E4F0, 0x3B4C5C)
+    static let butter = tone(0xF5E9C8, 0x5A4E33)
+    static let lilac = tone(0xE3DAF0, 0x4C4360)
     static let pastels = [blush, sage, sky, butter, lilac]
 
-    static let heart = Color(red: 0.89, green: 0.45, blue: 0.52)
-    static let chartLine = Color(red: 0.55, green: 0.68, blue: 0.56)
+    static let heart = tone(0xE37385, 0xEE8C9B)
+    static let chartLine = tone(0x8CAD8F, 0xA5C7A7)
+
+    private static func tone(_ light: Int, _ dark: Int) -> Color {
+        Color(UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
+    }
 }
 
 enum SoftType {
@@ -52,8 +60,11 @@ struct ProfileSoftView: View {
     @ObservedObject var inspirationStore: InspirationStore
     let onOpenReference: (InspirationItem) -> Void
     let onAddPoses: ([PhotosPickerItem]) -> Void
+    let shareCard: UIImage?
     let onClose: () -> Void
 
+    @AppStorage("poser.softLookDark") private var isDark = false
+    @State private var editingProfile = false
     @State private var tab: SoftTab = ProcessInfo.processInfo.arguments.contains("-PoserSoftProgress") ? .progress : .shots
     @State private var openShot: CompletedShot?
     @State private var posePicks: [PhotosPickerItem] = []
@@ -64,6 +75,14 @@ struct ProfileSoftView: View {
 
     private enum SoftTab: String, CaseIterable {
         case shots, poses, progress
+
+        var symbol: String {
+            switch self {
+            case .shots: "square.grid.3x3"
+            case .poses: "figure.stand"
+            case .progress: "chart.line.uptrend.xyaxis"
+            }
+        }
     }
 
     private var insights: ProfileInsights {
@@ -80,7 +99,6 @@ struct ProfileSoftView: View {
             VStack(spacing: 22) {
                 topBar
                 header(insights)
-                statPills(insights)
                 tabSwitcher
                 Group {
                     switch tab {
@@ -100,12 +118,22 @@ struct ProfileSoftView: View {
         }
         .foregroundStyle(SoftPalette.ink)
         .background(SoftPalette.canvas.ignoresSafeArea())
-        .preferredColorScheme(.light)
+        .preferredColorScheme(isDark ? .dark : .light)
         .onAppear { withAnimation(.easeOut(duration: 0.6)) { appeared = true } }
         .onChange(of: posePicks) { _, items in
             guard !items.isEmpty else { return }
             posePicks = []
             onAddPoses(items)
+        }
+        .sheet(isPresented: $editingProfile) {
+            EditProfileView(profile: profileStore.profile) { name, bio in
+                profileStore.updateDisplayName(name)
+                profileStore.updateBio(bio)
+                editingProfile = false
+            } onCancel: {
+                editingProfile = false
+            }
+            .preferredColorScheme(.dark)
         }
         .sheet(item: $openShot) { shot in
             SoftPostView(shotID: shot.id, shootStore: shootStore, profileStore: profileStore)
@@ -135,39 +163,73 @@ struct ProfileSoftView: View {
                 .font(SoftType.caption)
                 .foregroundStyle(SoftPalette.soft)
             Spacer()
-            Color.clear.frame(width: 44, height: 44)
+            Button { isDark.toggle() } label: {
+                Image(systemName: isDark ? "sun.max" : "moon")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SoftPalette.muted)
+                    .frame(width: 36, height: 36)
+                    .background(SoftPalette.card, in: Circle())
+                    .shadow(color: SoftPalette.shadow, radius: 8, y: 3)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isDark ? "Switch to light" : "Switch to dark")
         }
         .padding(.top, 4)
     }
 
     private func header(_ insights: ProfileInsights) -> some View {
-        VStack(spacing: 10) {
-            softAvatar(size: 96)
-                .padding(5)
-                .background(SoftPalette.cream, in: Circle())
-                .shadow(color: SoftPalette.shadow, radius: 12, y: 5)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 20) {
+                softAvatar(size: 84)
+                    .padding(4)
+                    .background(SoftPalette.cream, in: Circle())
+                    .shadow(color: SoftPalette.shadow, radius: 12, y: 5)
+                HStack(spacing: 0) {
+                    stat(value: "\(insights.shotCount)", label: "shots")
+                    stat(value: insights.bestMatch.map { "\($0)%" } ?? "—", label: "best match")
+                    stat(value: "\(insights.posesTried)", label: "poses tried")
+                }
+            }
 
-            Text(profileStore.profile.displayName)
-                .font(SoftType.name)
-                .multilineTextAlignment(.center)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(profileStore.profile.displayName)
+                    .font(SoftType.name)
+                if let bio = profileStore.profile.bio {
+                    Text(bio.lowercased())
+                        .font(SoftType.body)
+                        .foregroundStyle(SoftPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(insights.currentStreak > 0
+                     ? "on a \(insights.currentStreak)-day streak ✿"
+                     : "take a shot today to start a streak ✿")
+                    .font(SoftType.hand(17, relativeTo: .callout))
+                    .foregroundStyle(SoftPalette.soft)
+            }
 
-            Text((profileStore.profile.bio ?? "recreating shots i love, one pose at a time").lowercased())
-                .font(SoftType.body)
-                .foregroundStyle(SoftPalette.muted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-
-            Text(insights.currentStreak > 0
-                 ? "on a \(insights.currentStreak)-day streak ✿"
-                 : "take a shot today to start a streak ✿")
-                .font(SoftType.hand(17, relativeTo: .callout))
-                .foregroundStyle(SoftPalette.soft)
-                .rotationEffect(.degrees(-2))
-                .padding(.top, 2)
+            HStack(spacing: 8) {
+                Button { editingProfile = true } label: { headerButton("edit profile") }
+                if let shareCard {
+                    let image = Image(uiImage: shareCard)
+                    ShareLink(item: image, preview: SharePreview("\(profileStore.profile.displayName) on Poser", image: image)) {
+                        headerButton("share profile", symbol: "square.and.arrow.up")
+                    }
+                }
+            }
+            .buttonStyle(SoftPressStyle())
         }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func headerButton(_ title: String, symbol: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+            Text(title).lineLimit(1).minimumScaleFactor(0.85)
+        }
+        .font(.system(.subheadline, design: .rounded, weight: .semibold))
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(SoftPalette.cream, in: Capsule())
     }
 
     private func softAvatar(size: CGFloat) -> some View {
@@ -187,15 +249,7 @@ struct ProfileSoftView: View {
         .accessibilityHidden(true)
     }
 
-    private func statPills(_ insights: ProfileInsights) -> some View {
-        HStack(spacing: 8) {
-            statPill(value: "\(insights.shotCount)", label: "shots")
-            statPill(value: insights.bestMatch.map { "\($0)%" } ?? "—", label: "best match")
-            statPill(value: "\(insights.posesTried)", label: "poses tried")
-        }
-    }
-
-    private func statPill(value: String, label: String) -> some View {
+    private func stat(value: String, label: String) -> some View {
         VStack(spacing: 2) {
             Text(value)
                 .font(.system(.headline, design: .rounded, weight: .semibold))
@@ -206,39 +260,38 @@ struct ProfileSoftView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, minHeight: 58)
-        .background(SoftPalette.cream, in: Capsule())
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
 
     private var tabSwitcher: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             ForEach(SoftTab.allCases, id: \.self) { item in
                 let selected = item == tab
                 Button {
                     withAnimation(calm) { tab = item }
                 } label: {
-                    Text(item.rawValue)
+                    Label(item.rawValue, systemImage: item.symbol)
                         .font(.system(.subheadline, design: .rounded, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .foregroundStyle(selected ? SoftPalette.ink : SoftPalette.soft)
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .background {
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .overlay(alignment: .bottom) {
                             if selected {
                                 Capsule()
-                                    .fill(SoftPalette.card)
-                                    .shadow(color: SoftPalette.shadow, radius: 6, y: 2)
+                                    .fill(SoftPalette.ink)
+                                    .frame(height: 2)
                                     .matchedGeometryEffect(id: "softTab", in: tabSpace)
                             }
                         }
-                        .contentShape(Capsule())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
         }
-        .padding(4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .background(SoftPalette.cream.opacity(0.7), in: Capsule())
+        .background(alignment: .bottom) { SoftPalette.line.frame(height: 1) }
     }
 
     // MARK: Shots
@@ -508,7 +561,7 @@ private struct SoftShotCard: View {
                     .frame(width: 44, height: 54)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .padding(EdgeInsets(top: 3, leading: 3, bottom: 9, trailing: 3))
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .background(SoftPalette.card, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .shadow(color: Color.black.opacity(0.14), radius: 5, y: 2)
                     .rotationEffect(.degrees(tilt))
                     .offset(x: -8, y: -10)
@@ -535,6 +588,7 @@ struct SoftPostView: View {
     @ObservedObject var shootStore: ShootStore
     @ObservedObject var profileStore: UserProfileStore
 
+    @AppStorage("poser.softLookDark") private var isDark = false
     @State private var photo: UIImage?
     @State private var reference: UIImage?
     @State private var viewerStart: Int?
@@ -627,7 +681,7 @@ struct SoftPostView: View {
         }
         .foregroundStyle(SoftPalette.ink)
         .background(SoftPalette.canvas.ignoresSafeArea())
-        .preferredColorScheme(.light)
+        .preferredColorScheme(isDark ? .dark : .light)
         .task {
             guard let shot else { return }
             photo = shootStore.photo(for: shot)
@@ -658,7 +712,7 @@ struct SoftPostView: View {
                             .foregroundStyle(SoftPalette.muted)
                     }
                     .padding(EdgeInsets(top: 8, leading: 8, bottom: 6, trailing: 8))
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(SoftPalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .shadow(color: Color.black.opacity(0.1), radius: 12, y: 5)
                     .rotationEffect(.degrees(index == 0 ? -4 : 3))
                     .offset(y: index == 0 ? 0 : 14)
@@ -690,7 +744,7 @@ struct SoftPostView: View {
             Button { post() } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(trimmed.isEmpty ? SoftPalette.soft : .white)
+                    .foregroundStyle(trimmed.isEmpty ? SoftPalette.soft : SoftPalette.canvas)
                     .frame(width: 40, height: 40)
                     .background(trimmed.isEmpty ? SoftPalette.cream : SoftPalette.ink, in: Circle())
                     .frame(width: 44, height: 44)

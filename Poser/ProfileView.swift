@@ -139,6 +139,7 @@ struct ProfileView: View {
                                 onOpenReference(item)
                             },
                             onAddPoses: onAddPoses,
+                            shareCard: profileCard,
                             onClose: { showingSoftLook = false })
         }
         #endif
