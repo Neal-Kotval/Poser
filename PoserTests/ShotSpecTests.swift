@@ -25,6 +25,28 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(preserved.tiltDegrees, -7)
     }
 
+    func testLocalCoachTurnsMeasuredDifferencesIntoTips() throws {
+        let box = CGRect(x: 0.3, y: 0.2, width: 0.4, height: 0.7)
+        let reference = ShotSpec(source: .pose3D, cameraHeightRatio: 0.5, distanceMeters: 2,
+                                 pitchDegrees: 10, subjectYawDegrees: 170, subjectBox: box)
+        let shot = ShotSpec(source: .pose3D, cameraHeightRatio: 0.9, distanceMeters: 3,
+                            pitchDegrees: 0, subjectYawDegrees: 170, subjectBox: box)
+        let tips = try XCTUnwrap(LocalShotCoach.tips(reference: reference, shot: shot, match: nil))
+        XCTAssertEqual(tips.count, 3)
+        XCTAssertTrue(tips[0].hasPrefix("Step closer"))
+        XCTAssertTrue(tips[1].hasPrefix("Lower the phone"))
+        XCTAssertEqual(tips[2], "Tilt the phone up about 10°.")
+        XCTAssertEqual(LocalShotCoach.tips(reference: reference, shot: reference, match: nil), [])
+
+        // 170° to -170° is a 20° turn, not 340°.
+        let turned = ShotSpec(source: .pose3D, subjectYawDegrees: -170)
+        XCTAssertEqual(LocalShotCoach.tips(reference: reference, shot: turned, match: nil),
+                       ["Turn your body about 20° to your left."])
+
+        let unmeasured = ShotSpec(source: .fallback)
+        XCTAssertNil(LocalShotCoach.tips(reference: unmeasured, shot: unmeasured, match: nil))
+    }
+
     func testSemanticPlanWithoutPersonDoesNotSetPoseGeometry() {
         let plan = GeminiReferencePlan(hasPerson: false, summary: "Match the foreground.",
                                        poseCue: "", framingCue: "Keep the horizon low.",

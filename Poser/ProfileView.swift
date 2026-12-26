@@ -217,16 +217,17 @@ struct ProfileView: View {
     /// Test builds only: opens the experimental soft profile look.
     private var softLookButton: some View {
         Button { showingSoftLook = true } label: {
-            Image(systemName: "sparkles")
+            Label("Try soft look", systemImage: "sparkles")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Palette.primaryText)
-                .frame(width: 30, height: 30)
-                .poserGlass(cornerRadius: 15, interactive: true)
-                .frame(width: 44, height: 44)
+                .foregroundStyle(Palette.background)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .background(Palette.primaryText, in: Capsule())
+                .fixedSize()
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Try soft look")
     }
     #endif
 
@@ -900,6 +901,7 @@ struct ShotPostCard: View {
     @State private var viewerStart: ViewerStart?
     @State private var burstHeart = false
     @State private var confirmingDelete = false
+    @State private var comparingCoaches = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct ViewerStart: Identifiable {
@@ -939,6 +941,15 @@ struct ShotPostCard: View {
                 shareCard = rendered
             }
         }
+        #if DEBUG
+        .sheet(isPresented: $comparingCoaches) {
+            if let photo, let reference { CoachComparisonView(reference: reference, shot: photo) }
+        }
+        .task(id: photo) {
+            comparingCoaches = photo != nil && shot.id == shootStore.shots.first?.id
+                && ProcessInfo.processInfo.arguments.contains("-PoserCompareCoaches")
+        }
+        #endif
         .fullScreenCover(item: $viewerStart) { start in
             ShotPhotoViewer(pages: pages, startIndex: start.index)
         }
@@ -970,6 +981,11 @@ struct ShotPostCard: View {
                 if let photo {
                     Button { save(photo) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
                 }
+                #if DEBUG
+                if photo != nil, reference != nil {
+                    Button("Compare coaches (test)", systemImage: "rectangle.split.3x1") { comparingCoaches = true }
+                }
+                #endif
                 Button(role: .destructive) { confirmingDelete = true } label: {
                     Label("Delete shot", systemImage: "trash")
                 }

@@ -81,6 +81,7 @@ struct HomeView: View {
     @State private var geminiShotFeedback: String?
     @State private var geminiMessage: String?
     @State private var isGeneratingFeedback = false
+    @State private var comparingCoaches = false
     @State private var scannedScene: UIImage?
     @State private var sceneMatches: [SceneMatch] = []
     @State private var selectedMatches: Set<UUID> = []
@@ -1283,6 +1284,15 @@ struct HomeView: View {
                 .padding(16)
                 .background(Palette.surface, in: RoundedRectangle(cornerRadius: PoserRadius.surface))
             }
+            #if DEBUG
+            if let referenceImage {
+                Button("Compare coaches (test)", systemImage: "rectangle.split.3x1") { comparingCoaches = true }
+                    .frame(minHeight: 44)
+                    .sheet(isPresented: $comparingCoaches) {
+                        CoachComparisonView(reference: referenceImage, shot: image)
+                    }
+            }
+            #endif
             if let poseScore {
                 HStack {
                     Text("Pose match")
