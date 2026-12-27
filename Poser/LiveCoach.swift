@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import Foundation
 import Vision
 import simd
@@ -88,6 +89,8 @@ struct LiveReading {
     var silhouette: [CGPoint] = []
     /// Present when LiDAR depth let Vision measure the subject instead of assuming 1.8 m.
     var measuredSubjectHeight: Double?
+    /// See `FaceLight.stops`.
+    var faceLight: Double?
 }
 
 /// Chooses one person to follow when Vision finds several. The reference position
@@ -149,11 +152,29 @@ final class LiveFrameAnalyzer {
         // the delivered intrinsics and any depth attachment directly.
         let options: [VNImageOption: Any] = delivered == nil ? [.cameraIntrinsics: intrinsics as CFData] : [:]
         let handler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, orientation: orientation, options: options)
-        let reading = Self.reading(using: handler, frameSize: frameSize, focalPixels: focalPixels,
+        var reading = Self.reading(using: handler, frameSize: frameSize, focalPixels: focalPixels,
                                    subjectHeightMeters: subjectHeightMeters, targetX: targetX,
                                    previousSubjectBox: previousSubjectBox)
+        reading.faceLight = Self.faceLight(using: handler, pixelBuffer: pixelBuffer, orientation: orientation,
+                                           subjectBox: reading.subjectBox)
         previousSubjectBox = reading.subjectBox
         return reading
+    }
+
+    private static func faceLight(using handler: VNImageRequestHandler, pixelBuffer: CVPixelBuffer,
+                                  orientation: CGImagePropertyOrientation, subjectBox: CGRect?) -> Double? {
+        guard let subjectBox else { return nil }
+        let request = VNDetectFaceRectanglesRequest()
+        try? handler.perform([request])
+        let faces = (request.results ?? []).map {
+            CGRect(x: $0.boundingBox.minX, y: 1 - $0.boundingBox.maxY,
+                   width: $0.boundingBox.width, height: $0.boundingBox.height)
+        }
+        // Joint boxes can stop at the nose, so match on the center with some room above.
+        let person = subjectBox.insetBy(dx: -0.03, dy: -0.05)
+        guard let face = faces.filter({ person.contains(CGPoint(x: $0.midX, y: $0.midY)) })
+            .max(by: { $0.width < $1.width }) else { return nil }
+        return FaceLight.stops(in: CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation), faceBox: face)
     }
 
     static func reading(using handler: VNImageRequestHandler, frameSize: CGSize, focalPixels: Double,
@@ -247,7 +268,7 @@ final class LiveFrameAnalyzer {
 struct CoachInstruction: Equatable {
     enum Kind: String, Equatable {
         case findSubject, stepBack, stepCloser, raisePhone, lowerPhone, subjectTurnRight, subjectTurnLeft
-        case tiltUp, tiltDown, level, panLeft, panRight, adjustPose, checkSetup, hold
+        case tiltUp, tiltDown, level, panLeft, panRight, adjustPose, faceShadow, checkSetup, hold
 
         /// The few words under a moving arrow. Nil when only text can explain the tip.
         var arrowCaption: String? {
@@ -263,7 +284,7 @@ struct CoachInstruction: Equatable {
             case .panLeft: "Aim left"
             case .panRight: "Aim right"
             case .level: "Straighten"
-            case .findSubject, .adjustPose, .checkSetup, .hold: nil
+            case .findSubject, .adjustPose, .faceShadow, .checkSetup, .hold: nil
             }
         }
     }
@@ -297,6 +318,7 @@ struct CoachInstruction: Equatable {
     static let panRight = CoachInstruction(.panRight, "Turn the phone slightly right", symbol: "arrow.right")
     static let aimUp = CoachInstruction(.tiltUp, "Aim the phone slightly up", symbol: "arrow.up")
     static let aimDown = CoachInstruction(.tiltDown, "Aim the phone slightly down", symbol: "arrow.down")
+    static let faceShadow = CoachInstruction(.faceShadow, "Face is in shadow. Turn them toward the light", symbol: "sun.max")
     static let checkSetup = CoachInstruction(.checkSetup, "Compare with the photo, then shoot", symbol: "viewfinder")
     static let hold = CoachInstruction(.hold, "Looks right. Take the shot", symbol: "checkmark.circle.fill")
 
@@ -376,6 +398,10 @@ struct CoachTolerances {
     var centerOffset = 0.08
     var sizeFraction = 0.12
     var poseScore = 85
+    /// Stops. Skin tone alone can put a well-lit face about two stops below a bright scene, so
+    /// the fixed limit stays past that. The drop compares a person only with themselves.
+    var faceShadow = 2.3
+    var faceShadowDrop = 1.5
 }
 
 /// Turns live readings into one instruction at a time, using visible framing and pose
@@ -404,6 +430,7 @@ final class LiveCoach {
     private var cachedFrameOverlap: Int?
     private var cachedFrameMaskAspect: CGFloat?
     private var cachedFrameMask: SilhouetteMatcher.Mask?
+    private var bestFaceLight: Double?
     private(set) var hasFreshReading = false
 
     init(spec: ShotSpec, referencePose: PoseSkeleton? = nil, liveAspect: CGFloat = 3.0 / 4.0,
@@ -439,6 +466,7 @@ final class LiveCoach {
             hasFreshReading = true
         } else if let lastReadingAt, now.timeIntervalSince(lastReadingAt) > 1.5 {
             smoothed = LiveReading()
+            bestFaceLight = nil
             poseMatch = nil
             poseEvaluated = false
             overlapEvaluated = false
@@ -509,6 +537,8 @@ final class LiveCoach {
             if error > limits.distanceFraction { return .stepCloser(meters: live - target) }
             if error < -limits.distanceFraction { return .stepBack(meters: target - live) }
         }
+        // Last, so a spot with no better light never hides the other guidance.
+        if faceIsInShadow { return .faceShadow }
         if (spec.distanceMeters != nil && smoothed.distanceMeters == nil)
             || (spec.cameraHeightRatio != nil && smoothed.cameraHeightRatio == nil)
             || (spec.subjectYawDegrees != nil && smoothed.subjectYawDegrees == nil)
@@ -517,6 +547,14 @@ final class LiveCoach {
             return .checkSetup
         }
         return .hold
+    }
+
+    private var faceIsInShadow: Bool {
+        guard let light = smoothed.faceLight else { return false }
+        // A reference with a shadowed face is probably a silhouette on purpose.
+        if let target = spec.faceLight, light > target - 0.5 { return false }
+        return light < -tolerances.faceShadow
+            || (light < -1 && (bestFaceLight ?? light) - light > tolerances.faceShadowDrop)
     }
 
     private func settle(_ next: CoachInstruction) -> CoachInstruction {
@@ -560,6 +598,7 @@ final class LiveCoach {
         }
         guard let box = reading.subjectBox else {
             smoothed = LiveReading()
+            bestFaceLight = nil
             poseMatch = nil
             return
         }
@@ -574,6 +613,8 @@ final class LiveCoach {
             smoothed.subjectYawDegrees.map { $0 + smoothing * Self.angleDifference(new, $0) } ?? new
         }
         smoothed.visionPitchDegrees = reading.visionPitchDegrees
+        smoothed.faceLight = reading.faceLight.map { blend(smoothed.faceLight, $0) }
+        if let light = smoothed.faceLight { bestFaceLight = max(bestFaceLight ?? light, light) }
         smoothed.frameAspect = reading.frameAspect
         smoothed.pose = reading.pose
         smoothed.silhouette = reading.silhouette

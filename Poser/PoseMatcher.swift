@@ -12,6 +12,17 @@ enum PoseMatcher {
                         referenceOutline: [CGPoint] = [],
                         referenceMask: SilhouetteMatcher.Mask? = nil,
                         liveOutline: [CGPoint] = []) -> PoseMatch? {
+        let legs: [PoseJoint] = [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
+        let referenceShowsLegs = legs.contains { reference?[$0] != nil }
+        var reference = reference, live = live
+        var outlinesCompare = true
+        if !referenceShowsLegs, let target = reference, let current = live {
+            // Skeletons are scaled to whatever is visible, so a waist-up reference has to be
+            // compared with only the same joints of a full body.
+            outlinesCompare = !legs.contains { current[$0] != nil }
+            reference = PoseSkeleton.normalized(target.points.filter { current[$0.key] != nil })
+            live = PoseSkeleton.normalized(current.points.filter { target[$0.key] != nil })
+        }
         let priority: [PoseJoint] = [
             .nose, .leftShoulder, .rightShoulder,
             .leftElbow, .rightElbow, .leftWrist, .rightWrist,
@@ -26,13 +37,14 @@ enum PoseMatcher {
         }
         let compared = Set(differences.map(\.0))
         let hasArm = !compared.isDisjoint(with: [.leftElbow, .rightElbow, .leftWrist, .rightWrist])
-        let hasLeg = !compared.isDisjoint(with: [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle])
+        let hasLeg = !referenceShowsLegs || !compared.isDisjoint(with: legs)
         let jointEvidence = differences.count >= 5 && hasArm && hasLeg
         // A segmented shape alone is not evidence of a person or a measurable pose.
         guard jointEvidence else { return nil }
 
-        let outlineScore = referenceMask.flatMap { SilhouetteMatcher.score(referenceMask: $0, live: liveOutline) }
-            ?? SilhouetteMatcher.score(reference: referenceOutline, live: liveOutline)
+        let outlineScore = !outlinesCompare ? nil
+            : referenceMask.flatMap { SilhouetteMatcher.score(referenceMask: $0, live: liveOutline) }
+                ?? SilhouetteMatcher.score(reference: referenceOutline, live: liveOutline)
 
         // Body-box normalized coordinates make this independent of camera distance.
         // Give arm and leg endpoints extra weight because they carry the pose.
@@ -53,6 +65,9 @@ enum PoseMatcher {
         if score >= 85 {
             return PoseMatch(score: score, cue: "Pose is close to the reference", comparedJoints: differences.count)
         }
+        if let cue = differentPoseCue(reference: reference, live: live, score: score) {
+            return PoseMatch(score: score, cue: cue, comparedJoints: differences.count)
+        }
         if let outlineScore, outlineScore < 85, jointScore >= 85 {
             return PoseMatch(score: score, cue: "Adjust your body shape to match the reference", comparedJoints: differences.count)
         }
@@ -62,6 +77,24 @@ enum PoseMatcher {
                              comparedJoints: differences.count)
         }
         return PoseMatch(score: score, cue: "Match the reference pose", comparedJoints: 0)
+    }
+
+    /// Naming one arm or leg is no help when the whole body is in another position.
+    private static func differentPoseCue(reference: PoseSkeleton?, live: PoseSkeleton?, score: Int) -> String? {
+        if let target = reference.flatMap(torsoLean), let current = live.flatMap(torsoLean), abs(target - current) > 45 {
+            return target > current ? "Lie back like the reference" : "Sit or stand up like the reference"
+        }
+        return score < 35 ? "This is a different pose. Check the reference photo" : nil
+    }
+
+    /// Degrees between the torso and vertical: 0 upright, 90 lying down.
+    private static func torsoLean(_ skeleton: PoseSkeleton) -> Double? {
+        guard let leftShoulder = skeleton[.leftShoulder], let rightShoulder = skeleton[.rightShoulder],
+              let leftHip = skeleton[.leftHip], let rightHip = skeleton[.rightHip] else { return nil }
+        let dx = (leftHip.x + rightHip.x - leftShoulder.x - rightShoulder.x) / 2
+        let dy = (leftHip.y + rightHip.y - leftShoulder.y - rightShoulder.y) / 2
+        guard hypot(dx, dy) > 0.05 else { return nil }
+        return abs(Double(atan2(dx, dy))) * 180 / .pi
     }
 
     private static func isFacingCamera(live: PoseSkeleton?, reference: PoseSkeleton?) -> Bool {

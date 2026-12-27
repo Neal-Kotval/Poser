@@ -220,6 +220,36 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(result.kind, .hold)
     }
 
+    private func lastInstruction(faceLight: [Double], reference: Double? = nil) -> CoachInstruction.Kind? {
+        var target = spec
+        target.faceLight = reference
+        let coach = LiveCoach(spec: target, switchAfter: 1)
+        for light in faceLight {
+            var frame = reading()
+            frame.faceLight = light
+            for _ in 0..<12 { coach.update(reading: frame, pitchDegrees: 10, rollDegrees: 0) }
+        }
+        return coach.instruction?.kind
+    }
+
+    func testFaceShadowUsesAWideLimitOrTheSamePersonsBetterLight() {
+        XCTAssertEqual(lastInstruction(faceLight: [-2.8]), .faceShadow)
+        XCTAssertEqual(lastInstruction(faceLight: [-1.8]), .hold, "May be skin tone, not shadow")
+        XCTAssertEqual(lastInstruction(faceLight: [0.9, -1.8]), .faceShadow)
+        XCTAssertEqual(lastInstruction(faceLight: [-1.8, 0.9]), .hold)
+        XCTAssertEqual(lastInstruction(faceLight: [-2.8], reference: -2.5), .hold, "Reference is a silhouette")
+    }
+
+    func testFaceLightReadsTheFaceAgainstTheScene() throws {
+        let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 400, height: 400))
+        // Core Image measures from the bottom, so this patch is near the top of the photo.
+        let dark = CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1)).cropped(to: CGRect(x: 150, y: 300, width: 80, height: 80))
+        let image = dark.composited(over: gray)
+        let top = CGRect(x: 0.375, y: 0.05, width: 0.2, height: 0.2)
+        XCTAssertLessThan(try XCTUnwrap(FaceLight.stops(in: image, faceBox: top)), -3)
+        XCTAssertEqual(try XCTUnwrap(FaceLight.stops(in: image, faceBox: top.offsetBy(dx: 0, dy: 0.7))), 0, accuracy: 0.2)
+    }
+
     func testLevelWhenRolled() {
         XCTAssertEqual(instruction(for: reading(), roll: 6).kind, .level)
     }

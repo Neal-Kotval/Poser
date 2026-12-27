@@ -680,7 +680,7 @@ private struct CoachArrow: View {
         case .subjectTurnRight: onGround(turn("arrow.clockwise", degrees: 180))
         case .subjectTurnLeft: onGround(turn("arrow.counterclockwise", degrees: -180))
         case .level: horizon
-        case .findSubject, .adjustPose, .checkSetup, .hold: EmptyView()
+        case .findSubject, .adjustPose, .faceShadow, .checkSetup, .hold: EmptyView()
         }
     }
 

@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import UIKit
 import Vision
@@ -37,6 +38,32 @@ struct PhotoAnalysis {
     /// Head and torso joints in photo coordinates. Their spacing shows subject size even when
     /// the body runs past the edge, where an outline stops growing.
     let torsoJoints: [PoseJoint: CGPoint]
+}
+
+enum FaceLight {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    /// How much brighter the face is than the whole photo, in stops. Negative means darker.
+    /// `faceBox` is normalized with a top-left origin and `image` is already upright.
+    static func stops(in image: CIImage, faceBox: CGRect) -> Double? {
+        let frame = image.extent
+        let face = CGRect(x: frame.minX + faceBox.minX * frame.width, y: frame.minY + (1 - faceBox.maxY) * frame.height,
+                          width: faceBox.width * frame.width, height: faceBox.height * frame.height)
+        // The middle of the box, to leave out hair and background.
+        let inner = face.insetBy(dx: face.width * 0.22, dy: face.height * 0.22).intersection(frame)
+        guard !inner.isNull, inner.width >= 12, inner.height >= 12,
+              let faceLevel = level(of: image, in: inner), let sceneLevel = level(of: image, in: frame) else { return nil }
+        return log2((faceLevel + 0.001) / (sceneLevel + 0.001))
+    }
+
+    private static func level(of image: CIImage, in rect: CGRect) -> Double? {
+        guard let space = CGColorSpace(name: CGColorSpace.linearSRGB) else { return nil }
+        let average = image.applyingFilter("CIAreaAverage", parameters: ["inputExtent": CIVector(cgRect: rect)])
+        var pixel = [Float](repeating: 0, count: 4)
+        context.render(average, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: space)
+        return max(0, Double(0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2]))
+    }
 }
 
 /// Brightness in stops. Never compares one face's brightness with another's, which would
@@ -297,9 +324,12 @@ enum AnalysisService {
             } else {
                 summary = "We found a person in the frame. Match their position, then refine your angle and light."
             }
-            let estimate = ShotSpecEstimator.estimate(cgImage: cgImage, orientation: orientation, imageData: imageData,
+            var estimate = ShotSpecEstimator.estimate(cgImage: cgImage, orientation: orientation, imageData: imageData,
                                                       subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight,
                                                       pose2D: pose, reusePose2D: true)
+            estimate.spec.faceLight = faceBox.flatMap {
+                FaceLight.stops(in: CIImage(cgImage: cgImage).oriented(orientation), faceBox: $0)
+            }
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)

@@ -45,13 +45,15 @@ struct ShotSpec: Equatable {
     let subjectYawDegrees: Double?
     let horizonDegrees: Double?
     /// Normalized to the reference image, top-left origin.
-    let subjectBox: CGRect?
+    var subjectBox: CGRect?
     /// Normalized to the reference image, top-left origin.
     let silhouette: [CGPoint]
     let subjectHeightMeters: Double
     let focalSource: FocalSource
     /// Reference image width divided by height.
     let imageAspect: CGFloat
+    /// See `FaceLight.stops`. Nil when no face was readable.
+    var faceLight: Double? = nil
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,
@@ -75,12 +77,9 @@ struct ShotSpec: Equatable {
     var heightBucket: CameraHeightBucket? { cameraHeightRatio.map(CameraHeightBucket.init(ratio:)) }
 
     func withSubjectBox(_ box: CGRect?) -> ShotSpec {
-        ShotSpec(source: source, cameraHeightRatio: cameraHeightRatio, distanceMeters: distanceMeters,
-                 distanceIsApproximate: distanceIsApproximate, pitchDegrees: pitchDegrees,
-                 subjectYawDegrees: subjectYawDegrees, horizonDegrees: horizonDegrees,
-                 subjectBox: box ?? subjectBox, silhouette: silhouette,
-                 subjectHeightMeters: subjectHeightMeters, focalSource: focalSource,
-                 imageAspect: imageAspect)
+        var copy = self
+        copy.subjectBox = box ?? subjectBox
+        return copy
     }
 
     var cameraHeightMeters: Double? { cameraHeightRatio.map { $0 * subjectHeightMeters } }

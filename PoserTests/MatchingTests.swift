@@ -353,6 +353,38 @@ final class MatchingTests: XCTestCase {
         XCTAssertNil(PoseMatcher.compare(reference: noLeg, live: noLeg))
     }
 
+    private func standing(legs: Bool, leftWristY: CGFloat = 0.55) -> PoseSkeleton {
+        var points: [PoseJoint: CGPoint] = [
+            .nose: CGPoint(x: 0.5, y: 0.1),
+            .leftShoulder: CGPoint(x: 0.6, y: 0.22), .rightShoulder: CGPoint(x: 0.4, y: 0.22),
+            .leftElbow: CGPoint(x: 0.66, y: 0.38), .rightElbow: CGPoint(x: 0.34, y: 0.38),
+            .leftWrist: CGPoint(x: 0.68, y: leftWristY), .rightWrist: CGPoint(x: 0.32, y: 0.55),
+            .leftHip: CGPoint(x: 0.56, y: 0.52), .rightHip: CGPoint(x: 0.44, y: 0.52)
+        ]
+        if legs {
+            points[.leftAnkle] = CGPoint(x: 0.56, y: 0.95)
+            points[.rightAnkle] = CGPoint(x: 0.44, y: 0.95)
+        }
+        return PoseSkeleton.normalized(points)!
+    }
+
+    func testWaistUpReferenceScoresAgainstAFullBody() throws {
+        let same = try XCTUnwrap(PoseMatcher.compare(reference: standing(legs: false), live: standing(legs: true)))
+        XCTAssertEqual(same.score, 100)
+        let raised = try XCTUnwrap(PoseMatcher.compare(reference: standing(legs: false),
+                                                       live: standing(legs: true, leftWristY: 0.15)))
+        XCTAssertLessThan(raised.score, 85)
+        XCTAssertEqual(raised.cue, "Lower your left arm")
+        XCTAssertNil(PoseMatcher.compare(reference: standing(legs: true), live: standing(legs: false)))
+    }
+
+    func testLyingDownIsCalledADifferentPose() throws {
+        let upright = standing(legs: true)
+        let lying = try XCTUnwrap(PoseSkeleton.normalized(upright.points.mapValues { CGPoint(x: $0.y, y: $0.x) }))
+        XCTAssertEqual(PoseMatcher.compare(reference: lying, live: upright)?.cue, "Lie back like the reference")
+        XCTAssertEqual(PoseMatcher.compare(reference: upright, live: lying)?.cue, "Sit or stand up like the reference")
+    }
+
     func testOutlineContributesToPoseScore() {
         let pose = fiveJointPose(rightWristY: 0.3)
         let full = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.9, y: 0.1),
