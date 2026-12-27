@@ -2,15 +2,23 @@ import SwiftUI
 
 // MARK: - Foundations
 
-/// The app-wide colors, light and dark. `SoftPalette` holds the values.
+/// The app-wide colors, light and dark.
 enum Palette {
-    static let background = SoftPalette.canvas
-    static let surface = SoftPalette.card
-    static let elevated = SoftPalette.cream
-    static let border = SoftPalette.ink.opacity(0.12)
-    static let primaryText = SoftPalette.ink
-    static let secondaryText = SoftPalette.muted
-    static let tertiaryText = SoftPalette.soft
+    static let background = tone(0xF2F2F0, 0x1B1A19)
+    static let surface = tone(0xFFFFFF, 0x292725)
+    static let elevated = tone(0xF0EDE8, 0x33302D)
+    static let border = primaryText.opacity(0.12)
+    static let primaryText = tone(0x1A1A1A, 0xF3EFE9)
+    static let secondaryText = tone(0x696967, 0xC4BEB6)
+    static let tertiaryText = tone(0x8A8A8A, 0x9C968F)
+
+    private static func tone(_ light: Int, _ dark: Int) -> Color {
+        Color(UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
+    }
 }
 
 enum PoserSpace {

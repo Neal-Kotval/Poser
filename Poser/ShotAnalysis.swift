@@ -33,6 +33,82 @@ struct PhotoAnalysis {
     let shotSpec: ShotSpec
     let summary: String
     let recipe: ShotRecipe
+    let light: PhotoLight?
+    /// Head and torso joints in photo coordinates. Their spacing shows subject size even when
+    /// the body runs past the edge, where an outline stops growing.
+    let torsoJoints: [PoseJoint: CGPoint]
+}
+
+/// Brightness in stops. Never compares one face's brightness with another's, which would
+/// mistake skin tone for bad light; a face is only compared with its own other side.
+struct PhotoLight: Equatable {
+    let backgroundStops: Double
+    /// Fraction of the background that is pure white.
+    let blownBackground: Double
+    /// Positive when the image-left side of the face is brighter.
+    let faceSideStops: Double?
+
+    static func measure(_ image: UIImage, outline: [CGPoint], subjectBox: CGRect?, faceBox: CGRect?) -> PhotoLight? {
+        let side = 512
+        var pixels = [UInt8](repeating: 0, count: side * side)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.translateBy(x: 0, y: CGFloat(side))
+            context.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(context)
+            image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+            UIGraphicsPopContext()
+            return true
+        }
+        guard drawn else { return nil }
+
+        let subject = CGMutablePath()
+        if outline.count >= 3 {
+            subject.addLines(between: outline)
+            subject.closeSubpath()
+        } else if let box = subjectBox ?? faceBox {
+            subject.addRect(box)
+        }
+        var total = 0.0, count = 0.0, blown = 0.0
+        for y in stride(from: 0, to: side, by: 4) {
+            for x in stride(from: 0, to: side, by: 4) {
+                let point = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(side), y: (CGFloat(y) + 0.5) / CGFloat(side))
+                if subject.contains(point) { continue }
+                let value = pixels[y * side + x]
+                total += linear(value)
+                count += 1
+                if value >= 250 { blown += 1 }
+            }
+        }
+        // A subject filling the frame leaves too little background to judge.
+        guard count >= 800 else { return nil }
+        return PhotoLight(backgroundStops: log2(total / count + 0.001), blownBackground: blown / count,
+                          faceSideStops: faceBox.flatMap { faceSide($0, pixels: pixels, side: side) })
+    }
+
+    private static func faceSide(_ box: CGRect, pixels: [UInt8], side: Int) -> Double? {
+        // The middle of the box, to leave out hair and background.
+        let inner = box.insetBy(dx: box.width * 0.2, dy: box.height * 0.2)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !inner.isNull else { return nil }
+        let columns = Int(inner.minX * CGFloat(side))..<Int(inner.maxX * CGFloat(side))
+        let rows = Int(inner.minY * CGFloat(side))..<Int(inner.maxY * CGFloat(side))
+        guard columns.count >= 12, rows.count >= 12 else { return nil }
+        let half = columns.count / 2
+        var left = 0.0, right = 0.0
+        for y in rows {
+            for offset in 0..<half {
+                left += linear(pixels[y * side + columns.lowerBound + offset])
+                right += linear(pixels[y * side + columns.upperBound - 1 - offset])
+            }
+        }
+        let area = Double(half * rows.count)
+        return log2((left / area + 0.001) / (right / area + 0.001))
+    }
+
+    private static func linear(_ value: UInt8) -> Double { pow(Double(value) / 255, 2.2) }
 }
 
 enum PoseJoint: String, CaseIterable {
@@ -244,7 +320,12 @@ enum AnalysisService {
                                  poseSkeleton: poseSkeleton, faceDistanceMeters: faceDistance,
                                  subjectBox: estimate.spec.subjectBox ?? faceBox,
                                  geometry: geometry, shotSpec: estimate.spec,
-                                 summary: summary, recipe: recipe)
+                                 summary: summary, recipe: recipe,
+                                 light: PhotoLight.measure(image, outline: estimate.spec.silhouette,
+                                                           subjectBox: estimate.spec.subjectBox, faceBox: faceBox),
+                                 torsoJoints: (pose.map(Pose2DReader.points) ?? [:]).filter {
+                                     [.nose, .neck, .leftShoulder, .rightShoulder, .leftHip, .rightHip].contains($0.key)
+                                 })
         }.value
     }
 }

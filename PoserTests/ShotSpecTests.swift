@@ -4,27 +4,6 @@ import UIKit
 @testable import Poser
 
 final class ShotSpecTests: XCTestCase {
-    func testSemanticReferencePlanSeedsOnlyUnmeasuredSetup() {
-        let plan = GeminiReferencePlan(hasPerson: true, summary: "Keep the figure low in frame.",
-                                       poseCue: "Lean forward.", framingCue: "Leave sky above.",
-                                       lightCue: "Use side light.", poseStyle: .leaning,
-                                       cameraLevel: .knee, tilt: .up, distance: .far)
-        let unmeasured = ShotSpec(source: .fallback)
-        var suggested = ReferenceStartingSetup(spec: unmeasured)
-        suggested.apply(plan, preserving: unmeasured)
-        XCTAssertEqual(suggested.distanceMeters, 4)
-        XCTAssertEqual(suggested.heightMeters, 0.6)
-        XCTAssertEqual(suggested.tiltDegrees, 10)
-
-        let measured = ShotSpec(source: .pose3D, cameraHeightRatio: 0.9,
-                                distanceMeters: 1.8, pitchDegrees: -7)
-        var preserved = ReferenceStartingSetup(spec: measured)
-        preserved.apply(plan, preserving: measured)
-        XCTAssertEqual(preserved.distanceMeters, 1.8)
-        XCTAssertEqual(preserved.heightMeters, measured.cameraHeightMeters)
-        XCTAssertEqual(preserved.tiltDegrees, -7)
-    }
-
     func testLocalCoachTurnsMeasuredDifferencesIntoTips() throws {
         let box = CGRect(x: 0.3, y: 0.2, width: 0.4, height: 0.7)
         let reference = ShotSpec(source: .pose3D, cameraHeightRatio: 0.5, distanceMeters: 2,
@@ -38,26 +17,58 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(tips[2], "Tilt the phone up about 10°.")
         XCTAssertEqual(LocalShotCoach.tips(reference: reference, shot: reference, match: nil), [])
 
-        // 170° to -170° is a 20° turn, not 340°.
-        let turned = ShotSpec(source: .pose3D, subjectYawDegrees: -170)
+        // 170° to -160° is a 30° turn, not 330°.
+        let turned = ShotSpec(source: .pose3D, subjectYawDegrees: -160)
         XCTAssertEqual(LocalShotCoach.tips(reference: reference, shot: turned, match: nil),
-                       ["Turn your body about 20° to your left."])
+                       ["Turn your body about 30° to your left."])
 
         let unmeasured = ShotSpec(source: .fallback)
         XCTAssertNil(LocalShotCoach.tips(reference: unmeasured, shot: unmeasured, match: nil))
     }
 
-    func testSemanticPlanWithoutPersonDoesNotSetPoseGeometry() {
-        let plan = GeminiReferencePlan(hasPerson: false, summary: "Match the foreground.",
-                                       poseCue: "", framingCue: "Keep the horizon low.",
-                                       lightCue: "", poseStyle: .unknown,
-                                       cameraLevel: .ground, tilt: .up, distance: .close)
-        let spec = ShotSpec(source: .fallback)
-        var setup = ReferenceStartingSetup(spec: spec)
-        setup.apply(plan, preserving: spec)
-        XCTAssertEqual(setup.distanceMeters, 2.5)
-        XCTAssertEqual(setup.heightMeters, 1.5)
-        XCTAssertEqual(setup.tiltDegrees, 0)
+    func testLocalCoachAimsAtTheAdjustedLiveGuide() {
+        let box = CGRect(x: 0.4, y: 0.3, width: 0.2, height: 0.4)
+        let reference = ShotSpec(source: .fallback, subjectBox: box)
+        let guide = PoseGuidePlacement(scale: 1, offset: CGSize(width: 0.15, height: 0))
+        let onGuide = ShotSpec(source: .fallback, subjectBox: box.offsetBy(dx: 0.15, dy: 0))
+        XCTAssertEqual(LocalShotCoach.tips(reference: reference, shot: onGuide, match: nil, guide: guide), [])
+        XCTAssertEqual(LocalShotCoach.tips(reference: reference, shot: onGuide, match: nil),
+                       ["Reframe so the subject sits further left in the photo."])
+    }
+
+    func testLocalCoachFlagsCutOffSubjectAndLight() {
+        let reference = ShotSpec(source: .fallback, subjectBox: CGRect(x: 0.3, y: 0.1, width: 0.4, height: 0.8))
+        let cutOff = ShotSpec(source: .fallback, subjectBox: CGRect(x: 0.3, y: 0.2, width: 0.4, height: 0.8))
+        let even = PhotoLight(backgroundStops: -2, blownBackground: 0, faceSideStops: 0)
+        func light(_ stops: Double = -2, blown: Double = 0, face: Double? = 0) -> PhotoLight {
+            PhotoLight(backgroundStops: stops, blownBackground: blown, faceSideStops: face)
+        }
+        func first(_ shot: ShotSpec, _ target: PhotoLight, _ current: PhotoLight) -> String? {
+            LocalShotCoach.tips(reference: reference, shot: shot, match: nil,
+                                referenceLight: target, shotLight: current)?.first
+        }
+        XCTAssertEqual(first(cutOff, even, even), "Leave some space at the bottom so nothing is cut off.")
+        XCTAssertNil(first(reference, even, even))
+        XCTAssertEqual(first(reference, even, light(blown: 0.4))?.hasPrefix("The background is too bright"), true)
+        XCTAssertEqual(first(reference, even, light(-4))?.contains("much darker"), true)
+        XCTAssertEqual(first(reference, light(face: 1.2), light(face: -1))?.contains("hits the left side"), true)
+        XCTAssertNil(first(reference, light(face: 1.2), light(face: nil)))
+    }
+
+    func testPhotoLightMeasuresFaceSideAndIgnoresTheSubject() throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400)).image { context in
+            UIColor(white: 0.5, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 90, y: 40, width: 60, height: 120))
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 150, y: 40, width: 60, height: 120))
+        }
+        let face = CGRect(x: 0.3, y: 0.1, width: 0.4, height: 0.3)
+        let light = try XCTUnwrap(PhotoLight.measure(image, outline: [], subjectBox: face, faceBox: face))
+        XCTAssertGreaterThan(try XCTUnwrap(light.faceSideStops), 2)
+        XCTAssertEqual(light.blownBackground, 0, accuracy: 0.01)
+        XCTAssertEqual(light.backgroundStops, -2.2, accuracy: 0.3)
     }
 
     func testBundledFullBodyReferenceProducesOutlineOnDevice() async throws {
@@ -144,7 +155,6 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(setup.distanceMeters, 0.64, accuracy: 0.001)
         XCTAssertEqual(setup.heightMeters, 1.5, accuracy: 0.001)
         XCTAssertEqual(setup.tiltDegrees, 0, accuracy: 0.001)
-        XCTAssertTrue(setup.distanceFromFace)
     }
 
     func testCroppedLegsDoNotSupportCameraPlacement() {

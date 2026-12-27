@@ -21,7 +21,6 @@ struct ProfileView: View {
     @State private var avatarVersion = 0
     @State private var profileCard: UIImage?
     @AppStorage("poser.darkLook") private var isDark = true
-    @State private var showingSoftLook = ProcessInfo.processInfo.arguments.contains("-PoserSoftProfile")
     @Namespace private var tabNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -131,19 +130,6 @@ struct ProfileView: View {
                 }
             }
         }
-        #if DEBUG
-        .fullScreenCover(isPresented: $showingSoftLook) {
-            ProfileSoftView(profileStore: profileStore, shootStore: shootStore,
-                            inspirationStore: inspirationStore,
-                            onOpenReference: { item in
-                                showingSoftLook = false
-                                onOpenReference(item)
-                            },
-                            onAddPoses: onAddPoses,
-                            shareCard: profileCard,
-                            onClose: { showingSoftLook = false })
-        }
-        #endif
         .alert("Profile photo", isPresented: Binding(
             get: { avatarError != nil },
             set: { if !$0 { avatarError = nil } }
@@ -179,10 +165,6 @@ struct ProfileView: View {
                     if insights.currentStreak > 0 {
                         streakChip(insights.currentStreak)
                     }
-                    #if DEBUG
-                    Spacer(minLength: 0)
-                    softLookButton
-                    #endif
                 }
                 if let bio = profileStore.profile.bio {
                     Text(bio)
@@ -224,24 +206,6 @@ struct ProfileView: View {
             }
         }
     }
-
-    #if DEBUG
-    /// Test builds only: opens the experimental soft profile look.
-    private var softLookButton: some View {
-        Button { showingSoftLook = true } label: {
-            Label("Try soft look", systemImage: "sparkles")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Palette.background)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 32)
-                .background(Palette.primaryText, in: Capsule())
-                .fixedSize()
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-    #endif
 
     private func headerButtonLabel(_ title: String, symbol: String?) -> some View {
         HStack(spacing: 6) {
@@ -832,12 +796,7 @@ struct ShotFeedView: View {
     @ObservedObject var profileStore: UserProfileStore
     let onClose: () -> Void
 
-    @State private var commentsShotID: CommentsTarget?
     @State private var message: String?
-
-    private struct CommentsTarget: Identifiable {
-        let id: UUID
-    }
 
     private var shot: CompletedShot? {
         shootStore.shots.first { $0.id == startShotID }
@@ -847,7 +806,6 @@ struct ShotFeedView: View {
         ScrollView(showsIndicators: false) {
             if let shot {
                 ShotPostCard(shot: shot, shootStore: shootStore, profileStore: profileStore,
-                             onComments: { commentsShotID = CommentsTarget(id: shot.id) },
                              onError: { message = $0 })
                     .frame(maxWidth: 620)
                     .padding(.top, PoserSpace.xSmall)
@@ -889,11 +847,6 @@ struct ShotFeedView: View {
         .onChange(of: shot == nil) { _, isRemoved in
             if isRemoved { onClose() }
         }
-        .sheet(item: $commentsShotID) { target in
-            ShotCommentsSheet(shotID: target.id, shootStore: shootStore, profileStore: profileStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
         .alert("Poser", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
@@ -904,17 +857,13 @@ struct ShotPostCard: View {
     let shot: CompletedShot
     @ObservedObject var shootStore: ShootStore
     @ObservedObject var profileStore: UserProfileStore
-    let onComments: () -> Void
     let onError: (String) -> Void
 
     @State private var photo: UIImage?
     @State private var reference: UIImage?
     @State private var shareCard: UIImage?
     @State private var viewerStart: ViewerStart?
-    @State private var burstHeart = false
     @State private var confirmingDelete = false
-    @State private var comparingCoaches = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct ViewerStart: Identifiable {
         let index: Int
@@ -953,15 +902,6 @@ struct ShotPostCard: View {
                 shareCard = rendered
             }
         }
-        #if DEBUG
-        .sheet(isPresented: $comparingCoaches) {
-            if let photo, let reference { CoachComparisonView(reference: reference, shot: photo) }
-        }
-        .task(id: photo) {
-            comparingCoaches = photo != nil && shot.id == shootStore.shots.first?.id
-                && ProcessInfo.processInfo.arguments.contains("-PoserCompareCoaches")
-        }
-        #endif
         .fullScreenCover(item: $viewerStart) { start in
             ShotPhotoViewer(pages: pages, startIndex: start.index)
         }
@@ -993,11 +933,6 @@ struct ShotPostCard: View {
                 if let photo {
                     Button { save(photo) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
                 }
-                #if DEBUG
-                if photo != nil, reference != nil {
-                    Button("Compare coaches (test)", systemImage: "rectangle.split.3x1") { comparingCoaches = true }
-                }
-                #endif
                 Button(role: .destructive) { confirmingDelete = true } label: {
                     Label("Delete shot", systemImage: "trash")
                 }
@@ -1021,44 +956,10 @@ struct ShotPostCard: View {
                 postImage(page.image, label: page.label) { viewerStart = ViewerStart(index: index) }
             }
         }
-        .overlay {
-            Image(systemName: "heart.fill")
-                .font(.system(size: 88))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.35), radius: 12)
-                .scaleEffect(reduceMotion ? 1 : (burstHeart ? 1 : 0.4))
-                .opacity(burstHeart ? 1 : 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
     }
 
     private var actionRow: some View {
         HStack(spacing: PoserSpace.small) {
-            Button { toggleLike() } label: {
-                Image(systemName: shot.isLiked ? "heart.fill" : "heart")
-                    .font(.title3.weight(.medium))
-                    .foregroundStyle(shot.isLiked ? Color.pink : Palette.primaryText)
-                    .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, value: shot.isLiked)
-                    .symbolEffectsRemoved(reduceMotion)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(shot.isLiked ? "Unlike" : "Like")
-            .accessibilityAddTraits(shot.isLiked ? [.isSelected] : [])
-
-            Button(action: onComments) {
-                Image(systemName: "bubble.right")
-                    .font(.title3.weight(.medium))
-                    .foregroundStyle(Palette.primaryText)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Comments")
-
             if let shareCard {
                 ShareLink(item: Image(uiImage: shareCard),
                           preview: SharePreview("My Poser shot", image: Image(uiImage: shareCard))) {
@@ -1078,52 +979,9 @@ struct ShotPostCard: View {
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(shot.likeCount == 1 ? "1 like" : "\(shot.likeCount) likes")
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-            ForEach(shot.commentList.suffix(2)) { comment in
-                (Text(comment.author).fontWeight(.semibold) + Text(" ") + Text(comment.text))
-                    .font(.subheadline)
-                    .lineLimit(2)
-            }
-            if shot.commentList.count > 2 {
-                Button("View all \(shot.commentList.count) comments", action: onComments)
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.secondaryText)
-            } else if shot.commentList.isEmpty {
-                Button("Add a comment…", action: onComments)
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.secondaryText)
-            }
-            Text(shot.createdAt.formatted(date: .abbreviated, time: .shortened))
-                .font(.caption)
-                .foregroundStyle(Palette.tertiaryText)
-        }
-    }
-
-    private func toggleLike() {
-        do {
-            try withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7)) {
-                try shootStore.toggleLike(shot.id)
-            }
-        } catch {
-            onError("This like could not be saved. Try again.")
-        }
-    }
-
-    private func doubleTapLike() {
-        if !shot.isLiked { toggleLike() }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if reduceMotion {
-            withAnimation(.easeInOut(duration: 0.18)) { burstHeart = true }
-        } else {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.55)) { burstHeart = true }
-        }
-        Task {
-            try? await Task.sleep(for: .milliseconds(650))
-            withAnimation(.easeOut(duration: 0.25)) { burstHeart = false }
-        }
+        Text(shot.createdAt.formatted(date: .abbreviated, time: .shortened))
+            .font(.caption)
+            .foregroundStyle(Palette.tertiaryText)
     }
 
     private func postImage(_ image: UIImage, label: String, onOpen: @escaping () -> Void) -> some View {
@@ -1142,133 +1000,17 @@ struct ShotPostCard: View {
                     .padding(8)
             }
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .onTapGesture(count: 2) { doubleTapLike() }
             .onTapGesture { onOpen() }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label == "REFERENCE" ? "Reference photo" : "My shot")
             .accessibilityHint("Opens full screen")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { onOpen() }
-            .accessibilityAction(named: "Like") { if !shot.isLiked { toggleLike() } }
     }
 
     private func save(_ photo: UIImage) {
         PhotoLibrarySaver.save(photo) { success in
             onError(success ? "Your shot is in Photos." : "Allow Photos access in Settings to save this shot.")
-        }
-    }
-}
-
-/// A post's comments with a composer, shown as a sheet like Instagram's comments.
-struct ShotCommentsSheet: View {
-    let shotID: UUID
-    @ObservedObject var shootStore: ShootStore
-    @ObservedObject var profileStore: UserProfileStore
-
-    @State private var draft = ""
-    @State private var message: String?
-    @FocusState private var composing: Bool
-
-    private var comments: [ShotComment] {
-        shootStore.shots.first { $0.id == shotID }?.commentList ?? []
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Text("Comments")
-                .font(.system(size: 16, weight: .semibold))
-                .padding(.top, 22)
-                .padding(.bottom, PoserSpace.medium)
-            Divider().overlay(Palette.border)
-            ScrollView(showsIndicators: false) {
-                if comments.isEmpty {
-                    VStack(spacing: 6) {
-                        Text("No comments yet")
-                            .font(.system(size: 20, weight: .bold))
-                        Text("Start the conversation.")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Palette.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 48)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: PoserSpace.regular) {
-                        ForEach(comments) { comment in commentRow(comment) }
-                    }
-                    .padding(PoserSpace.regular)
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            composer
-        }
-        .foregroundStyle(Palette.primaryText)
-        .background(Palette.background.ignoresSafeArea())
-        .alert("Poser", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("OK", role: .cancel) { message = nil }
-        } message: { Text(message ?? "") }
-    }
-
-    private func commentRow(_ comment: ShotComment) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            ProfileAvatarBadge(profileStore: profileStore, size: 32)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(comment.author).font(.system(size: 13, weight: .semibold))
-                    Text(comment.createdAt, format: .relative(presentation: .named))
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.tertiaryText)
-                }
-                Text(comment.text)
-                    .font(.system(size: 14))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-        .contextMenu {
-            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = comment.text }
-            Button("Delete comment", systemImage: "trash", role: .destructive) {
-                do { try withAnimation { try shootStore.removeComment(comment.id, from: shotID) } }
-                catch { message = "This comment could not be deleted. Try again." }
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Touch and hold to copy or delete")
-    }
-
-    private var composer: some View {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return HStack(alignment: .bottom, spacing: 10) {
-            ProfileAvatarBadge(profileStore: profileStore, size: 34)
-            TextField("Add a comment…", text: $draft, axis: .vertical)
-                .lineLimit(1...4)
-                .font(.system(size: 15))
-                .focused($composing)
-                .onChange(of: draft) { _, new in
-                    if new.count > ShotComment.limit { draft = String(new.prefix(ShotComment.limit)) }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            Button("Post") { post() }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(trimmed.isEmpty ? Palette.tertiaryText : Palette.primaryText)
-                .disabled(trimmed.isEmpty)
-                .frame(minWidth: 44, minHeight: 38)
-        }
-        .padding(.horizontal, PoserSpace.regular)
-        .padding(.vertical, 10)
-        .background(.bar)
-    }
-
-    private func post() {
-        do {
-            try withAnimation {
-                _ = try shootStore.addComment(draft, author: profileStore.profile.displayName, to: shotID)
-            }
-            draft = ""
-        } catch {
-            message = "This comment could not be posted. Try again."
         }
     }
 }

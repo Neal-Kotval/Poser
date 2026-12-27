@@ -1,39 +1,74 @@
+import CoreGraphics
+import Foundation
 import FoundationModels
-import SwiftUI
 
 /// Tips built only from Vision measurements. Runs offline and never sends a photo anywhere.
 enum LocalShotCoach {
     /// Nil when nothing could be measured; empty when everything measured already matches.
-    static func tips(reference: PhotoAnalysis, shot: PhotoAnalysis) -> [String]? {
+    /// Pass `guide` for a shot taken with the live outline, so tips aim at where it was drawn.
+    static func tips(reference: PhotoAnalysis, shot: PhotoAnalysis, guide: PoseGuidePlacement? = nil) -> [String]? {
         let match = PoseMatcher.compare(reference: reference.poseSkeleton, live: shot.poseSkeleton,
                                         referenceOutline: reference.shotSpec.silhouette,
                                         liveOutline: shot.shotSpec.silhouette)
         return tips(reference: reference.shotSpec.withSubjectBox(reference.subjectBox),
-                    shot: shot.shotSpec.withSubjectBox(shot.subjectBox), match: match)
+                    shot: shot.shotSpec.withSubjectBox(shot.subjectBox), match: match,
+                    referenceLight: reference.light, shotLight: shot.light,
+                    sizeRatio: sizeRatio(reference: reference, shot: shot), guide: guide)
     }
 
-    static func tips(reference: ShotSpec, shot: ShotSpec, match: PoseMatch?) -> [String]? {
+    /// How much larger the subject is in the shot, from joints visible in both photos.
+    private static func sizeRatio(reference: PhotoAnalysis, shot: PhotoAnalysis) -> CGFloat? {
+        let shared = reference.torsoJoints.keys.filter { shot.torsoJoints[$0] != nil }
+        guard shared.count >= 3 else { return nil }
+        func spread(_ analysis: PhotoAnalysis) -> CGFloat {
+            let points = shared.compactMap { analysis.torsoJoints[$0] }
+                .map { CGPoint(x: $0.x * analysis.shotSpec.imageAspect, y: $0.y) }
+            let x = points.map(\.x).reduce(0, +) / CGFloat(points.count)
+            let y = points.map(\.y).reduce(0, +) / CGFloat(points.count)
+            return points.map { hypot($0.x - x, $0.y - y) }.reduce(0, +)
+        }
+        let target = spread(reference)
+        return target > 0.02 ? spread(shot) / target : nil
+    }
+
+    static func tips(reference: ShotSpec, shot: ShotSpec, match: PoseMatch?,
+                     referenceLight: PhotoLight? = nil, shotLight: PhotoLight? = nil,
+                     sizeRatio: CGFloat? = nil, guide: PoseGuidePlacement? = nil) -> [String]? {
+        // Most important first: only the first three are shown.
         var tips: [String] = []
         var measured = match != nil
-        if let match, match.score < 85 { tips.append("\(match.cue).") }
+        let boxes = subjectBoxes(reference: reference, shot: shot, guide: guide)
 
-        let boxes = reference.subjectBox.flatMap { target in
-            shot.subjectBox.map {
-                (target: FrameMapping.map(target, fromAspect: reference.imageAspect, intoAspect: shot.imageAspect),
-                 current: $0)
-            }
+        if let boxes {
+            measured = true
+            if boxes.current.minY < 0.01, boxes.target.minY > 0.03 { tips.append("Leave some space above the head.") }
+            if boxes.current.maxY > 0.99, boxes.target.maxY < 0.97 { tips.append("Leave some space at the bottom so nothing is cut off.") }
         }
-        if let target = reference.distanceMeters, let current = shot.distanceMeters {
+        if let referenceLight, let shotLight {
             measured = true
-            let change = current - target
-            if abs(change) >= max(0.5, target * 0.2) {
-                tips.append("Step \(change > 0 ? "closer" : "back") about \(number(abs(change))) m.")
-            }
+            if let tip = lightTip(reference: referenceLight, shot: shotLight) { tips.append(tip) }
+        }
+        if let match, match.score < 85 { tips.append("\(match.cue).") }
+        let change: Double? = reference.distanceMeters.flatMap { measuredDistance in
+            shot.distanceMeters.map { $0 - measuredDistance / Double(guide?.scale ?? 1) }
+        }
+        if change != nil { measured = true }
+        if let change, let distance = reference.distanceMeters, abs(change) >= max(0.5, distance * 0.2) {
+            tips.append("Step \(change > 0 ? "closer" : "back") about \(number(abs(change))) m.")
         } else if let boxes, boxes.target.height > 0 {
-            measured = true
-            let ratio = boxes.current.height / boxes.target.height
-            if ratio > 1.2 { tips.append("Step back a little.") }
+            let cutOff = boxes.current.minY < 0.01 || boxes.current.maxY > 0.99
+            let ratio = sizeRatio.map { $0 * boxes.source.height / boxes.target.height }
+                ?? (change == nil && !cutOff ? boxes.current.height / boxes.target.height : 1)
+            if ratio > 1.25 { tips.append("Step back a little.") }
             if ratio < 0.8 { tips.append("Step a little closer.") }
+        }
+        if let boxes {
+            let x = boxes.target.midX - boxes.current.midX
+            let y = boxes.target.midY - boxes.current.midY
+            if abs(x) > 0.08 || abs(y) > 0.08 {
+                let side = abs(x) >= abs(y) ? (x > 0 ? "further right" : "further left") : (y > 0 ? "lower" : "higher")
+                tips.append("Reframe so the subject sits \(side) in the photo.")
+            }
         }
         if let target = reference.cameraHeightMeters, let current = shot.cameraHeightMeters {
             measured = true
@@ -43,25 +78,53 @@ enum LocalShotCoach {
         }
         if let target = reference.pitchDegrees, let current = shot.pitchDegrees {
             measured = true
-            if abs(target - current) >= 5 {
+            if abs(target - current) >= 8 {
                 tips.append("Tilt the phone \(target > current ? "up" : "down") about \(Int(abs(target - current).rounded()))°.")
             }
         }
         if let target = reference.subjectYawDegrees, let current = shot.subjectYawDegrees {
             measured = true
             let turn = (target - current).remainder(dividingBy: 360)
-            if abs(turn) >= 15 {
+            if abs(turn) >= 25 {
                 tips.append("Turn your body about \(Int((abs(turn) / 5).rounded()) * 5)° to your \(turn > 0 ? "right" : "left").")
             }
         }
-        if let boxes {
-            measured = true
-            let offset = boxes.target.midX - boxes.current.midX
-            if abs(offset) > 0.08 {
-                tips.append("Reframe so the subject sits further \(offset > 0 ? "right" : "left") in the photo.")
-            }
-        }
         return measured ? Array(tips.prefix(3)) : nil
+    }
+
+    /// Outlines and joint boxes differ in size, so both photos must use the same kind.
+    private static func subjectBoxes(reference: ShotSpec, shot: ShotSpec,
+                                     guide: PoseGuidePlacement?) -> (source: CGRect, target: CGRect, current: CGRect)? {
+        let outlines = FrameMapping.boundingBox(of: reference.silhouette).flatMap { target in
+            FrameMapping.boundingBox(of: shot.silhouette).map { (target, $0) }
+        }
+        guard let (source, current) = outlines ?? reference.subjectBox.flatMap({ target in
+            shot.subjectBox.map { (target, $0) }
+        }) else { return nil }
+        guard let guide else {
+            return (source, FrameMapping.map(source, fromAspect: reference.imageAspect, intoAspect: shot.imageAspect), current)
+        }
+        var focalRatio: CGFloat = 1
+        if case .exif(let millimeters) = reference.focalSource, millimeters > 0 {
+            focalRatio = CGFloat(LensModel.phoneMainEquivalentMM / millimeters)
+        }
+        return FrameMapping.mapTarget(silhouette: outlines == nil ? [] : reference.silhouette, fallback: source,
+                                      fromAspect: reference.imageAspect, intoAspect: shot.imageAspect,
+                                      focalRatio: focalRatio).map { (source, guide.applying(to: $0), current) }
+    }
+
+    private static func lightTip(reference: PhotoLight, shot: PhotoLight) -> String? {
+        if shot.blownBackground - reference.blownBackground > 0.25 {
+            return "The background is too bright. Turn so the light is on the subject's face, not behind them."
+        }
+        let change = shot.backgroundStops - reference.backgroundStops
+        if change < -1.5 { return "The scene is much darker than the reference. Find more light or raise the exposure." }
+        if change > 1.5 { return "The scene is much brighter than the reference. Find shade or lower the exposure." }
+        if let target = reference.faceSideStops, let current = shot.faceSideStops,
+           abs(target) > 0.6, abs(target - current) > 0.8 {
+            return "Turn so the light hits the \(target > 0 ? "left" : "right") side of the face, as seen in the photo."
+        }
+        return nil
     }
 
     private static func number(_ value: Double) -> String {
@@ -96,121 +159,3 @@ struct CoachUnavailable: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
-
-#if DEBUG
-/// Test builds only: the same two photos through every coach, with timing and a running vote count.
-struct CoachComparisonView: View {
-    let reference: UIImage
-    let shot: UIImage
-
-    private enum Coach: String, CaseIterable, Identifiable {
-        case gemini = "Gemini", local = "Poser rules", apple = "Apple on-device"
-        var id: Self { self }
-        var note: String { self == .gemini ? "cloud · sends both photos" : "offline" }
-    }
-    private struct Outcome { let text: String; let seconds: Double; let failed: Bool }
-
-    @State private var outcomes: [Coach: Outcome] = [:]
-    @State private var voted: Set<Coach> = []
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: PoserSpace.medium) {
-                    HStack(spacing: PoserSpace.small) {
-                        photo(reference, label: "Reference photo")
-                        photo(shot, label: "My shot")
-                    }
-                    ForEach(Coach.allCases) { card($0) }
-                }
-                .padding(PoserSpace.regular)
-            }
-            .background(Palette.background)
-            .navigationTitle("Compare coaches")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
-        }
-        .task { await run() }
-    }
-
-    private func photo(_ image: UIImage, label: String) -> some View {
-        Image(uiImage: image).resizable().scaledToFit()
-            .frame(maxWidth: .infinity, maxHeight: 220)
-            .accessibilityLabel(label)
-    }
-
-    private func card(_ coach: Coach) -> some View {
-        VStack(alignment: .leading, spacing: PoserSpace.small) {
-            HStack {
-                Text(coach.rawValue).font(PoserType.action)
-                Spacer()
-                Text(outcomes[coach].map { "\($0.seconds.formatted(.number.precision(.fractionLength(1)))) s · \(coach.note)" } ?? coach.note)
-                    .font(PoserType.caption).foregroundStyle(Palette.secondaryText)
-            }
-            if let outcome = outcomes[coach] {
-                Text(outcome.text).font(PoserType.supporting)
-                    .foregroundStyle(outcome.failed ? Palette.secondaryText : Palette.primaryText)
-                if !outcome.failed {
-                    HStack {
-                        voteButton(coach, up: true)
-                        voteButton(coach, up: false)
-                    }
-                    .disabled(voted.contains(coach))
-                }
-            } else {
-                ProgressView()
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(PoserSpace.regular)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: PoserRadius.surface))
-    }
-
-    private func voteButton(_ coach: Coach, up: Bool) -> some View {
-        let key = "poser.coachVotes.\(coach.rawValue).\(up ? "up" : "down")"
-        let count = UserDefaults.standard.integer(forKey: key)
-        return Button {
-            UserDefaults.standard.set(count + 1, forKey: key)
-            voted.insert(coach)
-        } label: {
-            Label("\(count)", systemImage: up ? "hand.thumbsup" : "hand.thumbsdown")
-                .frame(minWidth: 56, minHeight: 44)
-        }
-        .accessibilityLabel("\(up ? "Good" : "Bad") tips from \(coach.rawValue), \(count) votes")
-    }
-
-    private func run() async {
-        guard outcomes.isEmpty else { return }
-        let start = Date()
-        async let gemini: Void = record(.gemini, since: start) {
-            try await GeminiImageCoach.compare(reference: reference, shot: shot, measuredScore: nil, measuredCue: nil)
-        }
-        var tips: [String]?
-        await record(.local, since: start) {
-            let target = try await AnalysisService.analyze(reference)
-            let current = try await AnalysisService.analyze(shot)
-            guard let result = LocalShotCoach.tips(reference: target, shot: current) else {
-                throw CoachUnavailable("Couldn't measure enough in these photos to give tips.")
-            }
-            tips = result
-            return result.isEmpty ? "Nothing to fix in what I could measure." : result.joined(separator: "\n")
-        }
-        await record(.apple, since: start) {
-            // With nothing to reword, the model invents advice.
-            guard let tips, !tips.isEmpty else { throw CoachUnavailable("No measured tips to reword.") }
-            return try await AppleShotCoach.reword(tips)
-        }
-        await gemini
-    }
-
-    private func record(_ coach: Coach, since start: Date, _ work: () async throws -> String) async {
-        do {
-            let text = try await work()
-            outcomes[coach] = Outcome(text: text, seconds: Date().timeIntervalSince(start), failed: false)
-        } catch {
-            outcomes[coach] = Outcome(text: (error as? LocalizedError)?.errorDescription ?? "\(error)", seconds: Date().timeIntervalSince(start), failed: true)
-        }
-    }
-}
-#endif

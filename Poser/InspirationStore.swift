@@ -30,16 +30,10 @@ enum InspirationStoreError: LocalizedError {
 }
 
 extension UIImage {
-    func resized(maxDimension: CGFloat, pixelScale: Bool = false) -> UIImage {
-        let width = pixelScale ? CGFloat(cgImage?.width ?? Int(size.width * scale)) : size.width
-        let height = pixelScale ? CGFloat(cgImage?.height ?? Int(size.height * scale)) : size.height
-        let longest = max(max(width, height), 1)
-        if pixelScale && longest <= maxDimension { return self }
-        let ratio = min(1, maxDimension / longest)
-        let renderSize = CGSize(width: max(1, width * ratio), height: max(1, height * ratio))
-        let format = UIGraphicsImageRendererFormat()
-        if pixelScale { format.scale = 1 }
-        return UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in
+    func resized(maxDimension: CGFloat) -> UIImage {
+        let ratio = min(1, maxDimension / max(size.width, size.height, 1))
+        let renderSize = CGSize(width: max(1, size.width * ratio), height: max(1, size.height * ratio))
+        return UIGraphicsImageRenderer(size: renderSize).image { _ in
             draw(in: CGRect(origin: .zero, size: renderSize))
         }
     }

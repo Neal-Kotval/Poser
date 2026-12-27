@@ -4,46 +4,14 @@ struct ReferenceStartingSetup {
     var distanceMeters: Double
     var heightMeters: Double
     var tiltDegrees: Double
-    let distanceFromFace: Bool
 
     init(spec: ShotSpec? = nil, faceDistanceMeters: Double? = nil) {
         let faceEstimate = spec?.distanceMeters == nil ? faceDistanceMeters : nil
         distanceMeters = min(8, max(0.3, spec?.distanceMeters ?? faceEstimate ?? 2.5))
         heightMeters = min(2.2, max(0.3, spec?.cameraHeightMeters ?? 1.5))
         tiltDegrees = min(35, max(-35, spec?.pitchDegrees ?? 0))
-        distanceFromFace = faceEstimate != nil
     }
 
-    mutating func apply(_ plan: GeminiReferencePlan, preserving spec: ShotSpec) {
-        guard plan.hasPerson else { return }
-        if spec.distanceMeters == nil && !distanceFromFace {
-            switch plan.distance {
-            case .close: distanceMeters = 1.2
-            case .medium: distanceMeters = 2.5
-            case .far: distanceMeters = 4
-            case .unknown: break
-            }
-        }
-        if spec.cameraHeightMeters == nil {
-            switch plan.cameraLevel {
-            case .ground: heightMeters = 0.35
-            case .knee: heightMeters = 0.6
-            case .hip: heightMeters = 1
-            case .chest: heightMeters = 1.3
-            case .eye: heightMeters = plan.poseStyle == .seated ? 1.2 : 1.6
-            case .overhead: heightMeters = 2
-            case .unknown: break
-            }
-        }
-        if spec.pitchDegrees == nil {
-            switch plan.tilt {
-            case .up: tiltDegrees = 10
-            case .level: tiltDegrees = 0
-            case .down: tiltDegrees = -10
-            case .unknown: break
-            }
-        }
-    }
 }
 
 struct BubblePoseFigure: View, Animatable {

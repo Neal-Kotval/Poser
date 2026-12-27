@@ -96,11 +96,6 @@ struct HomeView: View {
     @State private var poseScore: Int?
     /// The running pose comparison for the captured shot; saving waits on it so the score is never dropped.
     @State private var comparisonTask: Task<Void, Never>?
-    @State private var referencePlan: GeminiReferencePlan?
-    @State private var geminiShotFeedback: String?
-    @State private var geminiMessage: String?
-    @State private var isGeneratingFeedback = false
-    @State private var comparingCoaches = false
     @State private var scannedScene: UIImage?
     @State private var sceneMatches: [SceneMatch] = []
     @State private var selectedMatches: Set<UUID> = []
@@ -120,14 +115,11 @@ struct HomeView: View {
 
     @State private var selectedReferenceTags: Set<ReferenceTag> = []
     @State private var referenceQuery = ""
-    @State private var localReferences: [ReferenceAsset] = ReferenceCatalog.feedItems
-    @State private var remoteReferences: [ReferenceAsset]?
+    @State private var filteredReferences: [ReferenceAsset] = ReferenceCatalog.feedItems
     @State private var visibleFeedCount = HomeFeedPaging.pageSize
     @State private var lastPagedContentHeight: CGFloat = 0
     @State private var isLoadingMoreFeed = false
     @State private var feedPageTask: Task<Void, Never>?
-    @State private var isRemoteSearching = false
-    @State private var referenceSearchTask: Task<Void, Never>?
     @State private var isReferenceSearchExpanded = false
     @State private var isSearchKeyboardVisible = false
     @FocusState private var isReferenceSearchFocused: Bool
@@ -286,17 +278,14 @@ struct HomeView: View {
     private var cameraPage: some View {
         if showLiveCamera {
             CameraScreen(
-            mode: .guide,
             recipe: selectedRecipe,
             targetX: analysis?.subjectPoint?.x ?? 0.5,
             guidePlacement: $liveGuidePlacement,
             targetPose: analysis?.poseSkeleton,
-            shotGeometry: analysis?.geometry,
             shotSpec: analysis.map { $0.shotSpec.withSubjectBox($0.subjectBox) },
             referenceImage: selectedRecipe == nil ? nil : referenceImage,
             referenceTitle: shootQueue.isEmpty ? nil : matchingTitle(for: shootQueue[currentShotIndex]),
             queueProgress: shootQueue.isEmpty ? nil : (currentShotIndex + 1, shootQueue.count),
-            embedded: true,
             isActive: activeTab == .camera || previewedTab == .camera || isCameraTransitioning
         ) { image in
             if !shootQueue.isEmpty || (selectedRecipe != nil && referenceImage != nil) {
@@ -364,8 +353,8 @@ struct HomeView: View {
             )
         }
         .background(Palette.background)
-        .onChange(of: referenceQuery) { _, _ in scheduleReferenceSearch() }
-        .onChange(of: selectedReferenceTags) { _, _ in scheduleReferenceSearch() }
+        .onChange(of: referenceQuery) { _, _ in updateFilteredReferences() }
+        .onChange(of: selectedReferenceTags) { _, _ in updateFilteredReferences() }
         .onChange(of: homeFeedMode) { _, mode in
             if mode == .saved {
                 closeReferenceSearch()
@@ -462,10 +451,6 @@ struct HomeView: View {
         }
         profileStore.updateDisplayName("Nathan")
         profileStore.updateBio("Golden hour enjoyer. Recreating Pinterest shots one pose at a time.")
-        if let first = shootStore.shots.first, first.commentList.isEmpty {
-            try? shootStore.toggleLike(first.id)
-            try? shootStore.addComment("Finally got the lean right 🙌", author: "Nathan", to: first.id)
-        }
         if ProcessInfo.processInfo.arguments.contains("-PoserOpenFirstShot") {
             selectedCompletedShot = shootStore.shots.first
         }
@@ -571,14 +556,11 @@ struct HomeView: View {
             closeReferenceSearch()
             selectedReferenceTags = []
             referenceQuery = ""
-            referenceSearchTask?.cancel()
-            localReferences = ReferenceCatalog.feedItems
-            remoteReferences = nil
+            filteredReferences = ReferenceCatalog.feedItems
             visibleFeedCount = HomeFeedPaging.pageSize
             lastPagedContentHeight = 0
             feedPageTask?.cancel()
             isLoadingMoreFeed = false
-            isRemoteSearching = false
             isEditingInspiration = false
             selectedInspiration = []
             pendingReferenceDeletion = []
@@ -713,13 +695,9 @@ struct HomeView: View {
                         .font(PoserType.caption)
                         .foregroundStyle(Palette.secondaryText)
                         .lineLimit(1)
-                    if isRemoteSearching {
-                        ProgressView().tint(Palette.primaryText).scaleEffect(0.75)
-                    }
                     Spacer()
                     Button("Clear") {
                         referenceQuery = ""
-                        remoteReferences = nil
                     }
                     .font(PoserType.caption.weight(.semibold))
                     .foregroundStyle(Palette.primaryText)
@@ -739,7 +717,6 @@ struct HomeView: View {
                     Button("Clear search and filters") {
                         referenceQuery = ""
                         selectedReferenceTags = []
-                        remoteReferences = nil
                     }
                 }
                 .padding(.top, PoserSpace.xLarge)
@@ -848,28 +825,8 @@ struct HomeView: View {
         tag.map { "\(isSelected ? "Remove" : "Add") \($0.title) filter" } ?? "Clear all category filters"
     }
 
-    private var filteredReferences: [ReferenceAsset] {
-        remoteReferences ?? localReferences
-    }
-
-    private func scheduleReferenceSearch() {
-        referenceSearchTask?.cancel()
-        localReferences = ReferenceCatalog.feed(matching: selectedReferenceTags, query: referenceQuery)
-        remoteReferences = nil
-        isRemoteSearching = false
-        let query = referenceQuery
-        let tags = selectedReferenceTags
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              tags.count <= 1 else { return }
-        isRemoteSearching = TypesenseConfig.isConfigured
-        referenceSearchTask = Task {
-            try? await Task.sleep(nanoseconds: 280_000_000)
-            guard !Task.isCancelled else { return }
-            let results = await ReferenceSearch.text(query, tag: tags.first)
-            guard !Task.isCancelled else { return }
-            remoteReferences = results
-            isRemoteSearching = false
-        }
+    private func updateFilteredReferences() {
+        filteredReferences = ReferenceCatalog.feed(matching: selectedReferenceTags, query: referenceQuery)
     }
 
     private var referenceSearchBubble: some View {
@@ -889,13 +846,9 @@ struct HomeView: View {
                     .textInputAutocapitalization(.never)
                     .accessibilityIdentifier("referenceSearchField")
                     .onSubmit { closeReferenceSearch() }
-                if isRemoteSearching {
-                    ProgressView().tint(Palette.primaryText).scaleEffect(0.8)
-                }
                 if !referenceQuery.isEmpty {
                     Button {
                         referenceQuery = ""
-                        remoteReferences = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(Palette.secondaryText)
@@ -971,14 +924,11 @@ struct HomeView: View {
     }
 
     private func feedCard(_ asset: ReferenceAsset, image: UIImage, totalCount: Int?) -> some View {
-        let post = asset.mockPost
         let isLiked = referenceLikes.isLiked(asset.assetName)
         return ReferenceFeedCard(
             asset: asset,
             placeholder: image,
-            post: post,
             isLiked: isLiked,
-            likeCount: post.likeCount + (isLiked ? 1 : 0),
             totalCount: totalCount,
             onOpen: { openReferenceShoot(asset) },
             onToggleLike: { referenceLikes.toggle(asset.assetName) },
@@ -1240,12 +1190,10 @@ struct HomeView: View {
             }
             if let analysis {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(referencePlan?.summary ?? analysis.summary)
+                    Text(analysis.summary)
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Palette.primaryText)
-                    Text(referencePlan == nil
-                         ? "Based on on-device analysis; the camera guides you from here."
-                         : "Suggested from the photo; the camera guides you from here.")
+                    Text("Based on on-device analysis; the camera guides you from here.")
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.secondaryText)
                 }
@@ -1269,7 +1217,6 @@ struct HomeView: View {
                 } ?? "Analyzing reference")
                 rowDivider
                 instruction(symbol: "figure.stand", title: "Pose", body: analysis?.poseSkeleton?.shortCue
-                            ?? referencePlan.flatMap { $0.hasPerson && !$0.poseCue.isEmpty ? $0.poseCue : nil }
                             ?? "Pose not measured; use the photo as your guide.")
             }
             if let analysis, analysis.shotSpec.source != .pose3D {
@@ -1291,11 +1238,9 @@ struct HomeView: View {
             .buttonStyle(.plain)
             DisclosureGroup("More setup details", isExpanded: $showShotDetails) {
                 VStack(spacing: 0) {
-                    instruction(symbol: "sun.max", title: "Light", body: referencePlan.flatMap { $0.lightCue.isEmpty ? nil : $0.lightCue }
-                                ?? (analysis == nil ? recipe.light : "Match the light direction in the reference."))
+                    instruction(symbol: "sun.max", title: "Light", body: analysis == nil ? recipe.light : "Match the light direction in the reference.")
                     rowDivider
-                    instruction(symbol: "square.dashed", title: "Frame", body: referencePlan.flatMap { $0.framingCue.isEmpty ? nil : $0.framingCue }
-                                ?? (analysis == nil ? recipe.framing : "Place the subject where they appear in the reference."))
+                    instruction(symbol: "square.dashed", title: "Frame", body: analysis == nil ? recipe.framing : "Place the subject where they appear in the reference.")
                 }
             }
             .font(.system(size: 14, weight: .medium))
@@ -1334,35 +1279,6 @@ struct HomeView: View {
                     .font(.system(size: 15))
                     .foregroundStyle(Palette.primaryText.opacity(0.58))
             }
-            if GeminiImageCoach.isConfigured, let referenceImage {
-                VStack(alignment: .leading, spacing: 10) {
-                    Button {
-                        Task { await generateFeedback(reference: referenceImage, shot: image) }
-                    } label: {
-                        Label(isGeneratingFeedback ? "Comparing photos…" : "Get photo tips",
-                              systemImage: "sparkles")
-                    }
-                    .disabled(isGeneratingFeedback)
-                    Text("Sends both photos to Gemini when you tap.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.secondaryText)
-                    if isGeneratingFeedback { ProgressView().tint(Palette.primaryText) }
-                    if let geminiShotFeedback { Text(geminiShotFeedback).font(.system(size: 14)) }
-                    if let geminiMessage { Text(geminiMessage).font(.system(size: 13)).foregroundStyle(Palette.secondaryText) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: PoserRadius.surface))
-            }
-            #if DEBUG
-            if let referenceImage {
-                Button("Compare coaches (test)", systemImage: "rectangle.split.3x1") { comparingCoaches = true }
-                    .frame(minHeight: 44)
-                    .sheet(isPresented: $comparingCoaches) {
-                        CoachComparisonView(reference: referenceImage, shot: image)
-                    }
-            }
-            #endif
             if let poseScore {
                 HStack {
                     Text("Pose match")
@@ -1411,8 +1327,6 @@ struct HomeView: View {
                     capturedImage = nil
                     comparisonNote = nil
                     poseScore = nil
-                    geminiShotFeedback = nil
-                    geminiMessage = nil
                     withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = true; activeTab = .camera }
                 }
                 .disabled(isSavingShot)
@@ -1506,8 +1420,6 @@ struct HomeView: View {
         capturedImage = image
         comparisonNote = nil
         poseScore = nil
-        geminiShotFeedback = nil
-        geminiMessage = nil
         withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = false }
         comparisonTask = Task { await compare(image) }
     }
@@ -1518,19 +1430,9 @@ struct HomeView: View {
         referenceImage = image
         liveGuidePlacement = .identity
         analysis = result
-        referencePlan = nil
-        geminiShotFeedback = nil
-        geminiMessage = nil
         startingSetup = ReferenceStartingSetup(spec: result.shotSpec,
                                                faceDistanceMeters: result.faceDistanceMeters)
         selectedRecipe = result.recipe
-        // The camera does not wait for Gemini; its plan fills in the shot plan when it arrives.
-        Task {
-            guard let plan = await preprocessReference(image, analysis: result),
-                  requestID == flowID, referenceImage === image else { return }
-            referencePlan = plan
-            startingSetup.apply(plan, preserving: result.shotSpec)
-        }
         return true
     }
 
@@ -1549,9 +1451,6 @@ struct HomeView: View {
         capturedImage = nil
         comparisonNote = nil
         poseScore = nil
-        referencePlan = nil
-        geminiShotFeedback = nil
-        geminiMessage = nil
         selectedRecipe = nil
         isAnalyzing = true
         do {
@@ -1789,6 +1688,11 @@ struct HomeView: View {
     private func compare(_ image: UIImage) async {
         guard let result = try? await AnalysisService.analyze(image) else { return }
         guard !Task.isCancelled, capturedImage === image else { return }
+        // Wins over the pose-only note set on any path below.
+        let tips = isSceneScan ? nil : analysis.flatMap {
+            LocalShotCoach.tips(reference: $0, shot: result, guide: liveGuidePlacement)
+        }
+        defer { if let tips, !tips.isEmpty { comparisonNote = tips.joined(separator: "\n") } }
         guard let reference = analysis, reference.poseSkeleton != nil else {
             comparisonNote = "No measurable person pose was found in the reference photo. Choose a clearer reference to get a pose score."
             return
@@ -1822,28 +1726,6 @@ struct HomeView: View {
         comparisonNote = "Not enough matching arm and leg joints were visible to score this pose. Try a clearer full-body shot."
     }
 
-    private func preprocessReference(_ image: UIImage, analysis: PhotoAnalysis) async -> GeminiReferencePlan? {
-        guard GeminiImageCoach.isConfigured else { return nil }
-        return try? await GeminiImageCoach.planReference(image, visionHasPerson: analysis.hasPerson,
-                                                        hasMeasuredPose: analysis.poseSkeleton != nil)
-    }
-
-    private func generateFeedback(reference: UIImage, shot: UIImage) async {
-        guard !isGeneratingFeedback else { return }
-        isGeneratingFeedback = true
-        geminiMessage = nil
-        defer { isGeneratingFeedback = false }
-        do {
-            let note = try await GeminiImageCoach.compare(reference: reference, shot: shot,
-                                                           measuredScore: poseScore, measuredCue: comparisonNote)
-            guard referenceImage === reference, capturedImage === shot else { return }
-            geminiShotFeedback = note
-        } catch {
-            guard capturedImage === shot else { return }
-            geminiMessage = error.localizedDescription
-        }
-    }
-
     private func reset(returnToCamera: Bool = true) {
         comparisonTask?.cancel()
         flowID = UUID()
@@ -1862,9 +1744,6 @@ struct HomeView: View {
         isSceneScan = false
         comparisonNote = nil
         poseScore = nil
-        referencePlan = nil
-        geminiShotFeedback = nil
-        geminiMessage = nil
         scannedScene = nil
         sceneMatches = []
         selectedMatches = []
@@ -1881,9 +1760,7 @@ struct HomeView: View {
 private struct ReferenceFeedCard: View {
     let asset: ReferenceAsset
     let placeholder: UIImage
-    let post: MockReferencePost
     let isLiked: Bool
-    let likeCount: Int
     let totalCount: Int?
     let onOpen: () -> Void
     let onToggleLike: () -> Void
@@ -1901,24 +1778,10 @@ private struct ReferenceFeedCard: View {
         let shape = RoundedRectangle(cornerRadius: PoserRadius.image, style: .continuous)
         VStack(alignment: .leading, spacing: PoserSpace.small) {
             HStack(spacing: 10) {
-                Text(post.initials)
-                    .font(.caption2.weight(.bold))
+                Text(subtitle.isEmpty ? asset.title : subtitle)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Palette.primaryText)
-                    .frame(width: 30, height: 30)
-                    .background(Palette.primaryText.opacity(0.10), in: Circle())
-                    .overlay(Circle().stroke(Palette.border, lineWidth: 1))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(post.accountName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Palette.primaryText)
-                        .lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(Palette.secondaryText)
-                            .lineLimit(1)
-                    }
-                }
+                    .lineLimit(1)
                 Spacer(minLength: PoserSpace.small)
                 if let totalCount {
                     Text("\(totalCount) poses")
@@ -1966,13 +1829,13 @@ private struct ReferenceFeedCard: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
-                .accessibilityLabel("Open \(asset.title) inspiration. Demo account \(post.accountName).")
+                .accessibilityLabel("Open \(asset.title) inspiration")
                 .accessibilityAction(named: isLiked ? "Unlike" : "Like") {
                     onToggleLike()
                 }
 
                 HStack(alignment: .bottom, spacing: PoserSpace.small) {
-                    ReferenceLikeButton(isLiked: isLiked, count: likeCount, onToggle: onToggleLike)
+                    ReferenceLikeButton(isLiked: isLiked, onToggle: onToggleLike)
                     Spacer(minLength: PoserSpace.small)
                     Button(action: onOpen) {
                         Label("Try pose", systemImage: "camera.fill")
@@ -2014,23 +1877,16 @@ private struct ReferenceFeedCard: View {
 
 private struct ReferenceLikeButton: View {
     let isLiked: Bool
-    let count: Int
     let onToggle: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: onToggle) {
-            HStack(spacing: 5) {
-                Image(systemName: isLiked ? "heart.fill" : "heart")
-                    .foregroundStyle(isLiked ? Color.pink : .white.opacity(0.95))
-                    .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, value: isLiked)
-                    .symbolEffectsRemoved(reduceMotion)
-                Text(count.formatted())
-                    .foregroundStyle(.white.opacity(0.95))
-                    .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(count)))
-            }
+            Image(systemName: isLiked ? "heart.fill" : "heart")
+                .foregroundStyle(isLiked ? Color.pink : .white.opacity(0.95))
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: isLiked)
+                .symbolEffectsRemoved(reduceMotion)
             .font(.footnote.weight(.semibold))
             .padding(.horizontal, 12)
             .frame(minHeight: 36)
@@ -2043,7 +1899,6 @@ private struct ReferenceLikeButton: View {
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.7), value: isLiked)
         .sensoryFeedback(.impact(weight: .light), trigger: isLiked)
         .accessibilityLabel(isLiked ? "Unlike reference" : "Like reference")
-        .accessibilityValue("\(count) likes, including mock engagement")
         .accessibilityAddTraits(isLiked ? [.isSelected] : [])
     }
 }

@@ -28,7 +28,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private let analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
     private var coach: LiveCoach?
     private var pendingReading: LiveReading?
-    private var lastDetection = Date.distantPast
     private var wantsToRun = false
     private var isConfigured = false
     @Published var isReady = false
@@ -38,10 +37,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var pitch: Double = 0
     @Published var roll: Double = 0
     @Published var message: String?
-    @Published var subjectHint = "Place the subject inside the guide"
     @Published var poseScore: Int?
     @Published var outlineOverlap: Int?
-    @Published var poseHint = "Looking for the reference pose"
     @Published var coachInstruction: CoachInstruction?
     @Published var liveFrameAspect: CGFloat = 3.0 / 4.0
     private var coachEnabled: Bool {
@@ -178,7 +175,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                     if !coach.hasFreshReading {
                         self.poseScore = nil
                         self.outlineOverlap = nil
-                        self.poseHint = "Looking for the reference pose"
                     }
                 }
             }
@@ -246,81 +242,35 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         let target = targetSnapshot
-        if target.coachEnabled {
-            guard let reading = analyzer.analyze(sampleBuffer, targetX: target.targetX) else { return }
-            let liveAspect = reading.frameAspect ?? 3.0 / 4.0
-            if cachedMaskGeneration != target.generation {
-                cachedMaskGeneration = target.generation
-                cachedNormalizedMask = SilhouetteMatcher.mask(for: target.outline, normalizeBox: true)
-                cachedFrameMaskAspect = nil
-                cachedFrameMask = nil
-            }
-            if cachedFrameMaskAspect != liveAspect {
-                let mapped = target.placement.applying(to: FrameMapping.mapOutline(
-                    target.outline, fromAspect: target.aspect, intoAspect: liveAspect, focalRatio: target.focalRatio
-                ))
-                cachedFrameMask = SilhouetteMatcher.mask(for: mapped, normalizeBox: false)
-                cachedFrameMaskAspect = liveAspect
-            }
-            let scores = Self.scoreLivePose(referencePose: target.targetPose, livePose: reading.pose,
-                                            referenceOutline: target.outline, liveOutline: reading.silhouette,
-                                            referenceAspect: target.aspect,
-                                            liveAspect: liveAspect,
-                                            focalRatio: target.focalRatio, placement: target.placement,
-                                            referenceNormalizedMask: cachedNormalizedMask,
-                                            referenceFrameMask: cachedFrameMask)
-            DispatchQueue.main.async {
-                self.pendingReading = reading
-                if let aspect = reading.frameAspect { self.liveFrameAspect = aspect }
-                self.poseScore = scores.pose?.score
-                self.outlineOverlap = scores.frameOverlap
-                self.poseHint = scores.frameOverlap.map { $0 < 65 && (scores.pose?.score ?? 0) >= 85
-                    ? "Adjust your position to match the reference" : scores.pose?.cue ?? "Match the reference pose" }
-                    ?? scores.pose?.cue
-                    ?? (reading.pose == nil ? "Looking for the reference pose" : "Move into view to match the pose")
-            }
-            return
+        guard target.coachEnabled,
+              let reading = analyzer.analyze(sampleBuffer, targetX: target.targetX) else { return }
+        let liveAspect = reading.frameAspect ?? 3.0 / 4.0
+        if cachedMaskGeneration != target.generation {
+            cachedMaskGeneration = target.generation
+            cachedNormalizedMask = SilhouetteMatcher.mask(for: target.outline, normalizeBox: true)
+            cachedFrameMaskAspect = nil
+            cachedFrameMask = nil
         }
-        guard Date().timeIntervalSince(lastDetection) > 0.6,
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        lastDetection = Date()
-        let request = VNDetectHumanBodyPoseRequest()
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right)
-        guard VisionRunner.perform(request, on: handler) == nil,
-              let person = request.results?.first else {
-            DispatchQueue.main.async {
-                self.subjectHint = "Place the subject inside the guide"
-                self.poseScore = nil
-                self.poseHint = "Looking for the reference pose"
-            }
-            return
+        if cachedFrameMaskAspect != liveAspect {
+            let mapped = target.placement.applying(to: FrameMapping.mapOutline(
+                target.outline, fromAspect: target.aspect, intoAspect: liveAspect, focalRatio: target.focalRatio
+            ))
+            cachedFrameMask = SilhouetteMatcher.mask(for: mapped, normalizeBox: false)
+            cachedFrameMaskAspect = liveAspect
         }
-        let poseMatch = target.targetPose.flatMap { targetPose in
-            PoseSkeleton.detected(from: person).flatMap { PoseMatcher.compare(reference: targetPose, live: $0) }
-        }
+        let scores = Self.scoreLivePose(referencePose: target.targetPose, livePose: reading.pose,
+                                        referenceOutline: target.outline, liveOutline: reading.silhouette,
+                                        referenceAspect: target.aspect,
+                                        liveAspect: liveAspect,
+                                        focalRatio: target.focalRatio, placement: target.placement,
+                                        referenceNormalizedMask: cachedNormalizedMask,
+                                        referenceFrameMask: cachedFrameMask)
         DispatchQueue.main.async {
-            self.poseScore = poseMatch?.score
-            self.poseHint = poseMatch?.cue ?? "Move into view to match the pose"
+            self.pendingReading = reading
+            if let aspect = reading.frameAspect { self.liveFrameAspect = aspect }
+            self.poseScore = scores.pose?.score
+            self.outlineOverlap = scores.frameOverlap
         }
-        let nose = try? person.recognizedPoint(.nose)
-        let left = try? person.recognizedPoint(.leftShoulder)
-        let right = try? person.recognizedPoint(.rightShoulder)
-        let subjectX: CGFloat?
-        if let nose, nose.confidence > 0.3 {
-            subjectX = nose.location.x
-        } else if let left, let right, left.confidence > 0.3, right.confidence > 0.3 {
-            subjectX = (left.location.x + right.location.x) / 2
-        } else {
-            subjectX = nil
-        }
-        guard let subjectX else {
-            DispatchQueue.main.async { self.subjectHint = "Place the subject inside the guide" }
-            return
-        }
-        let delta = subjectX - target.targetX
-        let hint = abs(delta) < 0.1 ? "Subject is in position" :
-            (delta < 0 ? "Move subject a little right" : "Move subject a little left")
-        DispatchQueue.main.async { self.subjectHint = hint }
     }
 
     static func scoreLivePose(referencePose: PoseSkeleton?, livePose: PoseSkeleton?,
@@ -381,22 +331,17 @@ struct ThirdsGrid: View {
 }
 
 struct CameraScreen: View {
-    enum Mode { case scan, guide }
-    let mode: Mode
     let recipe: ShotRecipe?
     let targetX: CGFloat
     let targetPose: PoseSkeleton?
-    let shotGeometry: ShotGeometry?
     let shotSpec: ShotSpec?
     let referenceImage: UIImage?
     let referenceTitle: String?
     let queueProgress: (current: Int, total: Int)?
-    let embedded: Bool
     let isActive: Bool
     let onCapture: (UIImage) -> Void
     let onShotPlan: (() -> Void)?
     let onStartOver: (() -> Void)?
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var camera = CameraModel()
     @State private var showGrid = false
@@ -404,18 +349,15 @@ struct CameraScreen: View {
     @State private var showReferencePreview = false
     @Binding var guidePlacement: PoseGuidePlacement
 
-    init(mode: Mode, recipe: ShotRecipe?, targetX: CGFloat, guidePlacement: Binding<PoseGuidePlacement>, targetPose: PoseSkeleton? = nil, shotGeometry: ShotGeometry? = nil, shotSpec: ShotSpec? = nil, referenceImage: UIImage? = nil, referenceTitle: String? = nil, queueProgress: (current: Int, total: Int)? = nil, embedded: Bool = false, isActive: Bool = true, onCapture: @escaping (UIImage) -> Void, onShotPlan: (() -> Void)? = nil, onStartOver: (() -> Void)? = nil) {
-        self.mode = mode
+    init(recipe: ShotRecipe?, targetX: CGFloat, guidePlacement: Binding<PoseGuidePlacement>, targetPose: PoseSkeleton? = nil, shotSpec: ShotSpec? = nil, referenceImage: UIImage? = nil, referenceTitle: String? = nil, queueProgress: (current: Int, total: Int)? = nil, isActive: Bool = true, onCapture: @escaping (UIImage) -> Void, onShotPlan: (() -> Void)? = nil, onStartOver: (() -> Void)? = nil) {
         self.recipe = recipe
         self.targetX = targetX
         self._guidePlacement = guidePlacement
         self.targetPose = targetPose
-        self.shotGeometry = shotGeometry
         self.shotSpec = shotSpec
         self.referenceImage = referenceImage
         self.referenceTitle = referenceTitle
         self.queueProgress = queueProgress
-        self.embedded = embedded
         self.isActive = isActive
         self.onCapture = onCapture
         self.onShotPlan = onShotPlan
@@ -431,13 +373,6 @@ struct CameraScreen: View {
                     .font(.system(size: 19, weight: .semibold))
                 Text(instruction.text)
                     .font(.system(size: 15, weight: .semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Image(systemName: abs(camera.roll) < 3 ? "person.crop.rectangle" : "level")
-                    .font(.system(size: 19, weight: .medium))
-                Text(abs(camera.roll) < 3 ? (targetPose == nil ? camera.subjectHint : camera.poseHint)
-                     : "Straighten the phone")
-                    .font(.system(size: 15, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if instruction?.kind.arrowCaption == nil { Spacer(minLength: 0) }
@@ -508,7 +443,7 @@ struct CameraScreen: View {
                         .ignoresSafeArea()
                 }
                 if showGrid { ThirdsGrid().ignoresSafeArea() }
-                if showPose && mode == .guide,
+                if showPose,
                    (shotSpec?.silhouette.count ?? 0) > 2 || targetPose != nil {
                     AdjustableCameraGuide(spec: shotSpec, pose: targetPose, targetX: targetX,
                                           frameAspect: camera.liveFrameAspect,
@@ -516,7 +451,7 @@ struct CameraScreen: View {
                                           placement: $guidePlacement)
                         .ignoresSafeArea()
                 }
-                if mode == .guide, recipe != nil { arrowLayer }
+                if recipe != nil { arrowLayer }
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "camera")
@@ -539,24 +474,10 @@ struct CameraScreen: View {
             }
             VStack {
                 HStack {
-                    if embedded {
-                        Text("poser")
-                            .font(PoserType.wordmark)
-                            .tracking(-1.5)
-                    } else {
-                        Button { dismiss() } label: {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel("Close camera")
-                    }
+                    Text("poser")
+                        .font(PoserType.wordmark)
+                        .tracking(-1.5)
                     Spacer()
-                    if !embedded {
-                        Text(mode == .scan ? "Scan surroundings" : "Live coach")
-                            .font(.system(size: 16, weight: .semibold))
-                        Spacer()
-                    }
                     Button { showGrid.toggle() } label: {
                         Image(systemName: "square.grid.3x3")
                             .font(.system(size: 15, weight: .regular))
@@ -573,7 +494,7 @@ struct CameraScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
 
-                if mode == .guide, recipe != nil, let referenceImage {
+                if recipe != nil, let referenceImage {
                     HStack(alignment: .center, spacing: 8) {
                         if let onStartOver {
                             Button(action: onStartOver) {
@@ -616,14 +537,9 @@ struct CameraScreen: View {
                     .padding(.horizontal, 18)
                 }
                 Spacer()
-                if mode == .guide, recipe != nil, camera.isReady {
+                if recipe != nil, camera.isReady {
                     coachBar
-                } else if mode == .scan {
-                    Text(camera.isDemo ? "Sample scene for simulator testing" : "Point at the place where you want to shoot")
-                        .font(.system(size: 14, weight: .medium, design: .rounded))
-                        .padding(14)
-                        .poserGlass()
-                } else if mode == .guide, recipe == nil {
+                } else if recipe == nil {
                     Text("Scan this place to find a shot")
                     .font(.system(size: 14, weight: .medium))
                     .padding(14)
@@ -645,10 +561,10 @@ struct CameraScreen: View {
                         }
                 }
                 .disabled(!camera.isReady || camera.isCapturing)
-                .accessibilityLabel(mode == .scan || recipe == nil ? "Scan this scene" : "Take photo")
+                .accessibilityLabel(recipe == nil ? "Scan this scene" : "Take photo")
                 .accessibilityHint(camera.isCapturing ? "Processing photo" : "Double tap to capture")
                 .padding(.top, 17)
-                .padding(.bottom, embedded ? 140 : 30)
+                .padding(.bottom, 140)
             }
             .foregroundStyle(.white)
         }
@@ -662,10 +578,7 @@ struct CameraScreen: View {
             }
         }
         .onAppear {
-            camera.onPhoto = { image in
-                onCapture(image)
-                if !embedded { dismiss() }
-            }
+            camera.onPhoto = onCapture
             camera.targetX = targetX
             camera.targetPose = targetPose
             camera.guidePlacement = guidePlacement
