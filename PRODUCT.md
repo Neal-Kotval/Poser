@@ -8,7 +8,7 @@ ios
 
 ## Users
 
-Everyday iPhone users and solo photo-takers who want better portraits and candid shots without hiring a photographer or guessing angles. They use Poser on location (outdoors, cafes, streets, travel spots) and while browsing inspiration before or during a shoot.
+Two people with one iPhone: someone who wants a photo like one they saw, and the friend holding the phone. Shooting alone is not part of launch. They use Poser on location (outdoors, cafes, streets, travel spots) and while browsing inspiration before or during a shoot.
 
 ## Product Purpose
 

@@ -1,9 +1,9 @@
 # Poser design system, full
 
-Target for the redesign, approved direction from the mockups in `docs/redesign-mockup.png`. Sizes are points on a 390 x 844 screen.
+Target for the redesign, approved direction. Newest mockups win where they disagree: `shoot`, `library`, `dark`, `dark-camera` and `profile-settings` in `docs/`. The older boards still show navy text, a white camera strip, a dimmed match and a "Camera" tab. Sizes are points on a 390 x 844 screen.
 
 ## Principles
-1. **Photos bring the color.** The interface stays white, ink and blue, in light and dark.
+1. **Photos bring the color.** The interface is white or soft black, with grey text and one blue. No blue tint in blacks or greys.
 2. **One playful thing.** Stickers with a white edge: people cut out of photos, and our own graphics. Never text, buttons, icons or labels. At most one or two graphics per screen.
 3. **The figure lives on photos.** It appears only when lining up a shot. Never as a mascot, coach or decoration, and never in the scanner.
 4. **No big empty areas.** Photos fill the space. Controls sit in one slim row.
@@ -12,17 +12,17 @@ Target for the redesign, approved direction from the mockups in `docs/redesign-m
 ## Colors
 | Name | Hex | Use |
 | --- | --- | --- |
-| Blue | `#2F4DFF` | Pose figure, main buttons, selected tab and place, shutter when matched |
+| Blue | `#2F4DFF` | Pose figure, main buttons, selected tab and place in light mode, shutter ring when matched |
 | Sky | `#1FB6FF` | The one body part that still has to move. Never text on white (too little contrast) |
-| Ice | `#D6E4FF` | Ring around the matched shutter, soft highlights |
-| Ink | `#10142B` | Text, shutter ring |
-| Slate | `#5F6578` | Secondary text, unselected tabs |
-| Mist | `#F1F2F5` | Round buttons on white |
+| Ice | `#D6E4FF` | Behind the profile picture in light mode |
+| Ink | `#121213` | Text, and the page in dark mode |
+| Slate | `#66666B` | Secondary text, unselected tabs |
+| Mist | `#F2F2F3` | Round buttons on white |
 | White | `#FFFFFF` | Background, cutout edge |
 
-Buttons over photos are Ink at 55% with white icons. No large blocks of color, gradients or background patterns.
+Buttons over photos are black at 50% with white icons. No large blocks of color, gradients or background patterns.
 
-Color never carries a state alone. A part to fix is also named in the instruction, and a match also changes the text and draws the outline.
+Color never carries a state alone. A part to fix is also named in the instruction, and a match also changes the text.
 
 ## Typography
 Instrument Sans (SIL Open Font License, include the license file when bundling). Every style scales with Dynamic Type.
@@ -54,47 +54,57 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 
 **Camera frame.** Tall photo, 640 of 844, with controls below it so feet are never covered. Shots save at the same shape as the frame.
 
-**Pose figure.** Smooth, faceless body: ball head, tube arms and legs, no hands or feet. Translucent Blue while lining up. Once most of the pose matches, the body fades to faint white and only the part to fix is Sky. Some photos give no usable body, so fall back to the photo reference alone.
+**Pose figure.** Smooth, faceless body: ball head, tube arms and legs, no hands or feet. Blue at about half strength while lining up, so the person stays visible. Once most of the pose matches, the body fades to faint white and only the part to fix is Sky, with an arrow from the real hand or foot to where it goes. Some photos give no usable body, so fall back to the photo reference alone.
 
-**Shutter.** White circle with a white ring, on Ink. It only ever takes photos. When matched it fills Blue with a soft Blue glow. It is never disabled.
+**Shutter.** White circle with a white ring, on Ink. It only ever takes photos. When matched only the ring turns Blue. It is never disabled, even with no one detected.
 
-**Matched moment.** The background dims and a white outline snaps around the person. This is the one big moment. If the live cutout is too slow, show it right after the shot.
+**Matched.** The ring turns Blue, the figure clears and the text says "Looks good. Take the shot". The scene never dims, so it cannot look like a capture. The sticker effect is saved for after the shot.
 
-**Tab bar.** Poses, Camera, Shots. Hidden during scanning and shooting.
+**Tab bar.** Poses, Scan, Shots. Hidden during scanning and shooting.
 
 ## Graphics
 See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `docs/graphics/`.
 - **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
 - **Pigeon:** a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist (with camera) on the welcome screen, looking around while a scan runs, pecking when nothing matches, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
-- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and beside each day in Shots. Umbrella and camera have no place yet.
+- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on today's shoots in Shots. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
 - **Peel:** hold a cutout and its corner curls up, then send it as a sticker or save it. See `docs/peel-mockup.png`.
 - **App icon:** the tourist pigeon on Sky, in `docs/app-icon/`. Dark uses the same art on Ink. Tinted uses a flat gray version without the white edge.
 
 ## Screens
 - **Scan:** the camera, one line, "Scan this place". Nothing drawn on the scene until the scan starts, then the pigeon looks around.
-- **Results:** the place on top, matching poses as large cutouts across the edge of the photo. Swipe for more.
-- **Poses:** place names, then a two-column wall of pop-out cards. Tapping a pose opens the camera directly, with no detail page.
-- **Camera:** close and save top left, pose cutout top right (tap to see it large), instruction below the photo, then takes, shutter and "Swap pose".
-- **Shots:** grouped by day, best take large, older shoots as a row of cutouts. No scores.
+- **Results:** the place on top, matching poses as large cutouts across the edge of the photo. Swipe for more. "Browse poses" is always offered too.
+- **Poses:** place names, "Saved" first, then a two-column wall of pop-out cards. Tapping a pose opens the camera directly, with no detail page. A small bookmark at the top right of each card saves it, and works without camera access.
+- **Camera:** close top left, pose cutout top right (tap to see it large), instruction below the photo, then takes, shutter and "Swap pose".
+- **Shots:** grouped by day, one cover and take count per shoot. A shoot is one pose in one visit, so swapping the pose starts a new one. Older shoots are smaller. No scores.
 
 ## First time opening
 See `docs/onboarding-mockup.png`. No account and no tutorial.
 1. **Welcome:** a crowd of cutouts, "Copy a pose you like", one button.
 2. **Pick one to try:** six poses. Tapping one moves on. "Use my own photo" below, "Skip" goes to Poses.
 3. **Camera access:** the chosen pose, one reason, "Continue", then the iOS prompt.
-4. **Hand over:** "Hand your phone to whoever is shooting", then "Ready". Shown once.
+4. **Hand over:** the photo being copied fills the frame, "Hand your phone to whoever is shooting", then "Ready". Shown once.
 5. **Camera:** the normal camera with the pose loaded.
-6. **First shot:** the person as a cutout, "Take another", "Save to Photos". Shown once. Photos access is asked only on that tap.
 
 If camera access is refused: "Camera access is off", "Open Settings", "Browse poses". The chosen pose is kept, and Poses and Shots still work.
+
+## The shoot
+See `docs/shoot-mockup.png`. For two people. Shooting alone is not part of launch.
+- **Who moves:** "Move the phone back" is for the person holding it. "Ask them to move left" is for the person posing, with an arrow in the direction seen on screen. Name body parts, never objects, since live coaching only reads bodies.
+- **Taking a shot:** the sticker drops into the bottom left pile with a light tap of haptics and "Saved in Shots", only once the save worked. The camera stays live and the next instruction returns. If saving fails, keep the photo, say so and offer to retry.
+- **Lost the person:** clear the old instruction and any match at once, then "Bring them back into view".
+- **No usable body in the photo:** "Use the photo as your guide", with no match shown.
+- **Steady text:** hold an instruction through small wobbles.
+- **Closing:** back to the same list, place, search and scroll position, with "3 takes in Shots" and "View". From a scan, back to its results. After first launch, to Poses.
+- **Swap pose:** a tick marks the current one. Earlier takes are kept.
+- **Small screens and large text:** the photo area shrinks so instructions can wrap.
 
 ## Looking through takes
 See `docs/takes-mockup.png`. Shots save to Shots automatically, so nothing here is about saving.
 - **Take:** tall photo, close and grid top left, pose cutout top right, strip of takes, then delete, "Pick as best" and share. Swipe the photo or the strip.
 - **Suggestion:** "Closest to the pose" under the closest take only. No score. The person still chooses.
 - **Best take:** the white edge snaps around the person. That cutout is used in Shots. Until one is picked, Shots uses the closest take.
-- **Clear the rest:** the grid selects by tap or drag, then "Delete 5 takes". No confirmation, an "Undo" bar instead. With four or fewer takes, two columns.
+- **Clear the rest:** the grid selects by tap or drag, then a red "Delete 5 takes", which says so if the best take is included. No confirmation, an "Undo" bar instead, which also brings back the best pick and order. With four or fewer takes, two columns.
 
 ## Using your own photo
 See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
@@ -102,12 +112,13 @@ See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
 - **Top half only:** says so, and still lets you copy the head and arms. Live coaching on half a body is untested.
 - **No one there:** "Choose another photo", or "Find poses for this place", which scans the photo.
 - **More than one person:** outline everyone, "Tap the person to copy". Not drawn yet.
-- **Several at once:** no review page. They land in "Yours" with a count and "Undo". "Yours" also holds poses bookmarked in the camera.
+- **Saving:** every photo used is kept in "Saved", next to bookmarked poses.
+- **Several at once:** clear ones go straight to "Saved". "5 poses added, 1 needs a look" opens the rest one at a time: choose another photo, pick the person, or skip.
 
 ## Profile, settings and search
 See `docs/profile-settings-mockup.png`. No account, bio, streak, counts, scores or milestones.
 - **Getting there:** the person's picture at the top right of Shots. No fourth tab.
-- **Profile:** picture, name, "Edit", then two views. "Stickers" is the best take from each shoot on one sheet. "Saved poses" is the same list as "Yours" on Poses. Share sends the sticker sheet as a picture.
+- **Profile:** picture, name, "Edit", then the sticker sheet: the best take from each shoot. Saved poses live on Poses only. Share sends the sheet as a picture.
 - **Edit:** name and picture only. The picture can be one of their stickers or a photo.
 - **Settings:** one page. Also save shots to Photos (off at first), Appearance (System, Light, Dark), shots on this phone, delete everything, how Poser works, send feedback, privacy policy, version.
 - **Delete everything:** asks first because there is no undo, and says how many shots and saved poses go. Photos already in the library stay.
@@ -119,23 +130,26 @@ See `docs/dark-mockup.png` and `docs/dark-camera-mockup.png`. Same layouts, phot
 
 | Use | Light | Dark |
 | --- | --- | --- |
-| Page | White | Ink `#10142B` |
-| Tiles, quiet buttons, sheets | Mist | `#20263F` |
+| Page | White | Ink `#121213` |
+| Tiles, quiet buttons, sheets | Mist | `#222224` |
 | Text | Ink | White |
-| Secondary text | Slate | `#A9B0C8` |
-| Links, selected tab | Blue | `#8FB0FF` |
-| Dividers | `#E6E8EE` | `#2A3150` |
+| Secondary text | Slate | `#A3A3A8` |
+| Links, selected tab | Blue | White |
+| Dividers | `#E7E7E9` | `#2E2E30` |
 | Delete | `#D92D3A` | `#FF7F86` |
 | Main button | Blue | Blue |
 
-- White sticker edges stay white. Blanks on empty Shots use `#262D4A`.
+- White sticker edges stay white. Blanks on empty Shots use `#2A2A2C`.
 - **The camera is always dark,** whatever Appearance says. That covers scanning, results, lining up, "Swap pose", takes opened from the camera, and the camera access message. Takes opened from Shots follow Appearance.
-- **Going in:** the tapped card grows into the camera while its sticker moves to the top right corner, so the dark arrives with it. Closing reverses it. Under Reduce Motion, fade instead.
-- The older camera, scan and takes mockups show a white strip. This replaces them.
+- **Going in:** the tapped card grows into the camera while its sticker moves to the top right corner, so the dark arrives with it. Closing reverses it if that card is still on screen, otherwise it fades. Under Reduce Motion, fade instead.
 
 ## Access and motion
-Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead of snapping under Reduce Motion.
+Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead of snapping under Reduce Motion. Peel, long press and drag to select each need a plain button too.
+
+## Sharing
+A take offers "Share photo" and "Share sticker", each with a preview, and "Save photo to Photos".
 
 ## Not decided yet
+- How close a body has to be to count as matched. Bodies differ from the reference, so test on a phone.
 - Whether the tab bar uses native Liquid Glass.
 - Error screens.
