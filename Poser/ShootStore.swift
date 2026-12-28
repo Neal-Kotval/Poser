@@ -81,9 +81,7 @@ final class ShootStore: ObservableObject {
         guard let target = try? await AnalysisService.analyze(reference),
               let live = try? await AnalysisService.analyze(shot),
               target.poseSkeleton != nil, live.poseSkeleton != nil else { return nil }
-        return PoseMatcher.compare(reference: target.poseSkeleton, live: live.poseSkeleton,
-                                   referenceOutline: target.shotSpec.silhouette,
-                                   liveOutline: live.shotSpec.silhouette)?.score
+        return PoseMatcher.compare(reference: target.poseSkeleton, live: live.poseSkeleton)?.score
     }
 
     private func update(_ shotID: UUID, _ change: (inout CompletedShot) -> Void) throws {

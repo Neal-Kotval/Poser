@@ -241,6 +241,10 @@ enum Pose2DReader {
         (.leftAnkle, .leftAnkle), (.rightAnkle, .rightAnkle)
     ]
 
+    static func torso(_ points: [PoseJoint: CGPoint]) -> [PoseJoint: CGPoint] {
+        points.filter { [.nose, .neck, .leftShoulder, .rightShoulder, .leftHip, .rightHip].contains($0.key) }
+    }
+
     /// Joint positions normalized to the image, top-left origin.
     static func points(_ observation: VNHumanBodyPoseObservation) -> [PoseJoint: CGPoint] {
         var result: [PoseJoint: CGPoint] = [:]
@@ -260,6 +264,13 @@ enum Pose2DReader {
         let top = max(0, minY - span * 0.08)
         let bottom = min(1, maxY + span * 0.03)
         return CGRect(x: minX, y: top, width: maxX - minX, height: bottom - top)
+    }
+
+    static func isSamePerson(_ first: VNHumanBodyPoseObservation, _ second: VNHumanBodyPoseObservation) -> Bool {
+        let a = points(first), b = points(second)
+        let shared = a.keys.filter { b[$0] != nil }
+        guard shared.count >= 4 else { return false }
+        return shared.map { hypot(a[$0]!.x - b[$0]!.x, a[$0]!.y - b[$0]!.y) }.reduce(0, +) / CGFloat(shared.count) < 0.03
     }
 
     /// The largest person, so a passerby Vision happens to list first is not the subject.
@@ -450,7 +461,7 @@ enum ShotSpecEstimator {
     }
 
     /// Each detected person's largest outline.
-    private static func instanceOutlines(_ observation: VNInstanceMaskObservation) -> [[CGPoint]] {
+    static func instanceOutlines(_ observation: VNInstanceMaskObservation) -> [[CGPoint]] {
         observation.allInstances.compactMap { instance in
             guard let mask = try? observation.generateMask(forInstances: IndexSet(integer: instance)) else { return nil }
             return contours(in: mask).max { area($0) < area($1) }
@@ -459,20 +470,26 @@ enum ShotSpecEstimator {
 
     /// The combined mask keeps limbs better but misses some people and can merge several.
     /// Uses whichever outline holds more of the subject's joints.
-    static func bestSilhouette(combined: [CGPoint], people: [[CGPoint]], joints: [CGPoint]) -> [CGPoint] {
+    /// Pass `jointsAreSubject` when the joints come from someone already being followed.
+    static func bestSilhouette(combined: [CGPoint], people: [[CGPoint]], joints: [CGPoint],
+                               jointsAreSubject: Bool = false) -> [CGPoint] {
         guard !joints.isEmpty else { return combined.isEmpty && people.count == 1 ? people[0] : combined }
-        func covered(_ outline: [CGPoint]) -> Int {
-            guard outline.count >= 3 else { return 0 }
-            let path = CGMutablePath()
-            path.addLines(between: outline)
-            path.closeSubpath()
-            return joints.filter { path.contains($0) }.count
-        }
+        func covered(_ outline: [CGPoint]) -> Int { jointsInside(outline, joints) }
         guard let person = people.max(by: { covered($0) < covered($1) }) else { return combined }
         // Joints on someone far smaller belong to a bystander; a close-up can hide the subject's own.
-        if let largest = people.max(by: { area($0) < area($1) }), area(largest) > 4 * area(person) { return largest }
+        if !jointsAreSubject, let largest = people.max(by: { area($0) < area($1) }), area(largest) > 4 * area(person) { return largest }
         let own = covered(person), merged = covered(combined)
-        return own > merged || (own == merged && own > 0 && people.count > 1) ? person : combined
+        if own != merged || own == 0 { return own > merged ? person : combined }
+        // Same joints: with one person, the larger outline is the one that kept the head or hair.
+        return people.count > 1 || area(person) > area(combined) ? person : combined
+    }
+
+    static func jointsInside(_ outline: [CGPoint], _ joints: [CGPoint]) -> Int {
+        guard outline.count >= 3 else { return 0 }
+        let path = CGMutablePath()
+        path.addLines(between: outline)
+        path.closeSubpath()
+        return joints.filter { path.contains($0) }.count
     }
 
     private static func contours(in mask: CVPixelBuffer) -> [[CGPoint]] {

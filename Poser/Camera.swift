@@ -14,20 +14,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private let motion = CMMotionManager()
     private let targetLock = NSLock()
     private var storedTargetX: CGFloat = 0.5
-    private var storedTargetPose: PoseSkeleton?
-    private var storedTargetOutline: [CGPoint] = []
-    private var storedGuidePlacement = PoseGuidePlacement.identity
-    private var storedReferenceAspect: CGFloat = 3.0 / 4.0
-    private var storedReferenceFocalRatio: CGFloat = 1
     private var storedCoachEnabled = false
-    private var storedTargetGeneration = 0
-    private var cachedMaskGeneration = -1
-    private var cachedNormalizedMask: SilhouetteMatcher.Mask?
-    private var cachedFrameMaskAspect: CGFloat?
-    private var cachedFrameMask: SilhouetteMatcher.Mask?
     private let analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
     private var coach: LiveCoach?
     private var pendingReading: LiveReading?
+    private var missedScores = 0
+    private var lastSwing = Date.distantPast
     private var wantsToRun = false
     private var isConfigured = false
     @Published var isReady = false
@@ -38,7 +30,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var roll: Double = 0
     @Published var message: String?
     @Published var poseScore: Int?
-    @Published var outlineOverlap: Int?
     @Published var coachInstruction: CoachInstruction?
     @Published var liveFrameAspect: CGFloat = 3.0 / 4.0
     private var coachEnabled: Bool {
@@ -47,32 +38,19 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
     var guidePlacement = PoseGuidePlacement.identity {
         didSet {
-            let current = shotSpec
-            shotSpec = current
+            coach?.guidePlacement = guidePlacement
+            if let center = coach?.targetBox?.midX { targetX = center }
         }
     }
     /// Set on the main thread. A measured reference turns on step-by-step coaching.
     var shotSpec: ShotSpec? {
         didSet {
-            targetLock.lock()
-            storedTargetOutline = shotSpec?.silhouette ?? []
-            storedGuidePlacement = guidePlacement
-            storedReferenceAspect = shotSpec?.imageAspect ?? 3.0 / 4.0
-            if let source = shotSpec?.focalSource,
-               case .exif(let millimeters) = source, millimeters > 0 {
-                storedReferenceFocalRatio = CGFloat(LensModel.phoneMainEquivalentMM / millimeters)
-            } else {
-                storedReferenceFocalRatio = 1
-            }
-            storedTargetGeneration += 1
-            targetLock.unlock()
             coach = shotSpec.map { LiveCoach(spec: $0, referencePose: targetPose, liveAspect: liveFrameAspect,
-                                             guidePlacement: guidePlacement) }
+                                             switchAfter: 6, guidePlacement: guidePlacement) }
             if let center = coach?.targetBox?.midX { targetX = center }
             pendingReading = nil
             coachInstruction = shotSpec.map(CoachInstruction.start(for:))
             poseScore = nil
-            outlineOverlap = nil
             coachEnabled = coach != nil
         }
     }
@@ -80,35 +58,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         get { targetLock.lock(); defer { targetLock.unlock() }; return storedTargetX }
         set { targetLock.lock(); storedTargetX = newValue; targetLock.unlock() }
     }
-    var targetPose: PoseSkeleton? {
-        get { targetLock.lock(); defer { targetLock.unlock() }; return storedTargetPose }
-        set { targetLock.lock(); storedTargetPose = newValue; targetLock.unlock() }
-    }
-    private struct TargetSnapshot {
-        let coachEnabled: Bool
-        let targetX: CGFloat
-        let targetPose: PoseSkeleton?
-        let outline: [CGPoint]
-        let aspect: CGFloat
-        let focalRatio: CGFloat
-        let placement: PoseGuidePlacement
-        let generation: Int
-    }
-
-    private var targetSnapshot: TargetSnapshot {
-        targetLock.lock()
-        defer { targetLock.unlock() }
-        return TargetSnapshot(
-            coachEnabled: storedCoachEnabled,
-            targetX: storedTargetX,
-            targetPose: storedTargetPose,
-            outline: storedTargetOutline,
-            aspect: storedReferenceAspect,
-            focalRatio: storedReferenceFocalRatio,
-            placement: storedGuidePlacement,
-            generation: storedTargetGeneration
-        )
-    }
+    var targetPose: PoseSkeleton?
     var onPhoto: ((UIImage) -> Void)?
 
     func start() {
@@ -168,14 +118,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 guard let self, let gravity = data?.gravity else { return }
                 self.pitch = atan2(gravity.z, -gravity.y) * 180 / .pi
                 self.roll = atan2(gravity.x, -gravity.y) * 180 / .pi
+                // Frames taken while the phone swings are too blurry to read.
+                if let spin = data?.rotationRate, hypot(hypot(spin.x, spin.y), spin.z) > 1.5 { self.lastSwing = Date() }
+                if Date().timeIntervalSince(self.lastSwing) < 0.3 { self.pendingReading = nil }
                 if let coach = self.coach {
+                    let isNewReading = self.pendingReading != nil
                     self.coachInstruction = coach.update(reading: self.pendingReading,
                                                          pitchDegrees: self.pitch, rollDegrees: self.roll)
                     self.pendingReading = nil
-                    if !coach.hasFreshReading {
-                        self.poseScore = nil
-                        self.outlineOverlap = nil
-                    }
+                    if isNewReading { self.showScore(coach.poseMatch?.score) }
+                    if !coach.hasFreshReading { self.poseScore = nil }
                 }
             }
         }
@@ -241,57 +193,22 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        let target = targetSnapshot
-        guard target.coachEnabled,
-              let reading = analyzer.analyze(sampleBuffer, targetX: target.targetX) else { return }
-        let liveAspect = reading.frameAspect ?? 3.0 / 4.0
-        if cachedMaskGeneration != target.generation {
-            cachedMaskGeneration = target.generation
-            cachedNormalizedMask = SilhouetteMatcher.mask(for: target.outline, normalizeBox: true)
-            cachedFrameMaskAspect = nil
-            cachedFrameMask = nil
-        }
-        if cachedFrameMaskAspect != liveAspect {
-            let mapped = target.placement.applying(to: FrameMapping.mapOutline(
-                target.outline, fromAspect: target.aspect, intoAspect: liveAspect, focalRatio: target.focalRatio
-            ))
-            cachedFrameMask = SilhouetteMatcher.mask(for: mapped, normalizeBox: false)
-            cachedFrameMaskAspect = liveAspect
-        }
-        let scores = Self.scoreLivePose(referencePose: target.targetPose, livePose: reading.pose,
-                                        referenceOutline: target.outline, liveOutline: reading.silhouette,
-                                        referenceAspect: target.aspect,
-                                        liveAspect: liveAspect,
-                                        focalRatio: target.focalRatio, placement: target.placement,
-                                        referenceNormalizedMask: cachedNormalizedMask,
-                                        referenceFrameMask: cachedFrameMask)
+        guard coachEnabled, let reading = analyzer.analyze(sampleBuffer, targetX: targetX) else { return }
         DispatchQueue.main.async {
             self.pendingReading = reading
             if let aspect = reading.frameAspect { self.liveFrameAspect = aspect }
-            self.poseScore = scores.pose?.score
-            self.outlineOverlap = scores.frameOverlap
         }
     }
 
-    static func scoreLivePose(referencePose: PoseSkeleton?, livePose: PoseSkeleton?,
-                              referenceOutline: [CGPoint], liveOutline: [CGPoint],
-                              referenceAspect: CGFloat, liveAspect: CGFloat,
-                              focalRatio: CGFloat, placement: PoseGuidePlacement = .identity,
-                              referenceNormalizedMask: SilhouetteMatcher.Mask? = nil,
-                              referenceFrameMask: SilhouetteMatcher.Mask? = nil) -> (pose: PoseMatch?, frameOverlap: Int?) {
-        let pose = PoseMatcher.compare(reference: referencePose, live: livePose,
-                                       referenceOutline: referenceOutline,
-                                       referenceMask: referenceNormalizedMask,
-                                       liveOutline: liveOutline)
-        let frameOverlap: Int?
-        if let referenceFrameMask {
-            frameOverlap = SilhouetteMatcher.frameOverlap(referenceMask: referenceFrameMask, live: liveOutline)
+    private func showScore(_ score: Int?) {
+        if let score {
+            missedScores = 0
+            poseScore = poseScore.map { Int((Double($0) * 0.65 + Double(score) * 0.35).rounded()) } ?? score
         } else {
-            let mappedOutline = FrameMapping.mapOutline(referenceOutline, fromAspect: referenceAspect,
-                                                        intoAspect: liveAspect, focalRatio: focalRatio)
-            frameOverlap = SilhouetteMatcher.frameOverlap(reference: placement.applying(to: mappedOutline), live: liveOutline)
+            // Vision drops a frame now and then; only clear the score when it stays missing.
+            missedScores += 1
+            if missedScores > 4 { poseScore = nil }
         }
-        return (pose, frameOverlap)
     }
 }
 
@@ -447,7 +364,7 @@ struct CameraScreen: View {
                    (shotSpec?.silhouette.count ?? 0) > 2 || targetPose != nil {
                     AdjustableCameraGuide(spec: shotSpec, pose: targetPose, targetX: targetX,
                                           frameAspect: camera.liveFrameAspect,
-                                          aligned: camera.coachInstruction?.kind == .hold && (camera.outlineOverlap ?? 0) >= 65,
+                                          aligned: camera.coachInstruction?.kind == .hold,
                                           placement: $guidePlacement)
                         .ignoresSafeArea()
                 }
@@ -680,7 +597,7 @@ private struct CoachArrow: View {
         case .subjectTurnRight: onGround(turn("arrow.clockwise", degrees: 180))
         case .subjectTurnLeft: onGround(turn("arrow.counterclockwise", degrees: -180))
         case .level: horizon
-        case .findSubject, .adjustPose, .faceShadow, .checkSetup, .hold: EmptyView()
+        case .findSubject, .adjustPose, .faceShadow, .sceneLight, .checkSetup, .hold: EmptyView()
         }
     }
 

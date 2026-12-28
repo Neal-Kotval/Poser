@@ -1701,9 +1701,7 @@ struct HomeView: View {
             comparisonNote = "No measurable person pose was found in your photo. Keep your arms and legs in view, then try again."
             return
         }
-        if let match = PoseMatcher.compare(reference: reference.poseSkeleton, live: result.poseSkeleton,
-                                           referenceOutline: reference.shotSpec.silhouette,
-                                           liveOutline: result.shotSpec.silhouette) {
+        if let match = PoseMatcher.compare(reference: reference.poseSkeleton, live: result.poseSkeleton) {
             poseScore = match.score
             let focalRatio: CGFloat
             switch reference.shotSpec.focalSource {

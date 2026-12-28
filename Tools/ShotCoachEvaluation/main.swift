@@ -1,9 +1,10 @@
 import UIKit
+import Vision
 
 struct Break {
     let name: String
-    let expected: [String]
-    let apply: (UIImage) -> UIImage?
+    let expected: Set<CoachInstruction.Kind>
+    let apply: (UIImage, PhotoAnalysis) -> UIImage?
 }
 
 func render(_ image: UIImage, _ draw: (CGRect, CGContext) -> Void) -> UIImage {
@@ -29,64 +30,123 @@ func exposure(_ image: UIImage, stops: CGFloat) -> UIImage? {
     return CIContext().createCGImage(output, from: input.extent).map { UIImage(cgImage: $0) }
 }
 
+/// Moves the subject sideways. Nil when the crop would also cut off a head or feet the photo shows.
+func sideways(_ image: UIImage, _ analysis: PhotoAnalysis, x: CGFloat) -> UIImage? {
+    let box = FrameMapping.boundingBox(of: analysis.shotSpec.silhouette) ?? analysis.subjectBox
+    if let box, box.maxY < 0.99, box.height > 0.7 { return nil }
+    let middle = box?.midY ?? 0.5
+    return crop(image, x: x, y: min(0.25, max(0, middle - 0.375)), scale: 0.75)
+}
+
+/// Pastes the subject again, smaller and at the edge, like someone walking past.
+func passerby(_ image: UIImage, _ analysis: PhotoAnalysis) -> UIImage? {
+    guard let box = FrameMapping.boundingBox(of: analysis.shotSpec.silhouette) else { return nil }
+    let scale = 0.6 * min(1, 0.7 / box.height)
+    let width = box.width * scale, height = box.height * scale
+    let onLeft = box.minX > 1 - box.maxX
+    let x = onLeft ? 0.02 : 0.98 - width
+    // Leave some of the subject uncovered: overlapping copies test nothing real.
+    guard onLeft ? x + width < box.minX + box.width * 0.15 : x > box.maxX - box.width * 0.15 else { return nil }
+    let y = min(0.98 - height, box.maxY - height)
+    return render(image) { frame, context in
+        image.draw(in: frame)
+        func place(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: (x + (point.x - box.minX) * scale) * frame.width, y: (y + (point.y - box.minY) * scale) * frame.height)
+        }
+        context.addLines(between: analysis.shotSpec.silhouette.map(place))
+        context.closePath()
+        context.clip()
+        image.draw(in: CGRect(origin: place(.zero), size: CGSize(width: frame.width * scale, height: frame.height * scale)))
+    }
+}
+
+let good: Set<CoachInstruction.Kind> = [.hold, .checkSetup]
 let breaks = [
-    Break(name: "unchanged", expected: []) { render($0) { [image = $0] frame, _ in image.draw(in: frame) } },
-    Break(name: "tiny crop", expected: []) { crop($0, x: 0.01, y: 0.01, scale: 0.98) },
-    Break(name: "slightly darker", expected: []) { exposure($0, stops: -0.4) },
-    Break(name: "too close", expected: ["Step back", "Leave some space"]) { crop($0, x: 0.175, y: 0.175, scale: 0.65) },
-    Break(name: "subject too far left", expected: ["further right"]) { crop($0, x: 0.25, y: 0.125, scale: 0.75) },
-    Break(name: "subject too far right", expected: ["further left"]) { crop($0, x: 0, y: 0.125, scale: 0.75) },
-    Break(name: "bottom cut off", expected: ["at the bottom", "higher", "Step back"]) { crop($0, x: 0.15, y: 0, scale: 0.7) },
-    Break(name: "much darker", expected: ["much darker"]) { exposure($0, stops: -2.5) },
-    Break(name: "much brighter", expected: ["much brighter", "too bright"]) { exposure($0, stops: 2.5) },
+    Break(name: "unchanged", expected: good) { image, _ in render(image) { frame, _ in image.draw(in: frame) } },
+    Break(name: "tiny crop", expected: good) { image, _ in crop(image, x: 0.01, y: 0.01, scale: 0.98) },
+    Break(name: "slightly darker", expected: good) { image, _ in exposure(image, stops: -0.4) },
+    Break(name: "passerby", expected: good, apply: passerby),
+    Break(name: "too close", expected: [.stepBack, .tiltDown, .tiltUp]) { image, _ in crop(image, x: 0.175, y: 0.175, scale: 0.65) },
+    Break(name: "subject too far left", expected: [.panLeft]) { image, analysis in sideways(image, analysis, x: 0.25) },
+    Break(name: "subject too far right", expected: [.panRight]) { image, analysis in sideways(image, analysis, x: 0) },
+    Break(name: "bottom cut off", expected: [.tiltDown, .stepBack]) { image, _ in crop(image, x: 0.15, y: 0, scale: 0.7) },
+    Break(name: "much darker", expected: [.sceneLight, .faceShadow]) { image, _ in exposure(image, stops: -2.5) },
+    Break(name: "much brighter", expected: [.sceneLight]) { image, _ in exposure(image, stops: 2.5) },
 ]
+
+/// The same steps the camera runs on each frame.
+func liveReading(_ image: UIImage, targetX: CGFloat) -> LiveReading? {
+    guard let cgImage = image.cgImage else { return nil }
+    let size = CGSize(width: cgImage.width, height: cgImage.height)
+    let focal = LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM)
+    let intrinsics = LensModel.intrinsicsData(width: cgImage.width, height: cgImage.height, focalPixels: focal)
+    let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [.cameraIntrinsics: intrinsics as CFData])
+    var reading = LiveFrameAnalyzer.reading(using: handler, frameSize: size, focalPixels: focal,
+                                            subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targetX: targetX)
+    LiveFrameAnalyzer.measureLight(in: CIImage(cgImage: cgImage), using: handler, for: &reading)
+    return reading
+}
+
+/// Upright and about the size of a camera frame.
+func load(_ url: URL) -> UIImage? {
+    guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+    let scale = min(1, 1920 / max(image.size.width, image.size.height))
+    let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.preferredRange = .standard
+    return UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+}
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
 let limit = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2]) ?? 40 : 40
 let photos = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-    .filter { $0.pathExtension == "jpg" }.sorted { $0.path < $1.path }
+    .filter { ["jpg", "jpeg"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
 let step = max(1, photos.count / limit)
 struct Outcome {
-    let hasOutline: Bool
-    let hasFace: Bool
-    var tips: [(name: String, tips: [String])] = []
+    let guideMoved: Bool
+    var given: [(name: String, instruction: CoachInstruction)] = []
 }
 
 func evaluate(_ url: URL) async -> Outcome? {
-    guard let image = UIImage(contentsOfFile: url.path),
-          let reference = try? await AnalysisService.analyze(image) else { return nil }
-    var outcome = Outcome(hasOutline: reference.shotSpec.silhouette.count >= 3,
-                          hasFace: reference.light?.faceSideStops != nil)
+    guard let image = load(url), let reference = try? await AnalysisService.analyze(image) else { return nil }
+    let spec = reference.shotSpec.withSubjectBox(reference.subjectBox)
+    func coach(_ placement: PoseGuidePlacement) -> LiveCoach {
+        LiveCoach(spec: spec, referencePose: reference.poseSkeleton, liveAspect: spec.imageAspect, switchAfter: 1,
+                  guidePlacement: placement)
+    }
+    // The app moves the guide to fit the screen. Put it back, as a user could, so the untouched photo is on target.
+    guard let fitted = coach(.identity).targetBox,
+          let source = FrameMapping.boundingBox(of: spec.silhouette) ?? spec.subjectBox,
+          case let placement = PoseGuidePlacement(scale: source.height / fitted.height, offset: CGSize(
+              width: source.midX - fitted.midX, height: source.midY - fitted.midY)),
+          let target = coach(placement).targetBox,
+          abs(target.midX - source.midX) < 0.03, abs(target.midY - source.midY) < 0.03,
+          abs(target.height / source.height - 1) < 0.05 else { return Outcome(guideMoved: true) }
+    var outcome = Outcome(guideMoved: false)
     for item in breaks {
-        guard let broken = item.apply(image), let shot = try? await AnalysisService.analyze(broken) else { continue }
-        outcome.tips.append((item.name, LocalShotCoach.tips(reference: reference, shot: shot) ?? []))
+        guard let broken = item.apply(image, reference),
+              let reading = liveReading(broken, targetX: target.midX) else { continue }
+        outcome.given.append((item.name, coach(placement).update(reading: reading, pitchDegrees: 0, rollDegrees: 0)))
     }
     return outcome
 }
 
-var results: [String: (total: Int, hit: Int, silent: Int)] = [:]
+var results: [String: (total: Int, hit: Int)] = [:]
 var wrong: [String: [String: Int]] = [:]
-var outlines = 0, faces = 0, tested = 0
+var moved = 0, tested = 0
 
 func record(_ outcome: Outcome?) {
     guard let outcome else { return }
+    if outcome.guideMoved { moved += 1; return }
     tested += 1
-    if outcome.hasOutline { outlines += 1 }
-    if outcome.hasFace { faces += 1 }
-    for (name, tips) in outcome.tips {
+    for (name, instruction) in outcome.given {
         guard let item = breaks.first(where: { $0.name == name }) else { continue }
-        let hit = item.expected.isEmpty ? tips.isEmpty
-            : tips.contains { tip in item.expected.contains { tip.contains($0) } }
-        var row = results[name] ?? (0, 0, 0)
+        var row = results[name] ?? (0, 0)
         row.total += 1
-        if hit { row.hit += 1 } else {
-            if tips.isEmpty { row.silent += 1 }
-            for tip in tips {
-                let kind = tip.replacingOccurrences(of: "[0-9.]+", with: "#", options: .regularExpression)
-                wrong[name, default: [:]][kind, default: 0] += 1
-            }
-        }
+        if item.expected.contains(instruction.kind) { row.hit += 1 }
+        else { wrong[name, default: [:]][instruction.text, default: 0] += 1 }
         results[name] = row
     }
 }
@@ -100,10 +160,10 @@ await withTaskGroup(of: Outcome?.self) { group in
     for await outcome in group { record(outcome) }
 }
 
-print("\(tested) photos, \(outlines) with an outline, \(faces) with a readable face")
+print("\(tested) photos tested, \(moved) skipped because the guide could not be lined up")
 for item in breaks {
     guard let row = results[item.name] else { continue }
-    print("\(item.name): \(row.hit)/\(row.total) right, \(row.silent) wrongly silent")
+    print("\(item.name): \(row.hit)/\(row.total) right")
     for (tip, count) in (wrong[item.name] ?? [:]).sorted(by: { $0.value > $1.value }).prefix(4) {
         print("    \(count)x \(tip)")
     }

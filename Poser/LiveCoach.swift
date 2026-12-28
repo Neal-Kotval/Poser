@@ -85,12 +85,17 @@ struct LiveReading {
     var visionPitchDegrees: Double?
     /// Normalized to the live frame, top-left origin.
     var subjectBox: CGRect?
+    /// `subjectBox` is only a face, so it says nothing about how a body is framed.
+    var isFaceOnly = false
     var pose: PoseSkeleton?
     var silhouette: [CGPoint] = []
     /// Present when LiDAR depth let Vision measure the subject instead of assuming 1.8 m.
     var measuredSubjectHeight: Double?
     /// See `FaceLight.stops`.
     var faceLight: Double?
+    var light: PhotoLight?
+    /// See `ShotSpec.torsoJoints`.
+    var torsoJoints: [PoseJoint: CGPoint] = [:]
 }
 
 /// Chooses one person to follow when Vision finds several. The reference position
@@ -155,15 +160,15 @@ final class LiveFrameAnalyzer {
         var reading = Self.reading(using: handler, frameSize: frameSize, focalPixels: focalPixels,
                                    subjectHeightMeters: subjectHeightMeters, targetX: targetX,
                                    previousSubjectBox: previousSubjectBox)
-        reading.faceLight = Self.faceLight(using: handler, pixelBuffer: pixelBuffer, orientation: orientation,
-                                           subjectBox: reading.subjectBox)
+        Self.measureLight(in: CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation), using: handler, for: &reading)
         previousSubjectBox = reading.subjectBox
         return reading
     }
 
-    private static func faceLight(using handler: VNImageRequestHandler, pixelBuffer: CVPixelBuffer,
-                                  orientation: CGImagePropertyOrientation, subjectBox: CGRect?) -> Double? {
-        guard let subjectBox else { return nil }
+    /// `image` is the frame the handler reads, already upright.
+    static func measureLight(in image: CIImage, using handler: VNImageRequestHandler, for reading: inout LiveReading) {
+        guard let subjectBox = reading.subjectBox else { return }
+        reading.light = PhotoLight.measure(image, outline: reading.silhouette, subjectBox: subjectBox)
         let request = VNDetectFaceRectanglesRequest()
         try? handler.perform([request])
         let faces = (request.results ?? []).map {
@@ -172,9 +177,11 @@ final class LiveFrameAnalyzer {
         }
         // Joint boxes can stop at the nose, so match on the center with some room above.
         let person = subjectBox.insetBy(dx: -0.03, dy: -0.05)
-        guard let face = faces.filter({ person.contains(CGPoint(x: $0.midX, y: $0.midY)) })
-            .max(by: { $0.width < $1.width }) else { return nil }
-        return FaceLight.stops(in: CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation), faceBox: face)
+        guard let face = faces.filter({
+            FaceLight.belongs($0, outline: reading.silhouette, personBox: person)
+        })
+            .max(by: { $0.width < $1.width }) else { return }
+        reading.faceLight = FaceLight.stops(in: image, faceBox: face)
     }
 
     static func reading(using handler: VNImageRequestHandler, frameSize: CGSize, focalPixels: Double,
@@ -208,31 +215,57 @@ final class LiveFrameAnalyzer {
         let observation2D = selectedIndex.map { observations[$0] }
         let points = observation2D.map(Pose2DReader.points) ?? [:]
         reading.subjectBox = Pose2DReader.box(points)
-        reading.pose = observation2D.flatMap(PoseSkeleton.detected)
-        if observation2D != nil && observations.count == 1 {
-            let segmentation = VNGeneratePersonSegmentationRequest()
-            segmentation.qualityLevel = .balanced
-            segmentation.outputPixelFormat = kCVPixelFormatType_OneComponent8
-            try? handler.perform([segmentation])
-            reading.silhouette = segmentation.results?.first.map {
-                ShotSpecEstimator.silhouettePoints(mask: $0.pixelBuffer, personBox: reading.subjectBox)
-            } ?? []
-            // Both framing boxes now describe the visible outline when it is available.
-            // Joint boxes omit hair, clothes, and hands outside the detected skeleton.
-            reading.subjectBox = FrameMapping.boundingBox(of: reading.silhouette) ?? reading.subjectBox
-        }
-        if observation2D == nil {
+        reading.torsoJoints = Pose2DReader.torso(points)
+        reading.pose = observation2D.flatMap { PoseSkeleton.detected(from: $0, aspect: reading.frameAspect ?? 3.0 / 4.0) }
+        // Joints are often missing when someone is seated, turned away, or close up. Their outline still
+        // works, but segmentation also finds "people" in bedding and blur, so something else must agree.
+        var hint = Array(points.values)
+        if reading.pose == nil {
             let faces = VNDetectFaceRectanglesRequest()
-            try? handler.perform([faces])
-            let faceBoxes = (faces.results ?? []).map {
-                CGRect(x: $0.boundingBox.minX, y: 1 - $0.boundingBox.maxY,
-                       width: $0.boundingBox.width, height: $0.boundingBox.height)
+            let upperBodies = VNDetectHumanRectanglesRequest()
+            let fullBodies = VNDetectHumanRectanglesRequest()
+            fullBodies.upperBodyOnly = false
+            try? handler.perform([faces, upperBodies, fullBodies])
+            func pick(_ found: [VNDetectedObjectObservation]?) -> CGRect? {
+                let boxes = (found ?? []).filter { $0.confidence > 0.5 }.map {
+                    CGRect(x: $0.boundingBox.minX, y: 1 - $0.boundingBox.maxY,
+                           width: $0.boundingBox.width, height: $0.boundingBox.height)
+                }
+                return LiveSubjectSelector.select(boxes: boxes, targetX: targetX, previousBox: previousSubjectBox).map { boxes[$0] }
             }
-            if let index = LiveSubjectSelector.select(boxes: faceBoxes, targetX: targetX,
-                                                       previousBox: previousSubjectBox) {
-                reading.subjectBox = faceBoxes[index]
+            let face = pick(faces.results)
+            guard let found = face ?? pick(fullBodies.results) ?? pick(upperBodies.results) else {
+                reading.subjectBox = nil
+                reading.torsoJoints = [:]
+                return reading
+            }
+            if observation2D == nil {
+                reading.subjectBox = face
+                hint = [CGPoint(x: found.midX, y: found.midY)]
             }
         }
+        let segmentation = VNGeneratePersonSegmentationRequest()
+        segmentation.qualityLevel = .balanced
+        segmentation.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        try? handler.perform([segmentation])
+        let combined = segmentation.results?.first.map {
+            ShotSpecEstimator.silhouettePoints(mask: $0.pixelBuffer, personBox: observation2D == nil ? nil : reading.subjectBox)
+        } ?? []
+        if observations.count == 1, ShotSpecEstimator.jointsInside(combined, hint) * 5 >= hint.count * 4 {
+            reading.silhouette = combined
+        } else {
+            // The combined mask can join the subject to someone else, or miss part of them.
+            let instances = VNGeneratePersonInstanceMaskRequest()
+            try? handler.perform([instances])
+            reading.silhouette = ShotSpecEstimator.bestSilhouette(
+                combined: combined, people: instances.results?.first.map(ShotSpecEstimator.instanceOutlines) ?? [],
+                joints: hint, jointsAreSubject: true)
+        }
+        // Both framing boxes now describe the visible outline when it is available.
+        // Joint boxes omit hair, clothes, and hands outside the detected skeleton.
+        let outlineBox = FrameMapping.boundingBox(of: reading.silhouette)
+        reading.isFaceOnly = observation2D == nil && outlineBox == nil && reading.subjectBox != nil
+        reading.subjectBox = outlineBox ?? reading.subjectBox
         if let span = Pose2DReader.noseToAnkle(points) {
             reading.distanceMeters = BodyFrameGeometry.pinholeDistance(
                 focalPixels: focalPixels, subjectHeightMeters: subjectHeightMeters,
@@ -268,7 +301,7 @@ final class LiveFrameAnalyzer {
 struct CoachInstruction: Equatable {
     enum Kind: String, Equatable {
         case findSubject, stepBack, stepCloser, raisePhone, lowerPhone, subjectTurnRight, subjectTurnLeft
-        case tiltUp, tiltDown, level, panLeft, panRight, adjustPose, faceShadow, checkSetup, hold
+        case tiltUp, tiltDown, level, panLeft, panRight, adjustPose, faceShadow, sceneLight, checkSetup, hold
 
         /// The few words under a moving arrow. Nil when only text can explain the tip.
         var arrowCaption: String? {
@@ -284,7 +317,7 @@ struct CoachInstruction: Equatable {
             case .panLeft: "Aim left"
             case .panRight: "Aim right"
             case .level: "Straighten"
-            case .findSubject, .adjustPose, .faceShadow, .checkSetup, .hold: nil
+            case .findSubject, .adjustPose, .faceShadow, .sceneLight, .checkSetup, .hold: nil
             }
         }
     }
@@ -319,6 +352,9 @@ struct CoachInstruction: Equatable {
     static let aimUp = CoachInstruction(.tiltUp, "Aim the phone slightly up", symbol: "arrow.up")
     static let aimDown = CoachInstruction(.tiltDown, "Aim the phone slightly down", symbol: "arrow.down")
     static let faceShadow = CoachInstruction(.faceShadow, "Face is in shadow. Turn them toward the light", symbol: "sun.max")
+    static let backgroundTooBright = CoachInstruction(.sceneLight, "Background is too bright. Turn so the light is on their face", symbol: "sun.max")
+    static let sceneTooDark = CoachInstruction(.sceneLight, "Much darker than the photo. Find more light", symbol: "sun.min")
+    static let sceneTooBright = CoachInstruction(.sceneLight, "Much brighter than the photo. Find some shade", symbol: "sun.max")
     static let checkSetup = CoachInstruction(.checkSetup, "Compare with the photo, then shoot", symbol: "viewfinder")
     static let hold = CoachInstruction(.hold, "Looks right. Take the shot", symbol: "checkmark.circle.fill")
 
@@ -394,14 +430,27 @@ struct CoachTolerances {
     var heightRatio = 0.10
     var yawDegrees = 25.0
     var pitchDegrees = 8.0
-    var rollDegrees = 3.0
+    var rollDegrees = 4.0
+    /// Tilted enough to fix before anything else. Smaller tilts wait until the framing is right.
+    var largeRollDegrees = 12.0
+    /// A tip already showing stays until the problem is this fraction of its limit, so it can't flicker.
+    var releaseFraction = 0.6
     var centerOffset = 0.08
     var sizeFraction = 0.12
+    /// Wider, because turning the body also changes the spacing between joints.
+    var torsoSizeFraction = 0.2
     var poseScore = 85
     /// Stops. Skin tone alone can put a well-lit face about two stops below a bright scene, so
     /// the fixed limit stays past that. The drop compares a person only with themselves.
     var faceShadow = 2.3
     var faceShadowDrop = 1.5
+    /// Stops between the live background and the reference's.
+    var sceneLight = 1.5
+    var blownBackground = 0.25
+    /// Light can't always be fixed, so the tip gives way to the shutter after this long.
+    var lightTipSeconds = 6.0
+    /// How long a framing tip may stay up without helping.
+    var stuckSeconds = 8.0
 }
 
 /// Turns live readings into one instruction at a time, using visible framing and pose
@@ -417,20 +466,28 @@ final class LiveCoach {
 
     private let referencePose: PoseSkeleton?
     private let referenceFocalRatio: CGFloat
-    private let guidePlacement: PoseGuidePlacement
-    private let referenceNormalizedMask: SilhouetteMatcher.Mask?
+    /// Moving the guide only moves the target. The coach keeps what it already knows about the subject.
+    var guidePlacement: PoseGuidePlacement {
+        didSet {
+            placeTarget()
+            givenUp = [:]
+            attempts = [:]
+        }
+    }
+    private var liveAspect: CGFloat
     private let smoothing = 0.35
     private var smoothed = LiveReading()
     private var roll: Double?
     private var pendingKind: CoachInstruction.Kind?
     private var pendingCount = 0
     private var lastReadingAt: Date?
-    private var poseEvaluated = false
-    private var overlapEvaluated = false
-    private var cachedFrameOverlap: Int?
-    private var cachedFrameMaskAspect: CGFloat?
-    private var cachedFrameMask: SilhouetteMatcher.Mask?
     private var bestFaceLight: Double?
+    private var lightTipSince: Date?
+    private var clock = Date()
+    private var sinceLastUpdate = 0.0
+    private var attempts: [CoachInstruction.Kind: (error: CGFloat, seconds: Double)] = [:]
+    private var givenUp: [CoachInstruction.Kind: CGFloat] = [:]
+    private let referenceBox: CGRect?
     private(set) var hasFreshReading = false
 
     init(spec: ShotSpec, referencePose: PoseSkeleton? = nil, liveAspect: CGFloat = 3.0 / 4.0,
@@ -438,6 +495,7 @@ final class LiveCoach {
          guidePlacement: PoseGuidePlacement = .identity) {
         self.spec = spec
         self.guidePlacement = guidePlacement
+        self.liveAspect = liveAspect
         self.referencePose = referencePose
         self.tolerances = tolerances
         self.switchAfter = switchAfter
@@ -449,10 +507,14 @@ final class LiveCoach {
             focalRatio = 1
         }
         referenceFocalRatio = focalRatio
-        referenceNormalizedMask = SilhouetteMatcher.mask(for: spec.silhouette, normalizeBox: true)
+        referenceBox = FrameMapping.boundingBox(of: spec.silhouette) ?? spec.subjectBox
+        placeTarget()
+    }
+
+    private func placeTarget() {
         targetBox = FrameMapping.mapTarget(silhouette: spec.silhouette, fallback: spec.subjectBox,
                                            fromAspect: spec.imageAspect, intoAspect: liveAspect,
-                                           focalRatio: focalRatio).map { guidePlacement.applying(to: $0) }
+                                           focalRatio: referenceFocalRatio).map { guidePlacement.applying(to: $0) }
     }
 
     /// Call on every motion update. Pass `reading` only when a new Vision result is available.
@@ -460,17 +522,20 @@ final class LiveCoach {
     @discardableResult
     func update(reading: LiveReading?, pitchDegrees _: Double, rollDegrees: Double,
                 now: Date = Date()) -> CoachInstruction {
-        if let reading {
+        sinceLastUpdate = min(1, max(0, now.timeIntervalSince(clock)))
+        clock = now
+        // One missed frame isn't an empty scene: keep the last reading until it goes stale below.
+        if let reading, reading.subjectBox != nil || smoothed.subjectBox == nil {
             absorb(reading)
             lastReadingAt = now
             hasFreshReading = true
         } else if let lastReadingAt, now.timeIntervalSince(lastReadingAt) > 1.5 {
             smoothed = LiveReading()
             bestFaceLight = nil
+            lightTipSince = nil
             poseMatch = nil
-            poseEvaluated = false
-            overlapEvaluated = false
-            cachedFrameOverlap = nil
+            givenUp = [:]
+            attempts = [:]
             hasFreshReading = false
         }
         roll = blend(roll, rollDegrees)
@@ -480,44 +545,12 @@ final class LiveCoach {
     func evaluate() -> CoachInstruction {
         guard let box = smoothed.subjectBox else { return .start(for: spec) }
         let limits = tolerances
-
-        if let roll, abs(roll) > limits.rollDegrees { return .level }
-        if let target = targetBox {
-            let offset = box.midX - target.midX
-            if offset < -limits.centerOffset { return .panLeft }
-            if offset > limits.centerOffset { return .panRight }
-            let verticalOffset = box.midY - target.midY
-            if verticalOffset < -limits.centerOffset { return .aimUp }
-            if verticalOffset > limits.centerOffset { return .aimDown }
-            let size = box.height / max(target.height, 0.01)
-            if size > 1 + limits.sizeFraction { return .stepBack(meters: nil) }
-            if size < 1 - limits.sizeFraction { return .stepCloser(meters: nil) }
-        }
-        if !poseEvaluated {
-            poseEvaluated = true
-            if referencePose != nil || spec.silhouette.count >= 3 {
-                poseMatch = PoseMatcher.compare(reference: referencePose, live: smoothed.pose,
-                                                referenceOutline: spec.silhouette,
-                                                referenceMask: referenceNormalizedMask,
-                                                liveOutline: smoothed.silhouette)
-            } else {
-                poseMatch = nil
-            }
-        }
+        if let roll, abs(roll) > limits.largeRollDegrees { return .level }
+        if smoothed.isFaceOnly, spec.silhouette.count >= 3 { return .checkSetup }
+        if let target = targetBox, let fix = framingFix(box, target: target) { return fix }
+        if let roll, abs(roll) > limit(limits.rollDegrees, .level) { return .level }
         if let poseMatch, poseMatch.score < limits.poseScore { return .adjustPose(poseMatch.cue) }
         if spec.silhouette.count >= 3 && smoothed.silhouette.count < 3 && poseMatch == nil { return .checkSetup }
-        if spec.silhouette.count >= 3 && smoothed.silhouette.count >= 3 {
-            if !overlapEvaluated {
-                overlapEvaluated = true
-                let aspect = smoothed.frameAspect ?? 3.0 / 4.0
-                cachedFrameOverlap = frameMask(for: aspect).flatMap {
-                    SilhouetteMatcher.frameOverlap(referenceMask: $0, live: smoothed.silhouette)
-                }
-            }
-            if let overlap = cachedFrameOverlap, overlap < 65 {
-                return .adjustPose("Adjust your position to match the reference")
-            }
-        }
         if let target = spec.subjectYawDegrees, let live = smoothed.subjectYawDegrees {
             let delta = Self.angleDifference(target, live)
             if abs(delta) > limits.yawDegrees { return .subjectTurn(degrees: delta) }
@@ -538,15 +571,123 @@ final class LiveCoach {
             if error < -limits.distanceFraction { return .stepBack(meters: target - live) }
         }
         // Last, so a spot with no better light never hides the other guidance.
-        if faceIsInShadow { return .faceShadow }
+        if let tip = lightTip {
+            let since = lightTipSince ?? clock
+            lightTipSince = since
+            if clock.timeIntervalSince(since) < limits.lightTipSeconds { return tip }
+        } else {
+            lightTipSince = nil
+        }
         if (spec.distanceMeters != nil && smoothed.distanceMeters == nil)
             || (spec.cameraHeightRatio != nil && smoothed.cameraHeightRatio == nil)
             || (spec.subjectYawDegrees != nil && smoothed.subjectYawDegrees == nil)
             || (spec.pitchDegrees != nil && smoothed.visionPitchDegrees == nil)
-            || ((referencePose != nil || spec.silhouette.count >= 3) && poseMatch == nil) {
+            || ((referencePose != nil || spec.silhouette.count >= 3) && poseMatch == nil)
+            || !givenUp.isEmpty {
             return .checkSetup
         }
         return .hold
+    }
+
+    /// Aim first: a body running past the edge has no reliable size until it is back in the frame.
+    private func framingFix(_ box: CGRect, target: CGRect) -> CoachInstruction? {
+        if let fix = cutOffFix(box, target: target), canStillHelp(fix.kind, error: 2) { return fix }
+        let torso = torsoFraming(box, target: target)
+        let size = torso?.size ?? box.height / max(target.height, 0.01)
+        let sizeLimit = torso == nil ? tolerances.sizeFraction : tolerances.torsoSizeFraction
+        let offset = torso?.offset ?? CGSize(width: box.midX - target.midX, height: box.midY - target.midY)
+        // Compare sizes as ratios: half as big is as wrong as twice as big.
+        let sizeError = size >= 1 ? size - 1 : 1 / max(size, 0.01) - 1
+        let sizeFix: CoachInstruction = size > 1 ? .stepBack(meters: nil) : .stepCloser(meters: nil)
+        // When one fits inside the other, aiming only swaps which end is off. Distance fixes both.
+        // A body cut off by the frame only looks small.
+        let isWhole = torso == nil && box.minY > 0.01 && box.maxY < 0.97
+        let inside = isWhole && box.minY > target.minY - 0.03 && box.maxY < target.maxY + 0.03
+        let around = box.minY < target.minY + 0.03 && box.maxY > target.maxY - 0.03
+        let sizeIsOff = sizeError > limit(sizeLimit, sizeFix.kind)
+        let sizeStep: (fix: CoachInstruction, error: CGFloat, limit: CGFloat) = (sizeFix, sizeError, sizeLimit)
+        let fixes = [
+            (offset.width < 0 ? .panLeft : .panRight, abs(offset.width), tolerances.centerOffset),
+            sizeIsOff && (size < 1 ? inside : around) ? sizeStep
+                : (offset.height < 0 ? .aimUp : .aimDown, abs(offset.height), tolerances.centerOffset),
+            sizeStep
+        ]
+        return fixes.first { $0.error > limit($0.limit, $0.fix.kind) && canStillHelp($0.fix.kind, error: $0.error) }?.fix
+    }
+
+    /// False once a tip has been up for a while without the photo getting any closer, such as
+    /// "step back" against a wall. It returns if things get clearly worse.
+    private func canStillHelp(_ kind: CoachInstruction.Kind, error: CGFloat) -> Bool {
+        if let accepted = givenUp[kind] {
+            if error < accepted * 1.4 { return false }
+            givenUp[kind] = nil
+        }
+        guard instruction?.kind == kind else { return true }
+        guard let attempt = attempts[kind], error > attempt.error * 0.9 else {
+            attempts[kind] = (error, 0)
+            return true
+        }
+        // Counts only while this tip shows, so a quick "aim left" in between doesn't start it over.
+        attempts[kind]?.seconds += sinceLastUpdate
+        guard attempt.seconds + sinceLastUpdate > tolerances.stuckSeconds else { return true }
+        givenUp[kind] = error
+        attempts[kind] = nil
+        return false
+    }
+
+    private func limit(_ value: CGFloat, _ kind: CoachInstruction.Kind) -> CGFloat {
+        instruction?.kind == kind ? value * tolerances.releaseFraction : value
+    }
+
+    /// Position and size from joints both photos show, for when either body runs past the edge or
+    /// has its feet hidden, and its outline says little about how close or centered it is.
+    private func torsoFraming(_ box: CGRect, target: CGRect) -> (offset: CGSize, size: CGFloat)? {
+        guard let source = referenceBox, source.width > 0, source.height > 0,
+              feetHidden || [box, source].contains(where: { $0.minY < 0.01 || $0.maxY > 0.99 }) else { return nil }
+        let shared = spec.torsoJoints.keys.filter { smoothed.torsoJoints[$0] != nil }
+        guard shared.count >= 3 else { return nil }
+        let aspect = smoothed.frameAspect ?? 3.0 / 4.0
+        func measure(_ points: [CGPoint]) -> (center: CGPoint, spread: CGFloat) {
+            let count = CGFloat(points.count)
+            let center = CGPoint(x: points.map(\.x).reduce(0, +) / count, y: points.map(\.y).reduce(0, +) / count)
+            return (center, points.map { hypot(($0.x - center.x) * aspect, $0.y - center.y) }.reduce(0, +))
+        }
+        let wanted = measure(shared.compactMap { spec.torsoJoints[$0] }.map {
+            CGPoint(x: target.minX + ($0.x - source.minX) / source.width * target.width,
+                    y: target.minY + ($0.y - source.minY) / source.height * target.height)
+        })
+        let live = measure(shared.compactMap { smoothed.torsoJoints[$0] })
+        guard wanted.spread > 0.02 else { return nil }
+        return (CGSize(width: live.center.x - wanted.center.x, height: live.center.y - wanted.center.y),
+                live.spread / wanted.spread)
+    }
+
+    /// An outline stops at the photo's edge, so a cut-off subject can look centered and the right size.
+    private func cutOffFix(_ box: CGRect, target: CGRect) -> CoachInstruction? {
+        guard let source = referenceBox else { return nil }
+        // The guide is fitted inside the frame, so the reference itself says whether it was cut off.
+        let top = box.minY < 0.01 && min(source.minY, target.minY) > 0.03
+        let bottom = box.maxY > 0.99 && max(source.maxY, target.maxY) < 0.97
+        // Already taller than wanted with part of them missing: no angle will fit the rest.
+        if top || bottom, box.height > target.height * (1 + tolerances.sizeFraction) { return .stepBack(meters: nil) }
+        if bottom { return top || box.minY < 0.05 ? .stepBack(meters: nil) : .aimDown }
+        if top { return box.maxY > 0.95 ? .stepBack(meters: nil) : .aimUp }
+        return nil
+    }
+
+    private var feetHidden: Bool {
+        guard let referencePose, let live = smoothed.pose else { return false }
+        let ankles: [PoseJoint] = [.leftAnkle, .rightAnkle]
+        return ankles.contains { referencePose[$0] != nil } && !ankles.contains { live[$0] != nil }
+    }
+
+    private var lightTip: CoachInstruction? {
+        if faceIsInShadow { return .faceShadow }
+        guard let target = spec.light, let live = smoothed.light else { return nil }
+        if live.blownBackground - target.blownBackground > tolerances.blownBackground { return .backgroundTooBright }
+        let change = live.backgroundStops - target.backgroundStops
+        if change < -tolerances.sceneLight { return .sceneTooDark }
+        return change > tolerances.sceneLight ? .sceneTooBright : nil
     }
 
     private var faceIsInShadow: Bool {
@@ -577,28 +718,15 @@ final class LiveCoach {
         return next
     }
 
-    private func frameMask(for aspect: CGFloat) -> SilhouetteMatcher.Mask? {
-        if cachedFrameMaskAspect == aspect { return cachedFrameMask }
-        let mapped = guidePlacement.applying(to: FrameMapping.mapOutline(spec.silhouette, fromAspect: spec.imageAspect,
-                                             intoAspect: aspect, focalRatio: referenceFocalRatio))
-        let mask = SilhouetteMatcher.mask(for: mapped, normalizeBox: false)
-        cachedFrameMaskAspect = aspect
-        cachedFrameMask = mask
-        return mask
-    }
-
     private func absorb(_ reading: LiveReading) {
-        poseEvaluated = false
-        overlapEvaluated = false
-        cachedFrameOverlap = nil
-        if let aspect = reading.frameAspect, aspect.isFinite, aspect > 0 {
-            targetBox = FrameMapping.mapTarget(silhouette: spec.silhouette, fallback: spec.subjectBox,
-                                               fromAspect: spec.imageAspect, intoAspect: aspect,
-                                               focalRatio: referenceFocalRatio).map { guidePlacement.applying(to: $0) }
+        if let aspect = reading.frameAspect, aspect.isFinite, aspect > 0, aspect != liveAspect {
+            liveAspect = aspect
+            placeTarget()
         }
         guard let box = reading.subjectBox else {
             smoothed = LiveReading()
             bestFaceLight = nil
+            lightTipSince = nil
             poseMatch = nil
             return
         }
@@ -615,8 +743,20 @@ final class LiveCoach {
         smoothed.visionPitchDegrees = reading.visionPitchDegrees
         smoothed.faceLight = reading.faceLight.map { blend(smoothed.faceLight, $0) }
         if let light = smoothed.faceLight { bestFaceLight = max(bestFaceLight ?? light, light) }
+        smoothed.light = reading.light.map { new in
+            PhotoLight(backgroundStops: blend(smoothed.light?.backgroundStops, new.backgroundStops),
+                       blownBackground: blend(smoothed.light?.blownBackground, new.blownBackground),
+                       faceSideStops: new.faceSideStops)
+        }
+        smoothed.torsoJoints = reading.torsoJoints.reduce(into: [:]) { result, joint in
+            result[joint.key] = smoothed.torsoJoints[joint.key].map {
+                CGPoint(x: blend($0.x, joint.value.x), y: blend($0.y, joint.value.y))
+            } ?? joint.value
+        }
+        smoothed.isFaceOnly = reading.isFaceOnly
         smoothed.frameAspect = reading.frameAspect
         smoothed.pose = reading.pose
+        poseMatch = PoseMatcher.compare(reference: referencePose, live: reading.pose)
         smoothed.silhouette = reading.silhouette
         smoothed.measuredSubjectHeight = reading.measuredSubjectHeight
     }

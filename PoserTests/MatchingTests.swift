@@ -375,7 +375,50 @@ final class MatchingTests: XCTestCase {
                                                        live: standing(legs: true, leftWristY: 0.15)))
         XCTAssertLessThan(raised.score, 85)
         XCTAssertEqual(raised.cue, "Lower your left arm")
-        XCTAssertNil(PoseMatcher.compare(reference: standing(legs: true), live: standing(legs: false)))
+        // Legs hidden behind something: compare the rest.
+        XCTAssertEqual(PoseMatcher.compare(reference: standing(legs: true), live: standing(legs: false))?.score, 100)
+    }
+
+    func testShiftedArmAtTheSameAngleIsNotNamed() throws {
+        let reference = standing(legs: true)
+        var points = reference.points
+        for joint in [PoseJoint.leftShoulder, .leftElbow, .leftWrist] {
+            points[joint]!.y -= 0.14
+        }
+        let match = try XCTUnwrap(PoseMatcher.compare(reference: reference, live: PoseSkeleton(points: points)))
+        XCTAssertFalse(match.cue.contains("arm"), match.cue)
+    }
+
+    func testBuildDoesNotChangeTheScoreButTurningAroundDoes() throws {
+        let reference = standing(legs: true)
+        let wider = PoseSkeleton(points: reference.points.mapValues { CGPoint(x: 0.5 + ($0.x - 0.5) * 1.25, y: $0.y) })
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(PoseMatcher.compare(reference: reference, live: wider)).score, 95)
+        let turned = PoseSkeleton(points: reference.points.mapValues { CGPoint(x: 1 - $0.x, y: $0.y) })
+        XCTAssertEqual(PoseMatcher.compare(reference: reference, live: turned)?.cue, "Turn around like the reference")
+    }
+
+    func testLoweredArmIsCaughtWhenItsHandIsHidden() throws {
+        var reference = standing(legs: true).points
+        let shoulder = try XCTUnwrap(reference[.leftShoulder])
+        // Raised toward the camera, so the upper arm looks too short to measure.
+        reference[.leftElbow] = CGPoint(x: shoulder.x + 0.02, y: shoulder.y)
+        reference[.leftWrist] = CGPoint(x: shoulder.x + 0.05, y: shoulder.y - 0.15)
+        let live = PoseSkeleton(points: standing(legs: true).points.filter { $0.key != .leftWrist })
+        let match = try XCTUnwrap(PoseMatcher.compare(reference: PoseSkeleton(points: reference), live: live))
+        XCTAssertLessThan(match.score, 85)
+        XCTAssertEqual(match.cue, "Raise your left arm")
+    }
+
+    func testSlightlyBentElbowIsFineButHandOnHipIsNot() throws {
+        let reference = standing(legs: true)
+        func score(elbow: CGPoint, wrist: CGPoint) throws -> Int {
+            var points = reference.points
+            points[.leftElbow] = points[.leftElbow].map { CGPoint(x: $0.x + elbow.x, y: $0.y + elbow.y) }
+            points[.leftWrist] = points[.leftWrist].map { CGPoint(x: $0.x + wrist.x, y: $0.y + wrist.y) }
+            return try XCTUnwrap(PoseMatcher.compare(reference: reference, live: PoseSkeleton(points: points))).score
+        }
+        XCTAssertGreaterThanOrEqual(try score(elbow: CGPoint(x: 0.01, y: 0), wrist: CGPoint(x: -0.06, y: -0.01)), 85)
+        XCTAssertLessThan(try score(elbow: CGPoint(x: 0.08, y: -0.02), wrist: CGPoint(x: -0.1, y: -0.05)), 85)
     }
 
     func testLyingDownIsCalledADifferentPose() throws {
@@ -385,65 +428,23 @@ final class MatchingTests: XCTestCase {
         XCTAssertEqual(PoseMatcher.compare(reference: upright, live: lying)?.cue, "Sit or stand up like the reference")
     }
 
-    func testOutlineContributesToPoseScore() {
-        let pose = fiveJointPose(rightWristY: 0.3)
-        let full = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.9, y: 0.1),
-                    CGPoint(x: 0.9, y: 0.9), CGPoint(x: 0.1, y: 0.9)]
-        let narrow = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.9, y: 0.1),
-                      CGPoint(x: 0.2, y: 0.9), CGPoint(x: 0.1, y: 0.9)]
-
-        let score = PoseMatcher.compare(reference: pose, live: pose,
-                                        referenceOutline: full, liveOutline: narrow)
-        XCTAssertNotNil(score)
-        XCTAssertLessThan(score!.score, 85, "Matching joints should not hide a mismatched outline")
-        XCTAssertEqual(PoseMatcher.compare(reference: pose, live: pose,
-                                           referenceOutline: full, liveOutline: full)?.score, 100)
-        XCTAssertEqual(score?.cue, "Adjust your body shape to match the reference")
-    }
-
-    func testMatchingOutlineCannotHideWrongArm() {
-        let reference = fiveJointPose(rightWristY: 0.3)
-        let live = fiveJointPose(rightWristY: 0.75)
-        let outline = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.9, y: 0.1),
-                       CGPoint(x: 0.9, y: 0.9), CGPoint(x: 0.1, y: 0.9)]
-        let result = PoseMatcher.compare(reference: reference, live: live,
-                                         referenceOutline: outline, liveOutline: outline)
-        XCTAssertLessThan(result!.score, 85)
-        XCTAssertEqual(result?.cue, "Raise your right arm")
-    }
-
     func testOutlineRejectsInvalidOrTinyContours() {
         let full = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.9, y: 0.1),
                     CGPoint(x: 0.9, y: 0.9), CGPoint(x: 0.1, y: 0.9)]
         let tiny = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.11, y: 0.1),
                     CGPoint(x: 0.11, y: 0.11), CGPoint(x: 0.1, y: 0.11)]
         let invalid = [CGPoint(x: CGFloat.nan, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1)]
-        XCTAssertNil(SilhouetteMatcher.score(reference: full, live: tiny))
-        XCTAssertNil(SilhouetteMatcher.score(reference: full, live: invalid))
+        XCTAssertNil(SilhouetteMatcher.frameOverlap(reference: full, live: tiny))
+        XCTAssertNil(SilhouetteMatcher.frameOverlap(reference: full, live: invalid))
     }
 
-    func testOutlineWithoutJointsCannotProducePoseScore() {
+    func testOutlineOverlapFollowsPosition() {
         let reference = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.4, y: 0.1),
                          CGPoint(x: 0.4, y: 0.8), CGPoint(x: 0.1, y: 0.8)]
         let shifted = reference.map { CGPoint(x: $0.x + 0.4, y: $0.y) }
 
-        XCTAssertNil(PoseMatcher.compare(reference: nil, live: nil,
-                                         referenceOutline: reference, liveOutline: shifted))
         XCTAssertEqual(SilhouetteMatcher.frameOverlap(reference: reference, live: shifted), 0)
         XCTAssertEqual(SilhouetteMatcher.frameOverlap(reference: reference, live: reference), 100)
-    }
-
-    func testLiveScoreUsesPoseShapeRatherThanFramePosition() {
-        let reference = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.4, y: 0.1),
-                         CGPoint(x: 0.4, y: 0.8), CGPoint(x: 0.1, y: 0.8)]
-        let shifted = reference.map { CGPoint(x: $0.x + 0.4, y: $0.y) }
-        let result = CameraModel.scoreLivePose(referencePose: nil, livePose: nil,
-                                               referenceOutline: reference, liveOutline: shifted,
-                                               referenceAspect: 0.75, liveAspect: 0.75,
-                                               focalRatio: 1)
-
-        XCTAssertNil(result.pose)
-        XCTAssertEqual(result.frameOverlap, 0)
     }
 
     @MainActor

@@ -43,6 +43,13 @@ struct PhotoAnalysis {
 enum FaceLight {
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
+    /// Whether a detected face is the subject's. A box alone also covers the wall around a raised arm.
+    static func belongs(_ face: CGRect, outline: [CGPoint], personBox: CGRect?) -> Bool {
+        let center = CGPoint(x: face.midX, y: face.midY)
+        if outline.count >= 3 { return ShotSpecEstimator.jointsInside(outline, [center]) == 1 }
+        return personBox?.contains(center) ?? true
+    }
+
     /// How much brighter the face is than the whole photo, in stops. Negative means darker.
     /// `faceBox` is normalized with a top-left origin and `image` is already upright.
     static func stops(in image: CIImage, faceBox: CGRect) -> Double? {
@@ -74,6 +81,19 @@ struct PhotoLight: Equatable {
     let blownBackground: Double
     /// Positive when the image-left side of the face is brighter.
     let faceSideStops: Double?
+
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    /// Shrinks a camera frame first, so it is cheap enough to run several times a second.
+    static func measure(_ image: CIImage, outline: [CGPoint], subjectBox: CGRect?) -> PhotoLight? {
+        let longest = max(image.extent.width, image.extent.height)
+        guard longest > 0 else { return nil }
+        let scale = min(1, 512 / longest)
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        return context.createCGImage(small, from: small.extent).flatMap {
+            measure(UIImage(cgImage: $0), outline: outline, subjectBox: subjectBox, faceBox: nil)
+        }
+    }
 
     static func measure(_ image: UIImage, outline: [CGPoint], subjectBox: CGRect?, faceBox: CGRect?) -> PhotoLight? {
         let side = 512
@@ -210,7 +230,10 @@ struct PoseSkeleton {
         return PoseSkeleton(points: points)
     }
 
-    static func detected(from observation: VNHumanBodyPoseObservation) -> PoseSkeleton? {
+    /// `aspect` is the photo's width over its height. Without it a wide photo squeezes every pose sideways.
+    /// `second` is another pass over the same photo. It only fills in joints the first one missed.
+    static func detected(from observation: VNHumanBodyPoseObservation, aspect: CGFloat,
+                         second: VNHumanBodyPoseObservation? = nil) -> PoseSkeleton? {
         let names: [(PoseJoint, VNHumanBodyPoseObservation.JointName)] = [
             (.nose, .nose), (.neck, .neck),
             (.leftShoulder, .leftShoulder), (.rightShoulder, .rightShoulder),
@@ -222,8 +245,9 @@ struct PoseSkeleton {
         ]
         var raw: [PoseJoint: CGPoint] = [:]
         for (key, name) in names {
-            if let point = try? observation.recognizedPoint(name), point.confidence > 0.28 {
-                raw[key] = CGPoint(x: point.location.x, y: 1 - point.location.y)
+            let found = [observation, second].lazy.compactMap { try? $0?.recognizedPoint(name) }.first { $0.confidence > 0.28 }
+            if let found {
+                raw[key] = CGPoint(x: found.location.x * aspect, y: 1 - found.location.y)
             }
         }
         guard raw.count >= 6,
@@ -287,7 +311,17 @@ enum AnalysisService {
             let observations = Array((classify.results ?? []).prefix(15))
             let labels = observations.prefix(8).map(\.identifier)
             let pose = person.results.flatMap(Pose2DReader.mainPerson)
-            let poseSkeleton = pose.flatMap(PoseSkeleton.detected)
+            // Decoding the photo another way finds joints that sat right at Vision's limit.
+            let secondPass = VNDetectHumanBodyPoseRequest()
+            if pose != nil, imageData != nil {
+                try? VNImageRequestHandler(cgImage: cgImage, orientation: orientation).perform([secondPass])
+            }
+            let second = pose.flatMap { first in
+                (secondPass.results ?? []).first { Pose2DReader.isSamePerson(first, $0) }
+            }
+            let uprightAspect = orientation.swapsDimensions
+                ? CGFloat(cgImage.height) / CGFloat(cgImage.width) : CGFloat(cgImage.width) / CGFloat(cgImage.height)
+            let poseSkeleton = pose.flatMap { PoseSkeleton.detected(from: $0, aspect: uprightAspect, second: second) }
             let primaryFace = face.results?.max(by: {
                 $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
             })
@@ -327,9 +361,19 @@ enum AnalysisService {
             var estimate = ShotSpecEstimator.estimate(cgImage: cgImage, orientation: orientation, imageData: imageData,
                                                       subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight,
                                                       pose2D: pose, reusePose2D: true)
-            estimate.spec.faceLight = faceBox.flatMap {
+            // Posters and album covers have faces too.
+            let subjectFace = faceBox.flatMap {
+                FaceLight.belongs($0, outline: estimate.spec.silhouette,
+                                  personBox: estimate.spec.subjectBox?.insetBy(dx: -0.03, dy: -0.05)) ? $0 : nil
+            }
+            estimate.spec.faceLight = subjectFace.flatMap {
                 FaceLight.stops(in: CIImage(cgImage: cgImage).oriented(orientation), faceBox: $0)
             }
+            let light = PhotoLight.measure(image, outline: estimate.spec.silhouette,
+                                           subjectBox: estimate.spec.subjectBox, faceBox: faceBox)
+            estimate.spec.light = light
+            let torso = Pose2DReader.torso(pose.map(Pose2DReader.points) ?? [:])
+            estimate.spec.torsoJoints = torso
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)
@@ -351,11 +395,8 @@ enum AnalysisService {
                                  subjectBox: estimate.spec.subjectBox ?? faceBox,
                                  geometry: geometry, shotSpec: estimate.spec,
                                  summary: summary, recipe: recipe,
-                                 light: PhotoLight.measure(image, outline: estimate.spec.silhouette,
-                                                           subjectBox: estimate.spec.subjectBox, faceBox: faceBox),
-                                 torsoJoints: (pose.map(Pose2DReader.points) ?? [:]).filter {
-                                     [.nose, .neck, .leftShoulder, .rightShoulder, .leftHip, .rightHip].contains($0.key)
-                                 })
+                                 light: light,
+                                 torsoJoints: torso)
         }.value
     }
 }

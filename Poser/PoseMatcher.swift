@@ -8,80 +8,105 @@ struct PoseMatch {
 }
 
 enum PoseMatcher {
-    static func compare(reference: PoseSkeleton?, live: PoseSkeleton?,
-                        referenceOutline: [CGPoint] = [],
-                        referenceMask: SilhouetteMatcher.Mask? = nil,
-                        liveOutline: [CGPoint] = []) -> PoseMatch? {
-        let legs: [PoseJoint] = [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
-        let referenceShowsLegs = legs.contains { reference?[$0] != nil }
-        var reference = reference, live = live
-        var outlinesCompare = true
-        if !referenceShowsLegs, let target = reference, let current = live {
-            // Skeletons are scaled to whatever is visible, so a waist-up reference has to be
-            // compared with only the same joints of a full body.
-            outlinesCompare = !legs.contains { current[$0] != nil }
-            reference = PoseSkeleton.normalized(target.points.filter { current[$0.key] != nil })
-            live = PoseSkeleton.normalized(current.points.filter { target[$0.key] != nil })
-        }
-        let priority: [PoseJoint] = [
-            .nose, .leftShoulder, .rightShoulder,
-            .leftElbow, .rightElbow, .leftWrist, .rightWrist,
-            .leftHip, .rightHip, .leftKnee, .rightKnee,
-            .leftAnkle, .rightAnkle
-        ]
-        let differences = priority.compactMap { joint -> (PoseJoint, CGFloat, CGFloat, CGFloat)? in
-            guard let target = reference?[joint], let current = live?[joint] else { return nil }
-            let dx = current.x - target.x
-            let dy = current.y - target.y
-            return (joint, hypot(dx, dy), dx, dy)
-        }
-        let compared = Set(differences.map(\.0))
-        let hasArm = !compared.isDisjoint(with: [.leftElbow, .rightElbow, .leftWrist, .rightWrist])
-        let hasLeg = !referenceShowsLegs || !compared.isDisjoint(with: legs)
-        let jointEvidence = differences.count >= 5 && hasArm && hasLeg
-        // A segmented shape alone is not evidence of a person or a measurable pose.
-        guard jointEvidence else { return nil }
+    /// Compares the angles of the arms, legs, torso and shoulders. Joint positions and outlines also
+    /// change with someone's build and clothes, so they would mark down the right pose.
+    static func compare(reference: PoseSkeleton?, live: PoseSkeleton?) -> PoseMatch? {
+        guard let reference, let live else { return nil }
+        let legs: Set<PoseJoint> = [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
+        let arms: Set<PoseJoint> = [.leftElbow, .rightElbow, .leftWrist, .rightWrist]
+        let shared = Set(reference.points.keys).intersection(live.points.keys)
+        let showsLegs = !legs.isDisjoint(with: reference.points.keys)
+        // Legs behind a bed or below the frame leave the upper body to compare, if enough of it shows.
+        let sharesLegs = showsLegs && !shared.isDisjoint(with: legs)
+        guard shared.count >= (sharesLegs ? 5 : 6), !shared.isDisjoint(with: arms) else { return nil }
+        let parts = differences(reference: reference, live: live)
+        guard !parts.isEmpty else { return nil }
 
-        let outlineScore = !outlinesCompare ? nil
-            : referenceMask.flatMap { SilhouetteMatcher.score(referenceMask: $0, live: liveOutline) }
-                ?? SilhouetteMatcher.score(reference: referenceOutline, live: liveOutline)
+        func credit(_ part: Part) -> Double { 1 - min(1, max(0, (part.degrees - 12) / 48)) }
+        let mean = parts.reduce(0) { $0 + credit($1) * $1.weight } / parts.reduce(0) { $0 + $1.weight }
+        // One wrong arm should not disappear among everything that is right.
+        let score = Int((100 * (0.7 * mean + 0.3 * (parts.map(credit).min() ?? 0))).rounded())
+        func match(_ cue: String) -> PoseMatch { PoseMatch(score: score, cue: cue, comparedJoints: shared.count) }
 
-        // Body-box normalized coordinates make this independent of camera distance.
-        // Give arm and leg endpoints extra weight because they carry the pose.
-        let weighted = differences.map { item -> (Double, Double) in
-            let weight: Double = switch item.0 {
-            case .leftWrist, .rightWrist, .leftAnkle, .rightAnkle: 1.5
-            case .leftElbow, .rightElbow, .leftKnee, .rightKnee: 1.2
-            default: 1.0
-            }
-            return (Double(item.1) * weight, weight)
-        }
-        let meanError = weighted.reduce(0.0) { $0 + $1.0 } / max(weighted.reduce(0.0) { $0 + $1.1 }, 1)
-        let jointScore = 100 * max(0, min(1, 1 - meanError / 0.30))
-        // Joints carry the pose; the outline adds shape detail when segmentation succeeds.
-        let score = outlineScore.map {
-            Int((0.40 * Double($0) + 0.60 * jointScore).rounded()) }
-            ?? Int(jointScore.rounded())
-        if score >= 85 {
-            return PoseMatch(score: score, cue: "Pose is close to the reference", comparedJoints: differences.count)
-        }
-        if let cue = differentPoseCue(reference: reference, live: live, score: score) {
-            return PoseMatch(score: score, cue: cue, comparedJoints: differences.count)
-        }
-        if let outlineScore, outlineScore < 85, jointScore >= 85 {
-            return PoseMatch(score: score, cue: "Adjust your body shape to match the reference", comparedJoints: differences.count)
-        }
-        if let worst = differences.max(by: { $0.1 < $1.1 }) {
+        if score >= 85 { return match("Pose is close to the reference") }
+        if let cue = differentPoseCue(reference: reference, live: live, score: score) { return match(cue) }
+        if let worst = parts.max(by: { $0.degrees * $0.weight < $1.degrees * $1.weight }), worst.degrees >= 25 {
             let facingCamera = isFacingCamera(live: live, reference: reference)
-            return PoseMatch(score: score, cue: cue(for: worst.0, dx: worst.2, dy: worst.3, facingCamera: facingCamera),
-                             comparedJoints: differences.count)
+            return match(worst.cue ?? cue(for: worst.joint, dx: worst.dx, dy: worst.dy, facingCamera: facingCamera))
         }
-        return PoseMatch(score: score, cue: "Match the reference pose", comparedJoints: 0)
+        // Several small differences and none worth naming: a tip here could not say what to change.
+        return PoseMatch(score: max(score, 85), cue: "Pose is close to the reference", comparedJoints: shared.count)
+    }
+
+    private struct Part {
+        let joint: PoseJoint
+        var degrees: Double
+        /// How far the end moved from the reference, in torso lengths.
+        let dx: CGFloat
+        let dy: CGFloat
+        var weight = 1.0
+        var cue: String?
+    }
+
+    private static func differences(reference: PoseSkeleton, live: PoseSkeleton) -> [Part] {
+        func middle(_ pose: PoseSkeleton, _ a: PoseJoint, _ b: PoseJoint) -> CGPoint? {
+            guard let first = pose[a], let second = pose[b] else { return nil }
+            return CGPoint(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2)
+        }
+        func torso(_ pose: PoseSkeleton) -> CGVector? {
+            guard let top = middle(pose, .leftShoulder, .rightShoulder), let bottom = middle(pose, .leftHip, .rightHip) else { return nil }
+            return CGVector(dx: bottom.x - top.x, dy: bottom.y - top.y)
+        }
+        func line(_ pose: PoseSkeleton, _ from: PoseJoint, _ to: PoseJoint) -> CGVector? {
+            guard let start = pose[from], let end = pose[to] else { return nil }
+            return CGVector(dx: end.x - start.x, dy: end.y - start.y)
+        }
+        func length(_ vector: CGVector) -> CGFloat { hypot(vector.dx, vector.dy) }
+        /// In torso lengths. A part pointing at the camera looks too short to have a direction.
+        func scaled(_ pose: PoseSkeleton, _ vector: CGVector?) -> CGVector? {
+            let body = max(0.1, torso(pose).map(length) ?? line(pose, .leftShoulder, .rightShoulder).map(length) ?? 0.3)
+            guard let vector, length(vector) > body * 0.15 else { return nil }
+            return CGVector(dx: vector.dx / body, dy: vector.dy / body)
+        }
+        func part(_ joint: PoseJoint, weight: Double = 1, _ direction: (PoseSkeleton) -> CGVector?) -> Part? {
+            guard let target = scaled(reference, direction(reference)), let current = scaled(live, direction(live)) else { return nil }
+            let cosine = max(-1, min(1, (target.dx * current.dx + target.dy * current.dy) / (length(target) * length(current))))
+            return Part(joint: joint, degrees: Double(acos(cosine)) * 180 / .pi,
+                        dx: current.dx - target.dx, dy: current.dy - target.dy, weight: weight)
+        }
+        func limb(_ root: PoseJoint, _ bend: PoseJoint, _ end: PoseJoint, weight: Double) -> [Part] {
+            let upper = part(bend, weight: weight) { line($0, root, bend) }
+            let lower = part(end, weight: weight) { line($0, bend, end) }
+            if let upper, var lower {
+                // A slightly bent elbow turns the forearm a lot while the hand barely moves.
+                if let whole = part(end, weight: weight, { line($0, root, end) }) {
+                    lower.degrees = (lower.degrees + whole.degrees) / 2
+                }
+                return [upper, lower]
+            }
+            // With one hand hidden, its upper arm still shows whether the arm is up or down.
+            let whole = part(end, weight: weight) { line($0, root, end) }
+                ?? upper ?? part(bend, weight: weight) { line($0, root, end) ?? line($0, root, bend) }
+            return [whole ?? lower].compactMap { $0 }
+        }
+        var parts = limb(.leftShoulder, .leftElbow, .leftWrist, weight: 1.5)
+            + limb(.rightShoulder, .rightElbow, .rightWrist, weight: 1.5)
+            + limb(.leftHip, .leftKnee, .leftAnkle, weight: 1)
+            + limb(.rightHip, .rightKnee, .rightAnkle, weight: 1)
+        if var lean = part(.neck, torso) {
+            lean.cue = "Match how the body leans in the reference"
+            parts.append(lean)
+        }
+        if var shoulders = part(.leftShoulder, { line($0, .leftShoulder, .rightShoulder) }) {
+            shoulders.cue = shoulders.degrees > 90 ? "Turn around like the reference" : "Level your shoulders like the reference"
+            parts.append(shoulders)
+        }
+        return parts
     }
 
     /// Naming one arm or leg is no help when the whole body is in another position.
-    private static func differentPoseCue(reference: PoseSkeleton?, live: PoseSkeleton?, score: Int) -> String? {
-        if let target = reference.flatMap(torsoLean), let current = live.flatMap(torsoLean), abs(target - current) > 45 {
+    private static func differentPoseCue(reference: PoseSkeleton, live: PoseSkeleton, score: Int) -> String? {
+        if let target = torsoLean(reference), let current = torsoLean(live), abs(target - current) > 45 {
             return target > current ? "Lie back like the reference" : "Sit or stand up like the reference"
         }
         return score < 35 ? "This is a different pose. Check the reference photo" : nil
@@ -120,54 +145,22 @@ enum PoseMatcher {
             return "Adjust your left leg to match the guide"
         case .rightKnee, .rightAnkle:
             return "Adjust your right leg to match the guide"
-        case .nose:
-            return dx > 0 ? "Turn your head slightly left" : "Turn your head slightly right"
-        case .leftShoulder, .rightShoulder, .neck:
-            return "Shift your shoulders to match the guide"
-        case .leftHip, .rightHip:
-            return "Shift your stance to match the guide"
+        default:
+            return "Match the reference pose"
         }
     }
 }
 
 enum SilhouetteMatcher {
-    struct Mask {
-        fileprivate let pixels: [Bool]
-    }
-
-    static func mask(for points: [CGPoint], normalizeBox: Bool) -> Mask? {
-        raster(points, normalizeBox: normalizeBox)
-    }
-
-    /// Shape overlap after normalizing each person to its own bounding box.
-    /// This leaves framing and camera distance to the separate setup checks.
-    static func score(reference: [CGPoint], live: [CGPoint]) -> Int? {
-        guard let target = raster(reference, normalizeBox: true) else { return nil }
-        return score(referenceMask: target, live: live)
-    }
-
-    static func score(referenceMask target: Mask, live: [CGPoint]) -> Int? {
-        guard let current = raster(live, normalizeBox: true) else { return nil }
-        let overlap = intersectionOverUnion(target.pixels, current.pixels)
-        let boundary = boundaryAgreement(target.pixels, current.pixels)
-        return Int((100 * (0.65 * overlap + 0.35 * boundary)).rounded())
-    }
-
     /// Screen-space overlap for outlines already mapped into the same frame.
-    /// Unlike `score`, this penalizes position and scale differences.
     static func frameOverlap(reference: [CGPoint], live: [CGPoint]) -> Int? {
-        guard let target = raster(reference, normalizeBox: false) else { return nil }
-        return frameOverlap(referenceMask: target, live: live)
-    }
-
-    static func frameOverlap(referenceMask target: Mask, live: [CGPoint]) -> Int? {
-        guard let current = raster(live, normalizeBox: false) else { return nil }
-        return Int((100 * intersectionOverUnion(target.pixels, current.pixels)).rounded())
+        guard let target = raster(reference), let current = raster(live) else { return nil }
+        return Int((100 * intersectionOverUnion(target, current)).rounded())
     }
 
     private static let grid = 48
 
-    private static func raster(_ points: [CGPoint], normalizeBox: Bool) -> Mask? {
+    private static func raster(_ points: [CGPoint]) -> [Bool]? {
         guard points.count >= 3, points.allSatisfy({ point in
             point.x.isFinite && point.y.isFinite &&
             (-0.05...1.05).contains(point.x) && (-0.05...1.05).contains(point.y)
@@ -176,10 +169,7 @@ enum SilhouetteMatcher {
         guard bounds.width > 0.03, bounds.height > 0.03 else { return nil }
         let polygon = CGMutablePath()
         for (index, point) in points.enumerated() {
-            let mapped = normalizeBox
-                ? CGPoint(x: (point.x - bounds.minX) / bounds.width,
-                          y: (point.y - bounds.minY) / bounds.height) : point
-            if index == 0 { polygon.move(to: mapped) } else { polygon.addLine(to: mapped) }
+            if index == 0 { polygon.move(to: point) } else { polygon.addLine(to: point) }
         }
         polygon.closeSubpath()
         var pixels = [Bool]()
@@ -191,7 +181,7 @@ enum SilhouetteMatcher {
             }
         }
         guard pixels.filter({ $0 }).count >= 4 else { return nil }
-        return Mask(pixels: pixels)
+        return pixels
     }
 
     private static func intersectionOverUnion(_ a: [Bool], _ b: [Bool]) -> Double {
@@ -202,48 +192,5 @@ enum SilhouetteMatcher {
             if a[index] || b[index] { union += 1 }
         }
         return union > 0 ? Double(intersection) / Double(union) : 0
-    }
-
-    private static func boundaryAgreement(_ a: [Bool], _ b: [Bool]) -> Double {
-        func edges(_ pixels: [Bool]) -> [(Int, Int)] {
-            var result: [(Int, Int)] = []
-            for y in 0..<grid {
-                for x in 0..<grid where pixels[y * grid + x] {
-                    if x == 0 || x == grid - 1 || y == 0 || y == grid - 1 ||
-                        !pixels[y * grid + x - 1] || !pixels[y * grid + x + 1] ||
-                        !pixels[(y - 1) * grid + x] || !pixels[(y + 1) * grid + x] {
-                        result.append((x, y))
-                    }
-                }
-            }
-            return result
-        }
-        let first = edges(a)
-        let second = edges(b)
-        guard !first.isEmpty, !second.isEmpty else { return 0 }
-        func matched(_ source: [(Int, Int)], to target: [Bool]) -> Double {
-            let count = source.reduce(0) { count, point in
-                let found = (-2...2).contains { dy in
-                    (-2...2).contains { dx in
-                        let x = point.0 + dx
-                        let y = point.1 + dy
-                        return x >= 0 && x < grid && y >= 0 && y < grid && target[y * grid + x]
-                    }
-                }
-                return count + (found ? 1 : 0)
-            }
-            return Double(count) / Double(source.count)
-        }
-        let aEdges = edgeMap(first)
-        let bEdges = edgeMap(second)
-        let precision = matched(first, to: bEdges)
-        let recall = matched(second, to: aEdges)
-        return precision + recall > 0 ? 2 * precision * recall / (precision + recall) : 0
-    }
-
-    private static func edgeMap(_ edges: [(Int, Int)]) -> [Bool] {
-        var map = [Bool](repeating: false, count: grid * grid)
-        for (x, y) in edges { map[y * grid + x] = true }
-        return map
     }
 }

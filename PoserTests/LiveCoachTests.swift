@@ -78,21 +78,12 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(moved.y - rendered.y, -80, accuracy: 0.0001)
     }
 
-    func testLiveOverlapAndCoachFramingFollowAdjustedGuide() throws {
+    func testCoachFramingFollowsAdjustedGuide() throws {
         let outline = [CGPoint(x: 0.3, y: 0.2), CGPoint(x: 0.6, y: 0.2),
                        CGPoint(x: 0.6, y: 0.8), CGPoint(x: 0.3, y: 0.8)]
         let placement = PoseGuidePlacement(scale: 0.8, offset: CGSize(width: 0.15, height: 0.04))
         let mapped = FrameMapping.mapOutline(outline, fromAspect: 0.75, intoAspect: 0.75)
         let live = placement.applying(to: mapped)
-        let scores = CameraModel.scoreLivePose(referencePose: nil, livePose: nil,
-                                               referenceOutline: outline, liveOutline: live,
-                                               referenceAspect: 0.75, liveAspect: 0.75, focalRatio: 1,
-                                               placement: placement)
-        XCTAssertEqual(scores.frameOverlap, 100)
-        let original = CameraModel.scoreLivePose(referencePose: nil, livePose: nil,
-                                                referenceOutline: outline, liveOutline: live,
-                                                referenceAspect: 0.75, liveAspect: 0.75, focalRatio: 1)
-        XCTAssertLessThan(original.frameOverlap ?? 100, 100)
         let spec = ShotSpec(source: .fallback, subjectBox: CGRect(x: 0.3, y: 0.2, width: 0.3, height: 0.6),
                             silhouette: outline, imageAspect: 0.75)
         let pose = PoseSkeleton(points: [
@@ -250,6 +241,90 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(FaceLight.stops(in: image, faceBox: top.offsetBy(dx: 0, dy: 0.7))), 0, accuracy: 0.2)
     }
 
+    func testCutOffSubjectIsCaughtEvenWhenCenteredAndTheRightSize() {
+        func kind(live: CGRect, reference: CGRect) -> CoachInstruction.Kind {
+            let coach = LiveCoach(spec: ShotSpec(source: .fallback, subjectBox: reference))
+            return coach.update(reading: LiveReading(subjectBox: live), pitchDegrees: 0, rollDegrees: 0).kind
+        }
+        let full = CGRect(x: 0.35, y: 0.1, width: 0.3, height: 0.82)
+        XCTAssertEqual(kind(live: CGRect(x: 0.35, y: 0.16, width: 0.3, height: 0.84), reference: full), .tiltDown)
+        XCTAssertEqual(kind(live: CGRect(x: 0.35, y: 0, width: 0.3, height: 1), reference: full), .stepBack)
+        XCTAssertEqual(kind(live: CGRect(x: 0.35, y: 0, width: 0.3, height: 0.88), reference: full), .tiltUp)
+        let waistUp = CGRect(x: 0.35, y: 0.2, width: 0.3, height: 0.8)
+        XCTAssertEqual(kind(live: waistUp, reference: waistUp), .hold)
+    }
+
+    func testTooCloseToAWaistUpReferenceSaysStepBack() {
+        let joints: [PoseJoint: CGPoint] = [
+            .nose: CGPoint(x: 0.5, y: 0.35), .leftShoulder: CGPoint(x: 0.6, y: 0.5), .rightShoulder: CGPoint(x: 0.4, y: 0.5),
+            .leftHip: CGPoint(x: 0.57, y: 0.8), .rightHip: CGPoint(x: 0.43, y: 0.8)
+        ]
+        var reference = ShotSpec(source: .fallback, subjectBox: CGRect(x: 0.35, y: 0.25, width: 0.3, height: 0.75))
+        reference.torsoJoints = joints
+        // Zoomed in around the torso: hips leave the frame, so the box gets shorter as the person gets bigger.
+        func kind(zoom: CGFloat, top: CGFloat) -> CoachInstruction.Kind {
+            let center = CGPoint(x: 0.5, y: 0.59)
+            let zoomed = joints.mapValues {
+                CGPoint(x: center.x + ($0.x - center.x) * zoom, y: center.y + ($0.y - center.y) * zoom)
+            }.filter { $0.value.y < 1 }
+            let live = LiveReading(subjectBox: CGRect(x: 0.35, y: top, width: 0.3, height: 1 - top), torsoJoints: zoomed)
+            return LiveCoach(spec: reference).update(reading: live, pitchDegrees: 0, rollDegrees: 0).kind
+        }
+        XCTAssertEqual(kind(zoom: 1.5, top: 0.4), .stepBack)
+        XCTAssertEqual(kind(zoom: 0.7, top: 0.25), .stepCloser)
+        XCTAssertEqual(kind(zoom: 1, top: 0.25), .hold)
+    }
+
+    func testAFaceAloneIsNotFramedAgainstABody() {
+        let outline = [CGPoint(x: 0.35, y: 0.1), CGPoint(x: 0.65, y: 0.1), CGPoint(x: 0.65, y: 0.9), CGPoint(x: 0.35, y: 0.9)]
+        let face = CGRect(x: 0.45, y: 0.15, width: 0.1, height: 0.1)
+        func kind(faceOnly: Bool) -> CoachInstruction.Kind {
+            LiveCoach(spec: ShotSpec(source: .fallback, silhouette: outline))
+                .update(reading: LiveReading(subjectBox: face, isFaceOnly: faceOnly), pitchDegrees: 0, rollDegrees: 0).kind
+        }
+        XCTAssertEqual(kind(faceOnly: true), .checkSetup)
+        XCTAssertEqual(kind(faceOnly: false), .stepCloser)
+    }
+
+    func testSceneLightTipComesLastAndGivesWayToTheShutter() {
+        var target = spec
+        target.light = PhotoLight(backgroundStops: -2, blownBackground: 0, faceSideStops: nil)
+        func reading(stops: Double, blown: Double = 0, box: CGRect? = nil) -> LiveReading {
+            var frame = self.reading()
+            if let box { frame.subjectBox = box }
+            frame.light = PhotoLight(backgroundStops: stops, blownBackground: blown, faceSideStops: nil)
+            return frame
+        }
+        func first(_ frame: LiveReading) -> CoachInstruction {
+            LiveCoach(spec: target, switchAfter: 1).update(reading: frame, pitchDegrees: 10, rollDegrees: 0)
+        }
+        XCTAssertEqual(first(reading(stops: -4)), .sceneTooDark)
+        XCTAssertEqual(first(reading(stops: 0)), .sceneTooBright)
+        XCTAssertEqual(first(reading(stops: -2, blown: 0.5)), .backgroundTooBright)
+        XCTAssertEqual(first(reading(stops: -2.5)).kind, .hold)
+        XCTAssertEqual(first(reading(stops: -4, box: CGRect(x: 0.05, y: 0.1, width: 0.3, height: 0.8))).kind, .panLeft)
+
+        let coach = LiveCoach(spec: target, switchAfter: 1)
+        let start = Date()
+        func after(_ seconds: Double) -> CoachInstruction.Kind {
+            coach.update(reading: reading(stops: -4), pitchDegrees: 10, rollDegrees: 0,
+                         now: start.addingTimeInterval(seconds)).kind
+        }
+        XCTAssertEqual(after(0), .sceneLight)
+        XCTAssertEqual(after(5), .sceneLight)
+        XCTAssertEqual(after(7), .hold)
+    }
+
+    func testOutlineStaysWithTheFollowedPerson() {
+        func square(_ x: CGFloat, _ size: CGFloat) -> [CGPoint] {
+            [CGPoint(x: x, y: 0.1), CGPoint(x: x + size, y: 0.1), CGPoint(x: x + size, y: 0.1 + size), CGPoint(x: x, y: 0.1 + size)]
+        }
+        let subject = square(0.1, 0.2), passerby = square(0.4, 0.5)
+        let joints = [CGPoint(x: 0.15, y: 0.15), CGPoint(x: 0.25, y: 0.25)]
+        XCTAssertEqual(ShotSpecEstimator.bestSilhouette(combined: passerby, people: [subject, passerby], joints: joints,
+                                                        jointsAreSubject: true), subject)
+    }
+
     func testLevelWhenRolled() {
         XCTAssertEqual(instruction(for: reading(), roll: 6).kind, .level)
     }
@@ -277,24 +352,6 @@ final class LiveCoachTests: XCTestCase {
         let shifted = CGRect(x: 0.2, y: 0.1, width: 0.3, height: 0.8)
         let result = instruction(for: reading(distance: 3, box: shifted))
         XCTAssertEqual(result.kind, .panLeft)
-    }
-
-    func testMismatchedOutlineComesBeforeApproximateHeight() {
-        let pose = PoseSkeleton(points: [
-            .nose: CGPoint(x: 0.5, y: 0.1),
-            .leftShoulder: CGPoint(x: 0.4, y: 0.25), .rightShoulder: CGPoint(x: 0.6, y: 0.25),
-            .leftHip: CGPoint(x: 0.45, y: 0.6), .rightHip: CGPoint(x: 0.55, y: 0.6)
-        ])
-        let wide = [CGPoint(x: 0.35, y: 0.1), CGPoint(x: 0.65, y: 0.1),
-                    CGPoint(x: 0.65, y: 0.9), CGPoint(x: 0.35, y: 0.9)]
-        let narrow = [CGPoint(x: 0.35, y: 0.1), CGPoint(x: 0.65, y: 0.1),
-                      CGPoint(x: 0.38, y: 0.9), CGPoint(x: 0.35, y: 0.9)]
-        let reference = ShotSpec(source: .pose3D, cameraHeightRatio: 0.3,
-                                 subjectBox: box, silhouette: wide, imageAspect: 0.75)
-        let coach = LiveCoach(spec: reference, referencePose: pose)
-        var live = LiveReading(cameraHeightRatio: 0.7, subjectBox: box, pose: pose)
-        live.silhouette = narrow
-        XCTAssertEqual(coach.update(reading: live, pitchDegrees: 0, rollDegrees: 0).kind, .adjustPose)
     }
 
     func testOldReadingCannotKeepClaimingMatch() {
@@ -350,20 +407,6 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(FrameMapping.frameTranslation(translation, frameAspect: .nan, viewSize: CGSize(width: 393, height: 800)), .zero)
     }
 
-    func testLowOverlayOverlapCannotClaimMatchWhenBoxesAreClose() {
-        let referenceOutline = [CGPoint(x: 0.35, y: 0.1), CGPoint(x: 0.65, y: 0.1),
-                                CGPoint(x: 0.65, y: 0.9), CGPoint(x: 0.35, y: 0.9)]
-        let liveOutline = referenceOutline.map { CGPoint(x: $0.x + 0.07, y: $0.y) }
-        let reference = ShotSpec(source: .pose2D, subjectBox: box,
-                                 silhouette: referenceOutline, imageAspect: 0.75)
-        let coach = LiveCoach(spec: reference)
-        var live = LiveReading(frameAspect: 0.75, subjectBox: CGRect(x: 0.42, y: 0.1, width: 0.3, height: 0.8))
-        live.silhouette = liveOutline
-        let result = coach.update(reading: live, pitchDegrees: 0, rollDegrees: 0)
-        XCTAssertEqual(result.kind, .adjustPose)
-        XCTAssertEqual(result.text, "Adjust your position to match the reference")
-    }
-
     func testReferenceFramingUsesVisibleOutlineBounds() {
         let outline = [CGPoint(x: 0.2, y: 0.15), CGPoint(x: 0.8, y: 0.15),
                        CGPoint(x: 0.8, y: 0.85), CGPoint(x: 0.2, y: 0.85)]
@@ -376,10 +419,102 @@ final class LiveCoachTests: XCTestCase {
 
     func testInstructionNeedsSeveralFramesToChange() {
         let coach = LiveCoach(spec: spec)
+        let start = Date()
+        func kind(_ reading: LiveReading?, after seconds: Double) -> CoachInstruction.Kind {
+            coach.update(reading: reading, pitchDegrees: 10, rollDegrees: 0, now: start.addingTimeInterval(seconds)).kind
+        }
+        XCTAssertEqual(kind(reading(), after: 0), .hold)
+        // Missed frames keep the last reading until it is stale.
+        for step in 1...5 { XCTAssertEqual(kind(reading(box: nil), after: Double(step) * 0.25), .hold) }
+        XCTAssertEqual(kind(reading(box: nil), after: 1.6), .hold)
+        XCTAssertEqual(kind(nil, after: 1.7), .hold)
+        XCTAssertEqual(kind(nil, after: 1.8), .findSubject)
+    }
+
+    func testTipsDoNotFlickerAroundTheirLimit() {
+        let coach = LiveCoach(spec: spec, switchAfter: 1)
+        func kind(roll: Double) -> CoachInstruction.Kind {
+            for _ in 0..<20 { coach.update(reading: reading(), pitchDegrees: 10, rollDegrees: roll) }
+            return coach.instruction!.kind
+        }
+        XCTAssertEqual(kind(roll: 3.5), .hold)
+        XCTAssertEqual(kind(roll: 4.5), .level)
+        XCTAssertEqual(kind(roll: 3.5), .level)
+        XCTAssertEqual(kind(roll: 2), .hold)
+    }
+
+    func testSmallTiltWaitsForFramingButLargeTiltDoesNot() {
+        let offCenter = reading(box: CGRect(x: 0.05, y: 0.1, width: 0.3, height: 0.8))
+        XCTAssertEqual(instruction(for: offCenter, roll: 6).kind, .panLeft)
+        XCTAssertEqual(instruction(for: offCenter, roll: 15).kind, .level)
+    }
+
+    func testOneMissedJointDoesNotChangeTheScore() throws {
+        let points: [PoseJoint: CGPoint] = [
+            .nose: CGPoint(x: 0.5, y: 0.25), .leftShoulder: CGPoint(x: 0.4, y: 0.35), .rightShoulder: CGPoint(x: 0.6, y: 0.35),
+            .leftElbow: CGPoint(x: 0.38, y: 0.5), .rightElbow: CGPoint(x: 0.64, y: 0.2), .leftWrist: CGPoint(x: 0.36, y: 0.62),
+            .rightWrist: CGPoint(x: 0.66, y: 0.05), .leftHip: CGPoint(x: 0.44, y: 0.6), .rightHip: CGPoint(x: 0.56, y: 0.6),
+            .leftAnkle: CGPoint(x: 0.44, y: 0.95), .rightAnkle: CGPoint(x: 0.56, y: 0.95)
+        ]
+        let full = try XCTUnwrap(PoseSkeleton.normalized(points))
+        let missedHand = try XCTUnwrap(PoseSkeleton.normalized(points.filter { $0.key != .rightWrist }))
+        XCTAssertEqual(PoseMatcher.compare(reference: missedHand, live: full)?.score, 100)
+    }
+
+    func testStepBackGivesUpAgainstAWall() throws {
+        let coach = LiveCoach(spec: spec, switchAfter: 1)
+        let target = try XCTUnwrap(coach.targetBox)
+        let start = Date()
+        func kind(scale: CGFloat, after seconds: Double) -> CoachInstruction.Kind {
+            let near = CGRect(x: target.midX - 0.15, y: target.midY - target.height * scale / 2, width: 0.3, height: target.height * scale)
+            return coach.update(reading: reading(box: near), pitchDegrees: 10, rollDegrees: 0, now: start.addingTimeInterval(seconds)).kind
+        }
+        for second in 0...7 { XCTAssertEqual(kind(scale: 1.2, after: Double(second)), .stepBack) }
+        // Drifting sideways for a moment must not start the wait over.
+        _ = coach.update(reading: nil, pitchDegrees: 10, rollDegrees: 90, now: start.addingTimeInterval(7.5))
+        for second in 8...16 { _ = kind(scale: 1.2, after: Double(second)) }
+        // Not a match, so it must not claim one.
+        XCTAssertEqual(kind(scale: 1.2, after: 17), .checkSetup)
+        coach.guidePlacement = PoseGuidePlacement(scale: 0.99)
+        XCTAssertEqual(kind(scale: 1.2, after: 17.5), .stepBack)
+    }
+
+    func testMovingTheGuideKeepsTheSubject() {
+        let coach = LiveCoach(spec: spec, switchAfter: 1)
         XCTAssertEqual(coach.update(reading: reading(), pitchDegrees: 10, rollDegrees: 0).kind, .hold)
-        XCTAssertEqual(coach.update(reading: reading(box: nil), pitchDegrees: 10, rollDegrees: 0).kind, .hold)
-        XCTAssertEqual(coach.update(reading: nil, pitchDegrees: 10, rollDegrees: 0).kind, .hold)
-        XCTAssertEqual(coach.update(reading: nil, pitchDegrees: 10, rollDegrees: 0).kind, .findSubject)
+        coach.guidePlacement = PoseGuidePlacement(offset: CGSize(width: 0.2, height: 0))
+        XCTAssertEqual(coach.update(reading: nil, pitchDegrees: 10, rollDegrees: 0).kind, .panLeft)
+    }
+
+    func testSmallSubjectInsideTheGuideStepsCloserInsteadOfTilting() throws {
+        let target = try XCTUnwrap(LiveCoach(spec: spec).targetBox)
+        // Hand at the top of the guide, feet well above its bottom.
+        let small = CGRect(x: target.midX - 0.1, y: target.minY, width: 0.2, height: target.height * 0.75)
+        XCTAssertEqual(instruction(for: reading(box: small)).kind, .stepCloser)
+        XCTAssertEqual(instruction(for: reading(box: small.offsetBy(dx: 0, dy: -target.minY + 0.02))).kind, .tiltUp)
+        // Feet below the frame: the visible part is short, but they are not too far away.
+        let cutOff = CGRect(x: target.midX - 0.1, y: 0.5, width: 0.2, height: 0.48)
+        XCTAssertEqual(instruction(for: reading(box: cutOff)).kind, .tiltDown)
+    }
+
+    func testAFaceBesideTheSubjectIsNotTheirs() {
+        // An arm raised on the right makes the box cover the wall on the left.
+        let outline = [CGPoint(x: 0.3, y: 0.4), CGPoint(x: 0.6, y: 0.4), CGPoint(x: 0.6, y: 0.1), CGPoint(x: 0.65, y: 0.1),
+                       CGPoint(x: 0.65, y: 0.95), CGPoint(x: 0.3, y: 0.95)]
+        func belongs(x: CGFloat, y: CGFloat) -> Bool {
+            FaceLight.belongs(CGRect(x: x - 0.05, y: y - 0.05, width: 0.1, height: 0.1), outline: outline,
+                              personBox: CGRect(x: 0.3, y: 0.1, width: 0.35, height: 0.85))
+        }
+        XCTAssertFalse(belongs(x: 0.4, y: 0.2))
+        XCTAssertTrue(belongs(x: 0.4, y: 0.5))
+    }
+
+    func testOutlineThatKeptTheHeadWinsATie() {
+        func box(top: CGFloat) -> [CGPoint] {
+            [CGPoint(x: 0.3, y: top), CGPoint(x: 0.7, y: top), CGPoint(x: 0.7, y: 0.9), CGPoint(x: 0.3, y: 0.9)]
+        }
+        XCTAssertEqual(ShotSpecEstimator.bestSilhouette(combined: box(top: 0.3), people: [box(top: 0.15)],
+                                                        joints: [CGPoint(x: 0.5, y: 0.5)]), box(top: 0.15))
     }
 
     func testTallReferenceFillsLiveFrameHeight() {

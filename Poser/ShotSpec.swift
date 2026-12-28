@@ -54,6 +54,10 @@ struct ShotSpec: Equatable {
     let imageAspect: CGFloat
     /// See `FaceLight.stops`. Nil when no face was readable.
     var faceLight: Double? = nil
+    var light: PhotoLight? = nil
+    /// Head and torso joints in photo coordinates. Unlike an outline, their spacing keeps growing
+    /// when the body runs past the edge.
+    var torsoJoints: [PoseJoint: CGPoint] = [:]
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,

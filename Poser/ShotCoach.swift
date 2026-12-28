@@ -7,9 +7,7 @@ enum LocalShotCoach {
     /// Nil when nothing could be measured; empty when everything measured already matches.
     /// Pass `guide` for a shot taken with the live outline, so tips aim at where it was drawn.
     static func tips(reference: PhotoAnalysis, shot: PhotoAnalysis, guide: PoseGuidePlacement? = nil) -> [String]? {
-        let match = PoseMatcher.compare(reference: reference.poseSkeleton, live: shot.poseSkeleton,
-                                        referenceOutline: reference.shotSpec.silhouette,
-                                        liveOutline: shot.shotSpec.silhouette)
+        let match = PoseMatcher.compare(reference: reference.poseSkeleton, live: shot.poseSkeleton)
         return tips(reference: reference.shotSpec.withSubjectBox(reference.subjectBox),
                     shot: shot.shotSpec.withSubjectBox(shot.subjectBox), match: match,
                     referenceLight: reference.light, shotLight: shot.light,
