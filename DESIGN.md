@@ -6,7 +6,7 @@ Full: .impeccable/design-full.md (read a section when you need its detail)
 This is the target for the redesign. The app code still uses the old look until it is rebuilt. Mockups: `docs/redesign-mockup.png` and the other `docs/*-mockup.png` files. App icon: `docs/app-icon/`.
 
 ## Idea
-Clean app, playful cutouts. Only stickers with a white edge are playful: people cut out of photos, plus our own blue graphics, a pigeon and one object per place. Everything around them is plain white, simple type and one family of blues.
+Clean app, playful cutouts. Only stickers with a white edge are playful: people cut out of photos, plus our own blue graphics, a pigeon and one object per place. Everything around them is plain white (navy in dark mode), simple type and one family of blues. The camera is always dark.
 
 ## Colors
 Blue `#2F4DFF` (pose figure, main buttons, selected, ready), Sky `#1FB6FF` (the one body part to fix), Ice `#D6E4FF` (soft glow), Ink `#10142B` (text), Slate `#5F6578` (secondary text), Mist `#F1F2F5` (quiet buttons), White (background, cutout edge).

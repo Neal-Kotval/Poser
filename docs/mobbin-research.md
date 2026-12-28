@@ -27,3 +27,14 @@ Welcome, pick a pose, camera access, hand the phone over, shoot. The welcome and
 | [(Not Boring) Camera](https://mobbin.com/flows/1d328006-8692-4556-a642-f60fab639b3d) | Asks for camera, library and location together at the start | Ask for each one only when it is needed |
 | [Klarna](https://mobbin.com/screens/e79dc9e0-830c-460d-bd79-1e1fc419ab4c) | Gives one reason for the camera, plus an existing photo as a way around it | One reason, and Poses still works without the camera |
 | [Uber Eats](https://mobbin.com/screens/2c417675-e45f-4034-b291-900cef71d6bd) | Picks tastes from cutouts on white, with a skip | Same simple layout, but one pick that gets used right away |
+
+## Profile, settings and search
+
+| Seen in | What it does | For Poser |
+|---|---|---|
+| [corner](https://mobbin.com/screens/1e69ca8b-d967-44e9-b467-70c65ff271f4), [Doji](https://mobbin.com/screens/74971865-7252-43e3-b48b-e39b5c6d2146) | Share and settings top right, collection below | Same layout, with the sticker sheet as the collection |
+| [Bluesky](https://mobbin.com/screens/7decf47e-a425-47c6-94d2-8313a9bd5769) | Edits picture, name and description in a sheet | A sheet with picture and name only |
+| [Apple Photos](https://mobbin.com/screens/3bfbda66-6833-48c9-a3fb-588540e31827) | Settings in short named groups | One page, three groups |
+| [Pi](https://mobbin.com/screens/76e49796-4cae-470f-838c-e2dbb339cc88) | Delete warning is one sentence and two buttons | Same, and says what gets removed |
+| [Grubhub](https://mobbin.com/screens/07039ae1-f8d2-4897-b858-474af42ba271) | Recent searches above picture tiles | Tiles by body position |
+| [Popcorn](https://mobbin.com/screens/579eece5-4656-4aa5-8345-c059da87745c) | One line and "Open Settings" when access is off | Same, plus "Browse poses" |
