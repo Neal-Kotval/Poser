@@ -1,25 +1,68 @@
 # Poser
 
-An iOS photography assistant built with SwiftUI, AVFoundation, Vision, and Core Motion.
+An iPhone camera that helps you recreate a photo you like. Pick a reference (or scan where you are to find one that fits), then follow live arrows until your friend, the pose, and the framing line up.
 
-## Run
+Everything runs on the phone. There is no server, account, or API key.
 
-Open `Poser.xcodeproj` in Xcode and run the Poser target on iOS 26 or later. For an iPhone build, sign in under Xcode → Settings → Accounts and select your development team for the Poser target. On a physical iPhone, scanning and capture use the device camera. In the simulator, Poser shows a labeled sample preview and lets you test the scan, guidance, and capture flow without camera hardware.
+## How it works
 
-## MVP flow
+1. **Pick a photo.** Browse or search the Home feed, import your own from Photos, or scan the place you're in and choose from the closest matches.
+2. **Follow the live coach.** The camera shows an outline of the reference pose and one instruction at a time: step back, aim left, turn, fix the pose, move into better light. You can drag and pinch the outline to change where the person should stand.
+3. **Review the shot.** You get a pose match score, up to three tips on what to change, and sometimes one finishing detail.
+4. **Keep it.** Add the shot to your Poser profile or save it to Photos. Neither happens automatically for a single shot. A multi-shot plan adds each shot you use to the profile.
 
-1. Select a reference from Photos. Imported images are saved in an on-device inspiration library.
-2. Scan the surroundings to rank the featured photo and saved references by scene structure, color, and light.
-3. Poser analyzes image labels, saliency, and body landmarks on device where available.
-4. Review a shot recipe with distance, phone height, tilt, framing, subject position, and light guidance. Full-body references can provide 3D setup estimates. For cropped portraits, face size provides a rough distance and the pose guide marks unavailable height and tilt as unmeasured.
-5. Preview a full-screen animated pictogram pose guide, then open the camera.
-6. Use the thirds grid, motion based level, pose overlay, and live pose cue, then capture.
-7. Compare the captured shot with the reference and save it to Photos. A pose score appears when Vision detects enough body joints in both photos.
+## Run it
 
-Scene matching and keyword search run on the device against saved references and the bundled examples. Poser has no server, account, or model key.
+- Build with an Xcode that includes the iOS 27 SDK. The app runs on iOS 26 and later; only the finishing tip needs iOS 27 with Apple Intelligence on.
+- Open `Poser.xcodeproj`, choose your own team under Signing & Capabilities, and run on an iPhone. Live coaching needs a real camera; the simulator shows a sample photo.
 
-## Pinterest reference collection
+Launch arguments: `-PoserDemoProfile` fills an empty profile with sample shots, and `-PoserCoachArrow stepBack` shows an arrow without a live camera (debug builds).
 
-The [Pinterest discovery collection](ReferenceCollection/pinterest/README.md) contains 1,000 current solo-targeted, Instagram-style Pin candidates plus the archived first discovery run. A local download pass retrieved 999 images and normalized 997 distinct files. The development app bundles 816 references: 815 had one body detected by Apple Vision, and one more was visually checked. Pin links are retained in the catalog. Creators, original sources, and reuse rights remain unverified, so these assets are not cleared for distribution.
+Unit tests:
 
-The [collection workflow](Tools/ReferenceLibrary/PINTEREST.md) provides the Playwright collector, local Vision review aids, and approved-image export tools. Browser sessions and credentials stay in the ignored `.reference-work` directory. The collection is separate from the app’s current bundled examples.
+```sh
+xcodebuild test -project Poser.xcodeproj -scheme Poser \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -only-testing:PoserTests CODE_SIGNING_ALLOWED=NO
+```
+
+Python tool tests, after installing `Tools/ReferenceLibrary/requirements.txt`:
+
+```sh
+python3 -m unittest discover -s Tests -p 'test_*.py'
+```
+
+## Where things are
+
+| Path | What it does |
+| --- | --- |
+| `Poser/HomeView.swift` | Tabs, Home feed, scan results, shot plan, review |
+| `Poser/Camera.swift` | Camera session, viewfinder, arrows, pose outline |
+| `Poser/ProfileView.swift` | Profile, shot history, progress |
+| `Poser/Design.swift` | Colors, spacing, type, glass |
+| `Poser/LiveCoach.swift` | Reads camera frames and picks the instruction |
+| `Poser/PoseMatcher.swift` | Scores how close two poses are |
+| `Poser/ShotCoach.swift` | Tips after the shot, including the finishing tip |
+| `Poser/SceneMatcher.swift`, `Poser/ReferenceSearch.swift` | Match a scanned place to references |
+| `Poser/ShotAnalysis.swift`, `Poser/ShotSpec*.swift`, `Poser/ShotGeometry.swift` | Measure pose, light, distance, height, and tilt in a photo |
+| `Poser/PinterestLibrary/` | 816 bundled references and their labels |
+| `Tools/`, `ReferenceCollection/` | Collection and evaluation tools, and where the references came from |
+
+## More docs
+
+- [How the photo advice works](docs/photo-advice.md): the model, measured results, limits, and what was tried and dropped
+- [Product](PRODUCT.md) and [design system](DESIGN.md)
+- [Live coach evaluation](Tools/ShotCoachEvaluation/README.md) and [pose accuracy evaluation](Tools/PoseEvaluation/README.md)
+- [Reference library tools](Tools/ReferenceLibrary/README.md) and [Pinterest collection](ReferenceCollection/pinterest/README.md)
+
+## Status
+
+Working: live coach, scene matching, tips after the shot, finishing tip.
+
+Next:
+
+1. Test scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
+2. Redesign the UI, and save every shot automatically.
+3. Prepare for release: replace the bundled photos, add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
+
+**The bundled Pinterest photos are for development only.** Their creators and reuse rights are unverified, so they must be replaced before the app is distributed.

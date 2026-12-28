@@ -1,10 +1,10 @@
 # Building the offline reference library
 
-This development tool searches the web, downloads permitted candidates, prepares review files, and exports an approved-image staging catalog. The tracked discovery collection contains **1,000 solo-targeted Pin candidates**, all awaiting image/content/rights review. The app currently uses its existing bundled examples; this tooling does not replace its asset catalog.
+This development tool searches the web, downloads permitted candidates, prepares review files, and exports an approved-image staging catalog. The tracked discovery collection contains **1,000 solo-targeted Pin candidates**, all awaiting image/content/rights review. The app ships with 816 development-only references from that collection (see the [collection notes](../../ReferenceCollection/pinterest/README.md)). Exporting a catalog here does not change what the app bundles.
 
 ## Pinterest-assisted discovery
 
-For the one-time Pinterest browser workflow—30 searches, Playwright browsing, local AI review, manual original-image saves, and category-grouped import—follow [the Pinterest workflow guide](PINTEREST.md). It reuses the same catalog validation and packaging below. General web search remains available as an alternative.
+For the one-time Pinterest browser workflow (30 searches, Playwright browsing, local AI review, manual original-image saves, and category-grouped import), follow [the Pinterest workflow guide](PINTEREST.md). It reuses the same catalog validation and packaging below. General web search remains available as an alternative.
 
 ## Free collection: no account or API key
 
@@ -109,7 +109,7 @@ This skips coverage quotas only; person confirmation, attribution, rights, uniqu
 .venv/bin/python -m unittest discover -s Tests -p 'test_*.py' -v
 ```
 
-Before release, evaluate 50 held-out surroundings photos: at least 80% should produce three feasible references in the first 12. Verify scan → browse → selection → pose guide → capture → comparison in airplane mode on a physical iPhone, including weak scenes, missing images, rescan/reset, and Dynamic Type. Target warm p95 scan-to-gallery latency below five seconds. These physical-device and relevance checks cannot be established with the one-photo sample catalog.
+Before release, evaluate 50 held-out surroundings photos: at least 80% should produce three feasible references in the first 12. Verify scan → browse → selection → live coach → capture → comparison in airplane mode on a physical iPhone, including weak scenes, missing images, rescan/reset, and Dynamic Type. Target warm p95 scan-to-gallery latency below five seconds. These physical-device and relevance checks cannot be established from Mac tests alone.
 
 ## Scene labels
 

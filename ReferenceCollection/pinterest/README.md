@@ -30,4 +30,4 @@ Follow the [workflow guide](../../Tools/ReferenceLibrary/PINTEREST.md). To resum
 
 Review files use local previews only. Use the Pin links to inspect candidates, or add thumbnails you are permitted to retain locally. The review page downloads an edited JSON file; replace the working JSON deliberately before importing approved originals. Session data, passwords, cookies, Python environments, and browser caches are intentionally absent from this repository.
 
-Approved image exports are staging artifacts. They require a separate integration into the app's ReferenceCatalog and Xcode resources. The development library is separate from the approved-image export workflow.
+Approved image exports are staging artifacts. They require a separate integration into `Poser/PinterestLibrary`. The development library is separate from the approved-image export workflow.
