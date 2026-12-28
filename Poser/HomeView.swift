@@ -159,13 +159,13 @@ struct HomeView: View {
     private static let arguments = ProcessInfo.processInfo.arguments
     private static let bypassIntro = ["-PoserDemoProfile", "-PoserTab", "-PoserOpenHome", "-PoserTryPose"]
         .contains { arguments.contains($0) }
-    private static let places: [(id: String, title: String, art: String?, settings: Set<String>)] = [
-        ("saved", "Saved", nil, []),
-        ("cafe", "Café", "cup", ["cafe"]),
-        ("street", "Street", "taxi", ["street", "wall", "window"]),
-        ("stairs", "Steps", "steps", ["stairs"]),
-        ("grass", "Grass", "flower", ["park", "garden", "landscape"]),
-        ("water", "Water", "boat", ["beach", "waterfront"])
+    private static let places: [(id: String, title: String, art: String?)] = [
+        ("saved", "Saved", nil),
+        ("cafe", "Café", "cup"),
+        ("street", "Street", "taxi"),
+        ("stairs", "Steps", "steps"),
+        ("grass", "Grass", "flower"),
+        ("water", "Water", "boat")
     ]
     // Everyone here has a cutout sharp enough to fill the space it gets.
     private static let introAssets = ["55169164188410803", "765260161723314754", "607071224804150761",
@@ -247,7 +247,12 @@ struct HomeView: View {
             }, onClose: { openedShot = nil })
             .modifier(ZoomFrom(id: reduceMotion ? nil : link.id, namespace: cameraTransition))
         }
-        .fullScreenCover(isPresented: $showingProfile) { ProfileSheet() }
+        .fullScreenCover(isPresented: $showingProfile) {
+            ProfileSheet {
+                showingProfile = false
+                showPoses()
+            }
+        }
         .fullScreenCover(item: $peeledShot) { shot in
             PeelView(shot: shot)
         }
@@ -492,7 +497,7 @@ struct HomeView: View {
             return inspiration.items.map { PoseTile(entry: .imported($0)) }
                 + ReferenceCatalog.everything.filter { bookmarks.isLiked($0.assetName) }.map { PoseTile(entry: .reference($0)) }
         }
-        let tags = Self.places.first(where: { $0.id == placeID })?.settings ?? ["cafe"]
+        let tags = Self.places.first(where: { $0.id == placeID }).flatMap { ReferenceCatalog.placeSettings[$0.title] } ?? ["cafe"]
         let featured = placeID == "cafe" ? Self.cafeAssets : []
         let featuredIDs = Set(featured.map(\.id))
         let here = ReferenceCatalog.items.filter { tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
@@ -765,7 +770,7 @@ struct HomeView: View {
                         VStack(spacing: 8) {
                             Text("No poses found").font(.poser(22, .semibold))
                                 .accessibilityAddTraits(.isHeader)
-                            Text("Try a different search.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                            Text("Try a place or a pose, like café or sitting.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(32)
@@ -903,7 +908,7 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity)
                     heading("Copy a pose you like")
                         .rises(welcomeShown)
-                    Text("Pick one, and Poser helps\nyou line up the same shot.")
+                    Text("Pick a pose, then hand your phone\nto a friend. Poser guides them.")
                         .font(.poser(17))
                         .lineSpacing(3)
                         .foregroundStyle(Color.poserSecondary)
@@ -1551,7 +1556,7 @@ struct HomeView: View {
 
         private var title: String {
             if review.inspect == nil { return "Couldn’t check this photo" }
-            if people.isEmpty { return "No one in this photo" }
+            if people.isEmpty { return "Couldn’t find a person" }
             if person == nil { return "Tap the person to copy" }
             return person?.topHalf == true ? "Only the top half is showing" : "Got the pose"
         }

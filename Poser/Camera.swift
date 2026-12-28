@@ -98,14 +98,14 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guide = coach.guideBody
         guard coach.canJudgePose else { return }
         self.coach = coach
-        instruction = .findSubject
+        instruction = .start(for: spec)
         targetLock.withLock { target = (UUID(), coach.targetBox?.midX ?? 0.5) }
     }
 
     private func loseSubject() {
         guard let coach, !live.isEmpty || instruction.kind != .findSubject else { return }
         live = [:]
-        instruction = .findSubject
+        instruction = .lostSubject
         self.coach = LiveCoach(spec: coach.spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
     }
 
@@ -1036,14 +1036,20 @@ struct ShootView: View {
 
 enum PhotoLibrarySaver {
     static func save(_ image: UIImage, completion: @escaping (Bool) -> Void) {
+        add({ PHAssetChangeRequest.creationRequestForAsset(from: image) }, completion: completion)
+    }
+
+    static func save(_ file: URL, completion: @escaping (Bool) -> Void) {
+        add({ PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: file) }, completion: completion)
+    }
+
+    private static func add(_ request: @escaping () -> Void, completion: @escaping (Bool) -> Void) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async { completion(false) }
                 return
             }
-            PHPhotoLibrary.shared().performChanges({
-                PHAssetChangeRequest.creationRequestForAsset(from: image)
-            }) { success, _ in
+            PHPhotoLibrary.shared().performChanges(request) { success, _ in
                 DispatchQueue.main.async { completion(success) }
             }
         }

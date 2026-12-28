@@ -147,6 +147,58 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(CompletedShot.self, from: Data(old.utf8)).placement)
     }
 
+    func testOnlyAPickIsCalledBest() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ShootStore(folder: folder)
+        let pose = UUID()
+        let noon = Calendar.current.startOfDay(for: Date()).addingTimeInterval(43200)
+        func badges() throws -> [ShotPose.Badge?] {
+            let shown = try XCTUnwrap(store.outings.first?.poses.first)
+            return shown.takes.map(shown.badge)
+        }
+        let first = try store.add(photo: sampleImage(), reference: sampleImage(), referenceID: pose, createdAt: noon)
+        _ = try store.add(photo: sampleImage(), reference: sampleImage(), referenceID: pose, createdAt: noon.addingTimeInterval(5))
+        XCTAssertEqual(try badges(), [nil, nil])
+        _ = try store.add(photo: sampleImage(), reference: sampleImage(), matchScore: 80, referenceID: pose, createdAt: noon.addingTimeInterval(9))
+        XCTAssertEqual(try badges(), [nil, nil, .closest])
+        try store.pickBest(first)
+        XCTAssertEqual(try badges(), [.best, nil, nil])
+        try store.delete([first.id])
+        XCTAssertEqual(try badges(), [nil, .closest])
+        try store.undoDeletion()
+        XCTAssertEqual(try badges(), [.best, nil, nil])
+    }
+
+    func testExportsKeepEveryPixelAndGoWithTheirShot() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ShootStore(folder: folder)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 2400, height: 3200), format: format).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2400, height: 3200))
+        }
+        let shot = try store.add(photo: large, reference: sampleImage())
+        await store.keepOriginal(large, for: shot)?.value
+        let file = store.exportURL(for: shot)
+        XCTAssertEqual(UIImage(contentsOfFile: file.path)?.size, large.size)
+        XCTAssertEqual(store.photo(for: shot)?.size, CGSize(width: 1350, height: 1800))
+        try store.delete([shot.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        store.finishDeletion()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        let small = try store.add(photo: sampleImage(), reference: sampleImage())
+        XCTAssertEqual(store.exportURL(for: small), store.photoURL(for: small))
+    }
+
+    func testDeletingEverythingMentionsPhotosWaitingForReview() {
+        XCTAssertTrue(DeletionSummary.text(shots: 1, saved: 0, pending: 1).hasPrefix("This removes 1 shot, 1 photo that needs a look, your name"))
+        XCTAssertTrue(DeletionSummary.text(shots: 2, saved: 1, pending: 0).hasPrefix("This removes 2 shots, 1 saved pose, your name"))
+    }
+
     func testNewStickersFindOpenSpotsAndStayOnThePage() {
         var placed: [StickerPlacement] = []
         for _ in 0..<7 { placed.append(.open(for: CGSize(width: 300, height: 600), among: placed)) }

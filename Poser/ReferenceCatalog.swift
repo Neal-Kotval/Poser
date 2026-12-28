@@ -227,9 +227,22 @@ enum ReferenceCatalog {
             guard settings.isEmpty || settings.contains(asset.setting ?? ""),
                   poses.isEmpty || poses.contains(asset.pose ?? "") else { return false }
             let text = searchText([asset.title, asset.setting ?? "", asset.pose ?? ""].joined(separator: " "))
-            return terms.allSatisfy { text.contains($0) }
+            return terms.allSatisfy { term in
+                text.contains(term) || term.count > 2 && placeSettings.contains { place, settings in
+                    searchText(place).hasPrefix(term) && settings.contains(asset.setting ?? "")
+                }
+            }
         }
     }
+
+    /// What each place on the Poses page covers. Searching for a place finds the same photos.
+    static let placeSettings: [String: Set<String>] = [
+        "Café": ["cafe"],
+        "Street": ["street", "wall", "window"],
+        "Steps": ["stairs"],
+        "Grass": ["park", "garden", "landscape"],
+        "Water": ["beach", "waterfront"]
+    ]
 
     static func searchTerms(_ value: String) -> [Substring] {
         searchText(value).split { !$0.isLetter && !$0.isNumber }

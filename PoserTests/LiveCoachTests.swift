@@ -163,6 +163,8 @@ final class LiveCoachTests: XCTestCase {
     func testStartsWithWhereToStandUntilSubjectAppears() {
         let start = LiveCoach(spec: spec).update(reading: nil, pitchDegrees: 0, rollDegrees: 0)
         XCTAssertEqual(start.kind, .findSubject)
+        XCTAssertEqual(start.shootText, start.text)
+        XCTAssertNotEqual(CoachInstruction.findSubject.shootText, CoachInstruction.lostSubject.shootText)
         XCTAssertEqual(start.text, "Phone at knee height, about 3 steps away")
         XCTAssertEqual(CoachInstruction.start(for: ShotSpec(source: .pose2D, distanceMeters: 0.8)).text, "Stand a step away")
         XCTAssertEqual(CoachInstruction.start(for: ShotSpec(source: .fallback)), .findSubject)

@@ -104,7 +104,7 @@ See `docs/shoot-mockup.png`. For two people. Shooting alone is not part of launc
 ## Looking through takes
 See `docs/takes-mockup.png`. Shots save to Shots automatically, so nothing here is about saving.
 - **Take:** tall photo, close and grid top left, pose cutout top right, strip of takes, then delete, "Pick as best" and share. Swipe the photo or the strip.
-- **Suggestion:** "Closest to the pose" under the closest take only. No score. The person still chooses.
+- **Suggestion:** "Closest to the pose" under the closest take only, "Closest" on it in the grid. "Best" is only ever a pick the person made. No score. The person still chooses.
 - **Peeling from a take:** no button. The best take is a sticker with its bottom corner curled up, showing foil that moves with the phone. The corner lifts a few times on arrival. Pull it, or tap it to have it peeled. The line under the photo says "Pull the corner to peel" until someone has done it once. Holding any other take peels that one.
 - **Best take:** the white edge snaps around the person. That cutout is used in Shots. Until one is picked, Shots uses the closest take.
 - **Clear the rest:** the grid selects by tap or drag, then a red "Delete 5 takes", which says so if the best take is included. No confirmation, an "Undo" bar instead, which also brings back the best pick and order. The bar takes the delete button's place and nothing there opens the camera. If the take being viewed was deleted, Back shows the nearest one left. With four or fewer takes, two columns.

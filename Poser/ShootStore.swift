@@ -22,7 +22,15 @@ struct ShotPose: Identifiable {
     var closest: CompletedShot? {
         takes.filter { $0.matchScore != nil }.max { ($0.matchScore ?? 0) < ($1.matchScore ?? 0) }
     }
+    /// The cover. It may only be the app's guess, so anything called best has to check `isBest`.
     var best: CompletedShot { takes.first { $0.isBest == true } ?? closest ?? takes[0] }
+
+    enum Badge { case best, closest }
+
+    func badge(for shot: CompletedShot) -> Badge? {
+        if shot.isBest == true { return .best }
+        return takes.count > 1 && !takes.contains { $0.isBest == true } && closest?.id == shot.id ? .closest : nil
+    }
 }
 
 struct ShotOuting: Identifiable {
@@ -54,6 +62,7 @@ struct ShotOuting: Identifiable {
 final class ShootStore: ObservableObject {
     @Published private(set) var shots: [CompletedShot] = []
 
+    private static let workingSize: CGFloat = 1800
     private let folder: URL
     private let indexURL: URL
 
@@ -152,12 +161,36 @@ final class ShootStore: ObservableObject {
                                      referenceID: referenceID)
             let updated = ([shot] + shots).sorted { $0.createdAt > $1.createdAt }
             try persist(updated)
+            keepOriginal(photo, for: shot)
             return shot
         } catch {
             try? FileManager.default.removeItem(at: photoURL)
             try? FileManager.default.removeItem(at: referenceURL)
             throw error
         }
+    }
+
+    private func originalURL(for shot: CompletedShot) -> URL { folder.appendingPathComponent("\(shot.id.uuidString)-original.jpg") }
+
+    /// The app works with the smaller copy. This one is only for sharing and saving, and is written off the main thread.
+    @discardableResult
+    func keepOriginal(_ photo: UIImage, for shot: CompletedShot) -> Task<Void, Never>? {
+        guard max(photo.size.width, photo.size.height) * photo.scale > Self.workingSize else { return nil }
+        let url = originalURL(for: shot)
+        return Task {
+            await Task.detached(priority: .userInitiated) {
+                try? photo.jpegData(compressionQuality: 0.92)?.write(to: url, options: .atomic)
+            }.value
+            if !shots.contains(where: { $0.id == shot.id }), !deletion.contains(where: { $0.element.id == shot.id }) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    /// The best copy there is. Shots taken before originals were kept only have the smaller one.
+    func exportURL(for shot: CompletedShot) -> URL {
+        let original = originalURL(for: shot)
+        return FileManager.default.fileExists(atPath: original.path) ? original : photoURL(for: shot)
     }
 
     func remove(_ shot: CompletedShot) throws {
@@ -204,6 +237,7 @@ final class ShootStore: ObservableObject {
                 thumbnails.removeObject(forKey: filename as NSString)
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(filename))
             }
+            try? FileManager.default.removeItem(at: originalURL(for: shot))
         }
         try? FileManager.default.removeItem(at: pendingURL)
     }
@@ -292,7 +326,7 @@ final class ShootStore: ObservableObject {
     }
 
     private func jpeg(_ image: UIImage) throws -> Data {
-        guard let data = image.resizedJPEGData(maxDimension: 1800, quality: 0.84) else {
+        guard let data = image.resizedJPEGData(maxDimension: Self.workingSize, quality: 0.84) else {
             throw InspirationStoreError.imageEncodingFailed
         }
         return data

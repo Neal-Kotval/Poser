@@ -106,7 +106,7 @@ struct ShotsView: View {
             .accessibilityHidden(true)
             Text("No shots yet").font(.poser(34, .bold)).tracking(-0.7)
                 .accessibilityAddTraits(.isHeader)
-            Text("Take one and your sticker goes here.")
+            Text("Your photos show up here, grouped by day.")
                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
             FilledAction("Pick a pose", action: onBrowse).padding(.top, 12).padding(.horizontal, 20)
         }
@@ -249,7 +249,7 @@ struct ShotReviewView: View {
                             .accessibilityLabel("Pose reference photo")
                     }
                 } else if let photo = store.photo(for: shot) {
-                    ShotSharePreview(photo: photo, url: store.photoURL(for: shot))
+                    ShotSharePreview(photo: photo, url: store.photoURL(for: shot), exportURL: store.exportURL(for: shot))
                 }
             }
         }
@@ -415,7 +415,7 @@ struct ShotReviewView: View {
                 HStack(spacing: 6) {
                     ForEach(Array(pose.takes.enumerated()), id: \.element.id) { index, shot in
                         Button { withAnimation(reduceMotion ? .poserFade : .poserRise) { active = shot.id } } label: {
-                            tile(shot, best: shot.isBest == true, selected: shot.id == id, size: .strip)
+                            tile(shot, badge: shot.isBest == true ? .best : nil, selected: shot.id == id, size: .strip)
                                 .frame(width: shot.id == id ? 62 : 52, height: shot.id == id ? 82 : 70)
                                 .padding(.horizontal, shot.id == id ? 8 : 0)
                         }
@@ -488,12 +488,12 @@ struct ShotReviewView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), alignment: .leading, spacing: 10) {
                 ForEach(pose.takes) { shot in
                     Button { open(shot, from: "outing-\(shot.id)") } label: {
-                        tile(shot, best: pose.best.id == shot.id, selected: false, size: .grid)
+                        tile(shot, badge: pose.badge(for: shot), selected: false, size: .grid)
                             .tracked("outing-\(shot.id)", in: frames)
                             .opacity(flight?.shotID == shot.id ? 0 : 1)
                     }
                     .buttonStyle(.poser)
-                    .accessibilityLabel(takeAccessibility(shot, in: pose.takes, best: pose.best.id == shot.id))
+                    .accessibilityLabel(takeAccessibility(shot, in: pose.takes, badge: pose.badge(for: shot)))
                     .contextMenu { Button("Peel sticker", image: .iconPeel) { active = shot.id; withoutSlide { peeling = shot } } }
                 }
             }
@@ -522,18 +522,18 @@ struct ShotReviewView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(takes) { shot in
-                            let isBest = currentOuting?.poses.first { $0.id == shot.poseID }?.best.id == shot.id
+                            let badge = currentOuting?.poses.first { $0.id == shot.poseID }?.badge(for: shot)
                             let size: TileSize = takes.count <= 4 ? .few : .grid
                             Button {
                                 if selecting { toggleSelection(shot.id) }
                                 else { open(shot, from: "grid-\(shot.id)", size: size) }
                             } label: {
-                                tile(shot, best: isBest, selected: selection.contains(shot.id), size: size)
+                                tile(shot, badge: badge, selected: selection.contains(shot.id), size: size)
                                     .tracked("grid-\(shot.id)", in: frames)
                                     .opacity(flight?.shotID == shot.id ? 0 : 1)
                             }
                             .buttonStyle(.poser)
-                            .accessibilityLabel(takeAccessibility(shot, in: takes, best: isBest))
+                            .accessibilityLabel(takeAccessibility(shot, in: takes, badge: badge))
                             .accessibilityAddTraits(selection.contains(shot.id) ? .isSelected : [])
                             .background {
                                 GeometryReader { geometry in
@@ -613,7 +613,7 @@ struct ShotReviewView: View {
         var radius: CGFloat { switch self { case .strip: 10; case .grid: 16; case .few: 20 } }
     }
 
-    private func tile(_ shot: CompletedShot, best: Bool, selected: Bool, size: TileSize) -> some View {
+    private func tile(_ shot: CompletedShot, badge: ShotPose.Badge?, selected: Bool, size: TileSize) -> some View {
         let radius = size.radius
         let aspect: CGFloat = switch size { case .strip: 0.75; case .grid: 110 / 186; case .few: 170 / 262 }
         return Color.poserTile
@@ -623,14 +623,14 @@ struct ShotReviewView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .overlay(alignment: .bottomLeading) {
-                if best, size != .strip {
-                    Text("Best").font(.poser(13, .semibold)).foregroundStyle(.black)
+                if let badge, size != .strip {
+                    Text(badge == .best ? "Best" : "Closest").font(.poser(13, .semibold)).foregroundStyle(.black)
                         .padding(.horizontal, 9).padding(.vertical, 4)
                         .background(.white, in: Capsule()).padding(8)
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if selected && size != .strip || best && size == .strip {
+                if selected && size != .strip || badge == .best && size == .strip {
                     Icon(name: "check", size: 15).foregroundStyle(.white)
                         .frame(width: 24, height: 24)
                         .background(Color.poserBlue, in: Circle())
@@ -818,9 +818,13 @@ private struct TakeTileFrames: PreferenceKey {
     }
 }
 
-private func takeAccessibility(_ shot: CompletedShot, in shots: [CompletedShot], best: Bool) -> String {
+private func takeAccessibility(_ shot: CompletedShot, in shots: [CompletedShot], badge: ShotPose.Badge?) -> String {
     let position = (shots.firstIndex { $0.id == shot.id } ?? 0) + 1
-    return best ? "Take \(position), best" : "Take \(position)"
+    switch badge {
+    case .best: return "Take \(position), best"
+    case .closest: return "Take \(position), closest to the pose"
+    case nil: return "Take \(position)"
+    }
 }
 
 private func takeLabel(_ count: Int) -> String { count == 1 ? "1 take" : "\(count) takes" }
@@ -918,9 +922,18 @@ struct ShareImage: Transferable {
     }
 }
 
+private struct SharePhoto: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .jpeg) { value in value.data }
+    }
+}
+
 struct ShotSharePreview: View {
     let photo: UIImage
     let url: URL
+    let exportURL: URL
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var sticker: UIImage?
     @State private var photoData: Data?
@@ -950,13 +963,16 @@ struct ShotSharePreview: View {
                 if let photoData {
                     let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
                     layout {
-                        ShareImageButton(title: "Share photo", data: photoData, image: photo, height: 50)
+                        ShareLink(item: SharePhoto(data: photoData), preview: SharePreview("Photo", image: Image(uiImage: photo))) {
+                            FilledActionLabel(title: "Share photo", height: 50)
+                        }
+                        .buttonStyle(.poser)
                         if let sticker, let stickerData {
                             ShareImageButton(title: "Share sticker", data: stickerData, image: sticker, height: 50)
                         }
                     }
                 }
-                SaveButton(image: photo, title: "Save photo to Photos")
+                SaveButton(file: exportURL, title: "Save photo to Photos")
             }
             .padding(.horizontal, 20)
             .padding(.top, 34)
@@ -970,7 +986,8 @@ struct ShotSharePreview: View {
         .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(436)])
         .presentationDragIndicator(.visible)
         .task {
-            photoData = photo.pngData()
+            let file = exportURL
+            photoData = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: file) }.value
             sticker = await StickerRenderer.cutout(at: url)?.image
             guard !Task.isCancelled else { return }
             stickerData = sticker?.pngData()
@@ -994,7 +1011,7 @@ struct ShareImageButton: View {
 }
 
 struct SaveButton: View {
-    let image: UIImage
+    let file: URL
     let title: String
     @State private var saving = false
     @State private var notice: String?
@@ -1006,7 +1023,7 @@ struct SaveButton: View {
                 saving = false
                 notice = success ? "Saved to Photos" : "Couldn’t save to Photos. Your shot is still in Poser."
             }
-            PhotoLibrarySaver.save(image, completion: finish)
+            PhotoLibrarySaver.save(file, completion: finish)
         } label: {
             Text(saving ? "Saving…" : title).font(.poser(17, .semibold)).frame(minHeight: 44)
         }
@@ -1084,6 +1101,7 @@ struct ProfileHeader: View {
 }
 
 struct ProfileSheet: View {
+    let onBrowse: () -> Void
     @EnvironmentObject private var profile: UserProfileStore
     @EnvironmentObject private var store: ShootStore
     @Environment(\.dismiss) private var dismiss
@@ -1141,11 +1159,11 @@ struct ProfileSheet: View {
                 .padding(.top, 12)
             Text(bestTakes.isEmpty ? "Take a shot, then peel yourself off it." : "Peel one off a photo and stick it here.")
                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-            if let shot = bestTakes.first {
-                FilledAction("Peel your first sticker") { withoutSlide { peel = shot } }
-                    .frame(maxWidth: 350)
-                    .padding(.top, 12)
+            FilledAction(bestTakes.isEmpty ? "Pick a pose" : "Peel your first sticker") {
+                if let shot = bestTakes.first { withoutSlide { peel = shot } } else { onBrowse() }
             }
+            .frame(maxWidth: 350)
+            .padding(.top, 12)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 20)
@@ -1349,6 +1367,17 @@ private struct StickerSheetPreview: View {
     }
 }
 
+enum DeletionSummary {
+    static func text(shots: Int, saved: Int, pending: Int) -> String {
+        var parts: [String] = []
+        if shots > 0 { parts.append(shots == 1 ? "1 shot" : "\(shots) shots") }
+        if saved > 0 { parts.append(saved == 1 ? "1 saved pose" : "\(saved) saved poses") }
+        if pending > 0 { parts.append(pending == 1 ? "1 photo that needs a look" : "\(pending) photos that need a look") }
+        parts.append("your name, picture and stickers")
+        return "This removes \(parts.joined(separator: ", ")), and recent searches. Photos you saved to your library stay there. You can’t undo this."
+    }
+}
+
 private struct PoserSettings: View {
     @EnvironmentObject private var store: ShootStore
     @EnvironmentObject private var profile: UserProfileStore
@@ -1398,7 +1427,7 @@ private struct PoserSettings: View {
                                  text: "Pick a pose or scan a place for ideas. Line up the photo with the pose you chose, then take as many shots as you like. In Shots, pick a best take for each pose, then peel the sticker off it and put it anywhere on your page.")
                 } label: { link("How Poser works") }
                 if let feedback = URL(string: "https://github.com/Neal-Kotval/Poser/issues/new") {
-                    Link(destination: feedback) { link("Send feedback") }
+                    Link(destination: feedback) { link("Send feedback on GitHub") }
                 }
                 NavigationLink {
                     SettingsText(title: "Privacy policy",
@@ -1433,7 +1462,7 @@ private struct PoserSettings: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive, action: clear)
         } message: {
-            Text("This removes \(store.shots.count) shots, \(inspiration.items.count + likes.likedIDs.count) saved poses, your name and picture, and recent searches. Photos you saved to your library stay there. You can’t undo this.")
+            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, pending: inspiration.pending.count))
         }
         .alert("Some data couldn’t be deleted", isPresented: $failed) {
             Button("OK", role: .cancel) {}

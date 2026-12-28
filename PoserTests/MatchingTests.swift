@@ -63,7 +63,7 @@ final class MatchingTests: XCTestCase {
         XCTAssertEqual(ReferenceCatalog.feed(matching: tags).map(\.id), expected.map(\.id))
         let searched = ReferenceCatalog.feed(matching: tags, query: "STREET")
         XCTAssertFalse(searched.isEmpty)
-        XCTAssertTrue(searched.allSatisfy { $0.setting == "street" && ["walking", "standing"].contains($0.pose ?? "") })
+        XCTAssertTrue(searched.allSatisfy { ["street", "wall", "window"].contains($0.setting) && ["walking", "standing"].contains($0.pose ?? "") })
     }
 
     func testClearingMultipleFiltersRestoresStableFeedWithoutDuplicates() {
@@ -177,9 +177,20 @@ final class MatchingTests: XCTestCase {
 
     func testReferenceSearchMatchesMultipleWordsRegardlessOfCaseAndSpacing() {
         let results = ReferenceCatalog.items(matching: nil, query: "  STREET   walking ")
-        let expected = ReferenceCatalog.items.filter { $0.setting == "street" && $0.pose == "walking" }
+        let expected = ReferenceCatalog.items.filter { ["street", "wall", "window"].contains($0.setting) && $0.pose == "walking" }
         XCTAssertFalse(results.isEmpty)
         XCTAssertEqual(results.map(\.id), expected.map(\.id))
+    }
+
+    func testSearchingForAPlaceFindsWhatItsFilterShows() {
+        for (place, settings) in ReferenceCatalog.placeSettings {
+            let shown = ReferenceCatalog.items.filter { settings.contains($0.setting ?? "") }
+            XCTAssertFalse(shown.isEmpty, place)
+            XCTAssertEqual(Set(ReferenceSearch.poses(matching: place).map(\.id)), Set(shown.map(\.id)), place)
+        }
+        let seated = ReferenceSearch.poses(matching: "steps sitting")
+        XCTAssertFalse(seated.isEmpty)
+        XCTAssertTrue(seated.allSatisfy { $0.setting == "stairs" && $0.pose == "sitting" })
     }
 
     func testReferenceSearchCombinesCategoryAndText() {

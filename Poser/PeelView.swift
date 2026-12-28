@@ -532,8 +532,8 @@ struct PeelView: View {
     @ViewBuilder private var controls: some View {
         if failed {
             VStack(spacing: 6) {
-                Text("No one to peel here").font(.poser(22, .semibold)).tracking(-0.4).accessibilityAddTraits(.isHeader)
-                Text("This photo has no person to cut out.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                Text("Couldn’t make a sticker").font(.poser(22, .semibold)).tracking(-0.4).accessibilityAddTraits(.isHeader)
+                Text("Try another photo with one person in clear view.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
                 FilledAction("Close", action: close).padding(.top, 18)
             }
             .padding(.top, 26)

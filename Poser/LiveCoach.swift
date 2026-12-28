@@ -313,7 +313,7 @@ struct CoachInstruction: Equatable {
 
     var shootText: String {
         switch kind {
-        case .findSubject: return "Bring them back into view"
+        case .findSubject: return text
         case .stepBack: return "Move the phone back"
         case .stepCloser: return "Move the phone closer"
         case .panLeft: return "Turn the phone a little left"
@@ -355,7 +355,8 @@ struct CoachInstruction: Equatable {
         self.amount = amount
     }
 
-    static let findSubject = CoachInstruction(.findSubject, "Get your subject in the frame", symbol: "person.crop.rectangle")
+    static let findSubject = CoachInstruction(.findSubject, "Get them in the frame", symbol: "person.crop.rectangle")
+    static let lostSubject = CoachInstruction(.findSubject, "Bring them back into view", symbol: "person.crop.rectangle")
     /// Where to stand, shown until the camera sees the subject.
     static func start(for spec: ShotSpec) -> CoachInstruction {
         let height = spec.heightBucket.map { "Phone \($0.position)" }
