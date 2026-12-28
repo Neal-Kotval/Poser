@@ -96,7 +96,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let spec = analysis.shotSpec.withSubjectBox(analysis.subjectBox)
         let coach = LiveCoach(spec: spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
         guide = coach.guideBody
-        guard let pose, PoseMatcher.compare(reference: pose, live: pose) != nil else { return }
+        guard coach.canJudgePose else { return }
         self.coach = coach
         instruction = .findSubject
         targetLock.withLock { target = (UUID(), coach.targetBox?.midX ?? 0.5) }
@@ -111,7 +111,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func receive(_ reading: LiveReading) {
         guard let coach else { return }
-        guard reading.subjectBox != nil, reading.pose != nil else {
+        guard reading.subjectBox != nil, reading.body != nil || reading.pose != nil else {
             loseSubject()
             return
         }
@@ -122,8 +122,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             aspect = ratio
             guide = coach.guideBody
         }
-        var joints = reading.joints
-        for (joint, point) in reading.joints {
+        let seen = reading.body?.visible ?? reading.joints
+        var joints = seen
+        for (joint, point) in seen {
             if let previous = live[joint] {
                 joints[joint] = CGPoint(x: previous.x + (point.x - previous.x) * 0.55,
                                         y: previous.y + (point.y - previous.y) * 0.55)
@@ -146,7 +147,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let targetX = coach?.targetBox?.midX ?? 0.5
         let reading = await Task.detached(priority: .userInitiated) {
             let handler = VNImageRequestHandler(cgImage: pixels, orientation: orientation)
-            return LiveFrameAnalyzer.reading(using: handler, frameSize: size,
+            return LiveFrameAnalyzer.reading(using: handler, image: CIImage(cgImage: pixels).oriented(orientation), frameSize: size,
                                              focalPixels: LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM),
                                              subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targetX: targetX)
         }.value

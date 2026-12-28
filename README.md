@@ -7,7 +7,7 @@ Everything runs on the phone. There is no server, account, or API key.
 ## How it works
 
 1. **Pick a photo.** Browse or search the Home feed, import your own from Photos, or scan the place you're in and choose from the closest matches.
-2. **Follow the live coach.** The camera shows an outline of the reference pose and one instruction at a time: step back, aim left, turn, fix the pose, move into better light. You can drag and pinch the outline to change where the person should stand.
+2. **Follow the live coach.** The camera shows the reference pose as a 3D figure and one instruction at a time: move back, turn the phone, ask them to turn, fix an arm or leg, find better light.
 3. **Review the shot.** You get a pose match score, up to three tips on what to change, and sometimes one finishing detail.
 4. **Keep it.** Add the shot to your Poser profile or save it to Photos. Neither happens automatically for a single shot. A multi-shot plan adds each shot you use to the profile.
 
@@ -16,7 +16,7 @@ Everything runs on the phone. There is no server, account, or API key.
 - Build with an Xcode that includes the iOS 27 SDK. The app runs on iOS 26 and later; only the finishing tip needs iOS 27 with Apple Intelligence on.
 - Open `Poser.xcodeproj`, choose your own team under Signing & Capabilities, and run on an iPhone. Live coaching needs a real camera; the simulator shows a sample photo.
 
-Launch arguments: `-PoserDemoProfile` fills an empty profile with sample shots, and `-PoserCoachArrow stepBack` shows an arrow without a live camera (debug builds).
+Launch arguments: `-PoserDemoProfile` fills an empty profile with sample shots.
 
 Unit tests:
 
@@ -41,8 +41,9 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 | `Poser/ProfileView.swift` | Profile, shot history, progress |
 | `Poser/Design.swift` | Colors, spacing, type, glass |
 | `Poser/LiveCoach.swift` | Reads camera frames and picks the instruction |
-| `Poser/PoseMatcher.swift` | Scores how close two poses are |
-| `Poser/ShotCoach.swift` | Tips after the shot, including the finishing tip |
+| `Poser/PoseMatcher.swift` | Scores how close two poses are and names what to fix |
+| `Poser/BodyReader.swift`, `Poser/PoseBody.swift` | Read a 3D body from a photo or camera frame, and draw it |
+| `Poser/ShotCoach.swift` | Tips after the shot, including the finishing tip (no screen shows them since the redesign) |
 | `Poser/SceneMatcher.swift`, `Poser/ReferenceSearch.swift` | Match a scanned place to references |
 | `Poser/ShotAnalysis.swift`, `Poser/ShotSpec*.swift`, `Poser/ShotGeometry.swift` | Measure pose, light, distance, height, and tilt in a photo |
 | `Poser/PinterestLibrary/` | 816 bundled references and their labels |
@@ -50,6 +51,7 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 
 ## More docs
 
+- [Live coaching](docs/live-coaching.md): how tips are chosen, measured results, and what to do next
 - [How the photo advice works](docs/photo-advice.md): the model, measured results, limits, and what was tried and dropped
 - [Product](PRODUCT.md) and [design system](DESIGN.md)
 - [Live coach evaluation](Tools/ShotCoachEvaluation/README.md) and [pose accuracy evaluation](Tools/PoseEvaluation/README.md)
@@ -57,11 +59,11 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 
 ## Status
 
-Working: live coach, scene matching, tips after the shot, finishing tip.
+Working: live coach and scene matching. Tips after the shot and the finishing tip are built, but no screen shows them since the redesign.
 
 Next:
 
-1. Test scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
+1. Test live coaching ([what to check](docs/live-coaching.md#next)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
 2. Redesign the UI, and save every shot automatically.
 3. Prepare for release: replace the bundled photos, add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
 

@@ -79,10 +79,7 @@ enum PoseGuideSnapping {
 struct LiveReading {
     /// Width divided by height after applying the video orientation.
     var frameAspect: CGFloat?
-    var cameraHeightRatio: Double?
     var distanceMeters: Double?
-    var subjectYawDegrees: Double?
-    var visionPitchDegrees: Double?
     /// Normalized to the live frame, top-left origin.
     var subjectBox: CGRect?
     /// `subjectBox` is only a face, so it says nothing about how a body is framed.
@@ -90,8 +87,8 @@ struct LiveReading {
     var pose: PoseSkeleton?
     var joints: [PoseJoint: CGPoint] = [:]
     var silhouette: [CGPoint] = []
-    /// Present when LiDAR depth let Vision measure the subject instead of assuming 1.8 m.
-    var measuredSubjectHeight: Double?
+    /// The whole body in 3D, including joints Vision missed.
+    var body: Body3D?
     /// See `FaceLight.stops`.
     var faceLight: Double?
     var light: PhotoLight?
@@ -158,10 +155,11 @@ final class LiveFrameAnalyzer {
         // the delivered intrinsics and any depth attachment directly.
         let options: [VNImageOption: Any] = delivered == nil ? [.cameraIntrinsics: intrinsics as CFData] : [:]
         let handler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, orientation: orientation, options: options)
-        var reading = Self.reading(using: handler, frameSize: frameSize, focalPixels: focalPixels,
+        let image = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
+        var reading = Self.reading(using: handler, image: image, frameSize: frameSize, focalPixels: focalPixels,
                                    subjectHeightMeters: subjectHeightMeters, targetX: targetX,
                                    previousSubjectBox: previousSubjectBox)
-        Self.measureLight(in: CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation), using: handler, for: &reading)
+        Self.measureLight(in: image, using: handler, for: &reading)
         previousSubjectBox = reading.subjectBox
         return reading
     }
@@ -185,16 +183,14 @@ final class LiveFrameAnalyzer {
         reading.faceLight = FaceLight.stops(in: image, faceBox: face)
     }
 
-    static func reading(using handler: VNImageRequestHandler, frameSize: CGSize, focalPixels: Double,
+    /// `image` is the frame the handler reads, already upright.
+    static func reading(using handler: VNImageRequestHandler, image: CIImage, frameSize: CGSize, focalPixels: Double,
                         subjectHeightMeters: Double, targetX: CGFloat = 0.5,
                         previousSubjectBox: CGRect? = nil) -> LiveReading {
         let pose2D = VNDetectHumanBodyPoseRequest()
-        let pose3D = VNDetectHumanBodyPose3DRequest()
-        let failures = [("2D pose", VisionRunner.perform(pose2D, on: handler)),
-                        ("3D pose", VisionRunner.perform(pose3D, on: handler))]
-            .compactMap { name, error in error.map { "\(name): \($0)" } }
+        let failure = VisionRunner.perform(pose2D, on: handler)
         #if DEBUG
-        let report = failures.joined(separator: " | ")
+        let report = failure ?? ""
         let shouldLog: Bool = {
             failureReportLock.lock()
             defer { failureReportLock.unlock() }
@@ -274,27 +270,11 @@ final class LiveFrameAnalyzer {
                 visibleFraction: Pose2DReader.noseToAnkleFraction, spanPixels: Double(span * frameSize.height))
         }
 
-        if let body = pose3D.results?.first, Pose2DReader.hasFullBodyEvidence(points),
-           let personBox = Pose2DReader.box(points),
-           let projected = Pose3DReader.subjectBox(body),
-           Pose2DReader.boxesLikelySamePerson(personBox, projected.box),
-           Pose3DReader.isUsable(body), let placement = Pose3DReader.placement(body),
-           BodyFrameGeometry.isPlausible(placement),
-           let scale = BodyFrameGeometry.scale(bodyHeight: Double(body.bodyHeight),
-                                                heightIsMeasured: body.heightEstimation == .measured,
-                                                assumedHeight: subjectHeightMeters) {
-            let measured = body.heightEstimation == .measured
-            let height = Double(body.bodyHeight)
-            // Match the reference estimator: retain true meters when depth measured height,
-            // otherwise scale Vision's arbitrary body frame to the assumed subject height.
-            let distance = placement.horizontalDistance * scale
-            if distance.isFinite, (0.3...20).contains(distance) {
-                reading.cameraHeightRatio = placement.heightRatio
-                reading.distanceMeters = distance
-                reading.subjectYawDegrees = placement.subjectYawDegrees
-                reading.visionPitchDegrees = placement.pitchDegrees
-                if measured { reading.measuredSubjectHeight = height }
-            }
+        // A face alone is too little to read a body from.
+        if !reading.isFaceOnly, let person = reading.subjectBox, let aspect = reading.frameAspect,
+           let body = BodyReader.quickly(image, person: person),
+           points.count < 3 || body.named(like: points, aspect: aspect).miss(points, aspect: aspect) < 0.3 {
+            reading.body = body
         }
         return reading
     }
@@ -327,9 +307,8 @@ struct CoachInstruction: Equatable {
     let kind: Kind
     let text: String
     let symbol: String
-    /// Meters for steps, degrees for turns and tilts, centimeters for height changes.
+    /// Meters for steps and degrees for turns.
     let amount: Double?
-    let targetHeight: CameraHeightBucket?
     var correction: PoseJoint?
 
     var shootText: String {
@@ -355,6 +334,8 @@ struct CoachInstruction: Equatable {
                 if text.hasPrefix("Lower") { return "Ask them to lower \(part)" }
                 if text.hasSuffix("outward") { return "Ask them to move \(part) out" }
                 if text.hasSuffix("inward") { return "Ask them to bring \(part) in" }
+                if text.hasSuffix("forward") { return "Ask them to bring \(part) forward" }
+                if text.hasSuffix("back") { return "Ask them to move \(part) back" }
                 return "Ask them to move \(part)"
             }
             if text.hasPrefix("Turn") { return "Ask them to turn around" }
@@ -367,12 +348,11 @@ struct CoachInstruction: Equatable {
         }
     }
 
-    init(_ kind: Kind, _ text: String, symbol: String, amount: Double? = nil, targetHeight: CameraHeightBucket? = nil) {
+    init(_ kind: Kind, _ text: String, symbol: String, amount: Double? = nil) {
         self.kind = kind
         self.text = text
         self.symbol = symbol
         self.amount = amount
-        self.targetHeight = targetHeight
     }
 
     static let findSubject = CoachInstruction(.findSubject, "Get your subject in the frame", symbol: "person.crop.rectangle")
@@ -406,16 +386,8 @@ struct CoachInstruction: Equatable {
                          symbol: "arrow.up", amount: meters)
     }
 
-    static func changeHeight(by centimeters: Double, to target: CameraHeightBucket, from current: CameraHeightBucket) -> CoachInstruction {
-        let raise = centimeters > 0
-        let verb = raise ? "Raise" : "Lower"
-        let text = target != current
-            ? "\(verb) the phone \(target.phrase)"
-            : "\(verb) the phone a little"
-        return CoachInstruction(raise ? .raisePhone : .lowerPhone, text,
-                                symbol: raise ? "arrow.up.to.line" : "arrow.down.to.line",
-                                amount: abs(centimeters), targetHeight: target)
-    }
+    static let raisePhone = CoachInstruction(.raisePhone, "Raise the phone a little", symbol: "arrow.up.to.line")
+    static let lowerPhone = CoachInstruction(.lowerPhone, "Lower the phone a little", symbol: "arrow.down.to.line")
 
     /// Positive degrees mean the subject should turn to their right.
     static func subjectTurn(degrees: Double) -> CoachInstruction {
@@ -423,13 +395,6 @@ struct CoachInstruction: Equatable {
         return degrees > 0
             ? CoachInstruction(.subjectTurnRight, "\(turn) right", symbol: "arrow.turn.up.right", amount: abs(degrees))
             : CoachInstruction(.subjectTurnLeft, "\(turn) left", symbol: "arrow.turn.up.left", amount: abs(degrees))
-    }
-
-    static func tilt(degrees: Double) -> CoachInstruction {
-        let text = ShotGeometry.tiltLabel(degrees: degrees)
-        return degrees > 0
-            ? CoachInstruction(.tiltUp, text, symbol: "arrow.uturn.up", amount: abs(degrees))
-            : CoachInstruction(.tiltDown, text, symbol: "arrow.uturn.down", amount: abs(degrees))
     }
 
     static func adjustPose(_ cue: String) -> CoachInstruction {
@@ -450,24 +415,14 @@ extension CameraHeightBucket {
         }
     }
 
-    var phrase: String {
-        switch self {
-        case .ground: "to the ground"
-        case .knee: "to knee height"
-        case .hip: "to hip height"
-        case .chest: "to chest height"
-        case .eye: "to eye level"
-        case .overhead: "above your head"
-        }
-    }
 }
 
 struct CoachTolerances {
     /// Coarse distance steps in meters; finer framing is left to the subject-size check.
     var distanceFraction = 0.25
-    var heightRatio = 0.10
     var yawDegrees = 25.0
-    var pitchDegrees = 8.0
+    /// How far above or below them the camera is.
+    var riseDegrees = 15.0
     var rollDegrees = 4.0
     /// Tilted enough to fix before anything else. Smaller tilts wait until the framing is right.
     var largeRollDegrees = 12.0
@@ -503,6 +458,9 @@ final class LiveCoach {
     private(set) var poseMatch: PoseMatch?
 
     private let referencePose: PoseSkeleton?
+    private let referenceShapes: [BodyShape]
+    private var shape: BodyShape?
+    private var spot: BodySpot?
     private let referenceFocalRatio: CGFloat
     /// Moving the guide only moves the target. The coach keeps what it already knows about the subject.
     var guidePlacement: PoseGuidePlacement {
@@ -535,6 +493,7 @@ final class LiveCoach {
         self.guidePlacement = guidePlacement
         self.liveAspect = liveAspect
         self.referencePose = referencePose
+        referenceShapes = spec.body.map { [$0, spec.quickBody].compactMap { $0.map { BodyShape($0, aspect: spec.imageAspect) } } } ?? []
         self.tolerances = tolerances
         self.switchAfter = switchAfter
         let focalRatio: CGFloat
@@ -556,7 +515,7 @@ final class LiveCoach {
     }
 
     /// Call on every motion update. Pass `reading` only when a new Vision result is available.
-    /// Roll is zero when the phone is level. Vision pitch is compared only with Vision pitch.
+    /// Roll is zero when the phone is level.
     @discardableResult
     func update(reading: LiveReading?, pitchDegrees _: Double, rollDegrees: Double,
                 now: Date = Date()) -> CoachInstruction {
@@ -569,9 +528,9 @@ final class LiveCoach {
             hasFreshReading = true
         } else if let lastReadingAt, now.timeIntervalSince(lastReadingAt) > 1.5 {
             smoothed = LiveReading()
+            forgetPose()
             bestFaceLight = nil
             lightTipSince = nil
-            poseMatch = nil
             givenUp = [:]
             attempts = [:]
             hasFreshReading = false
@@ -587,26 +546,21 @@ final class LiveCoach {
         if smoothed.isFaceOnly, spec.silhouette.count >= 3 { return .checkSetup }
         if let target = targetBox, let fix = framingFix(box, target: target) { return fix }
         if let roll, abs(roll) > limit(limits.rollDegrees, .level) { return .level }
+        // Every limb looks wrong from the wrong side or height, so these come before the pose.
+        if let turn = poseMatch?.turnDegrees, abs(turn) > limit(limits.yawDegrees, turn > 0 ? .subjectTurnRight : .subjectTurnLeft) {
+            return .subjectTurn(degrees: turn)
+        }
+        if let rise = poseMatch?.riseDegrees, abs(rise) > limit(limits.riseDegrees, rise > 0 ? .raisePhone : .lowerPhone) {
+            return rise > 0 ? .raisePhone : .lowerPhone
+        }
         if let poseMatch, poseMatch.score < limits.poseScore {
             var fix = CoachInstruction.adjustPose(poseMatch.cue)
             fix.correction = poseMatch.correction
             return fix
         }
         if spec.silhouette.count >= 3 && smoothed.silhouette.count < 3 && poseMatch == nil { return .checkSetup }
-        if let target = spec.subjectYawDegrees, let live = smoothed.subjectYawDegrees {
-            let delta = Self.angleDifference(target, live)
-            if abs(delta) > limits.yawDegrees { return .subjectTurn(degrees: delta) }
-        }
-        if let target = spec.cameraHeightRatio, let live = smoothed.cameraHeightRatio,
-           abs(target - live) > limits.heightRatio {
-            return .changeHeight(by: (target - live) * spec.subjectHeightMeters * 100,
-                                 to: CameraHeightBucket(ratio: target), from: CameraHeightBucket(ratio: live))
-        }
-        if let targetPitch = spec.pitchDegrees, let livePitch = smoothed.visionPitchDegrees {
-            let delta = targetPitch - livePitch
-            if abs(delta) > limits.pitchDegrees { return .tilt(degrees: delta) }
-        }
-        if let measured = spec.distanceMeters, let live = smoothed.distanceMeters, measured > 0 {
+        // A 3D body already settled the distance through its size.
+        if shape == nil, let measured = spec.distanceMeters, let live = smoothed.distanceMeters, measured > 0 {
             let target = measured / Double(guidePlacement.scale)
             let error = (live - target) / target
             if error > limits.distanceFraction { return .stepCloser(meters: live - target) }
@@ -620,11 +574,8 @@ final class LiveCoach {
         } else {
             lightTipSince = nil
         }
-        if (spec.distanceMeters != nil && smoothed.distanceMeters == nil)
-            || (spec.cameraHeightRatio != nil && smoothed.cameraHeightRatio == nil)
-            || (spec.subjectYawDegrees != nil && smoothed.subjectYawDegrees == nil)
-            || (spec.pitchDegrees != nil && smoothed.visionPitchDegrees == nil)
-            || ((referencePose != nil || spec.silhouette.count >= 3) && poseMatch == nil)
+        if (shape == nil && spec.distanceMeters != nil && smoothed.distanceMeters == nil)
+            || ((canJudgePose || spec.silhouette.count >= 3) && poseMatch == nil)
             || !givenUp.isEmpty {
             return .checkSetup
         }
@@ -634,7 +585,7 @@ final class LiveCoach {
     /// Aim first: a body running past the edge has no reliable size until it is back in the frame.
     private func framingFix(_ box: CGRect, target: CGRect) -> CoachInstruction? {
         if let fix = cutOffFix(box, target: target), canStillHelp(fix.kind, error: 2) { return fix }
-        let torso = torsoFraming(box, target: target)
+        let torso = bodyFraming(box) ?? torsoFraming(box, target: target)
         let size = torso?.size ?? box.height / max(target.height, 0.01)
         let sizeLimit = torso == nil ? tolerances.sizeFraction : tolerances.torsoSizeFraction
         let offset = torso?.offset ?? CGSize(width: box.midX - target.midX, height: box.midY - target.midY)
@@ -679,6 +630,40 @@ final class LiveCoach {
 
     private func limit(_ value: CGFloat, _ kind: CoachInstruction.Kind) -> CGFloat {
         instruction?.kind == kind ? value * tolerances.releaseFraction : value
+    }
+
+    /// Position and size from the 3D body, which stay right when someone is cut off or still in another pose.
+    /// Once the pose matches and all of them shows, their outline is more exact.
+    private func bodyFraming(_ box: CGRect) -> (offset: CGSize, size: CGFloat)? {
+        guard let spot, let wanted = placed(spec.quickBody ?? spec.body).map(BodySpot.init), let source = referenceBox,
+              let poseMatch, poseMatch.score < tolerances.poseScore || feetHidden
+                || [box, source].contains(where: { $0.minY < 0.01 || $0.maxY > 0.99 }) else { return nil }
+        return (CGSize(width: spot.center.x - wanted.center.x, height: spot.center.y - wanted.center.y), spot.scale / wanted.scale)
+    }
+
+    private struct BodySpot {
+        /// The middle of the torso.
+        var center: CGPoint
+        /// Frame heights a meter covers.
+        var scale: CGFloat
+
+        init(_ body: Body3D) {
+            let torso = [PoseJoint.leftShoulder, .rightShoulder, .leftHip, .rightHip].compactMap { body.points[$0] }
+            center = CGPoint(x: torso.map(\.x).reduce(0, +) / 4, y: torso.map(\.y).reduce(0, +) / 4)
+            scale = body.pointsPerMeter
+        }
+    }
+
+    /// Whether the reference shows enough of the body to compare a pose with it.
+    var canJudgePose: Bool {
+        PoseMatcher.compare(reference: referencePose, live: referencePose) != nil
+            || referenceShapes.first.flatMap { PoseMatcher.compare(references: referenceShapes, live: $0) } != nil
+    }
+
+    private func forgetPose() {
+        poseMatch = nil
+        shape = nil
+        spot = nil
     }
 
     /// Position and size from joints both photos show, for when either body runs past the edge or
@@ -767,9 +752,9 @@ final class LiveCoach {
         }
         guard let box = reading.subjectBox else {
             smoothed = LiveReading()
+            forgetPose()
             bestFaceLight = nil
             lightTipSince = nil
-            poseMatch = nil
             return
         }
         let previous = smoothed.subjectBox
@@ -777,12 +762,7 @@ final class LiveCoach {
             CGRect(x: blend(old.minX, box.minX), y: blend(old.minY, box.minY),
                    width: blend(old.width, box.width), height: blend(old.height, box.height))
         } ?? box
-        smoothed.cameraHeightRatio = reading.cameraHeightRatio.map { blend(smoothed.cameraHeightRatio, $0) }
         smoothed.distanceMeters = reading.distanceMeters.map { blend(smoothed.distanceMeters, $0) }
-        smoothed.subjectYawDegrees = reading.subjectYawDegrees.map { new in
-            smoothed.subjectYawDegrees.map { $0 + smoothing * Self.angleDifference(new, $0) } ?? new
-        }
-        smoothed.visionPitchDegrees = reading.visionPitchDegrees
         smoothed.faceLight = reading.faceLight.map { blend(smoothed.faceLight, $0) }
         if let light = smoothed.faceLight { bestFaceLight = max(bestFaceLight ?? light, light) }
         smoothed.light = reading.light.map { new in
@@ -798,9 +778,17 @@ final class LiveCoach {
         smoothed.isFaceOnly = reading.isFaceOnly
         smoothed.frameAspect = reading.frameAspect
         smoothed.pose = reading.pose
-        poseMatch = PoseMatcher.compare(reference: referencePose, live: reading.pose)
+        shape = reading.body.map { BodyShape($0, aspect: reading.frameAspect ?? liveAspect).blended(from: shape, by: 0.55) }
+        spot = reading.body.map(BodySpot.init).map { new in
+            guard let spot else { return new }
+            var next = new
+            next.center = CGPoint(x: blend(spot.center.x, new.center.x), y: blend(spot.center.y, new.center.y))
+            next.scale = blend(spot.scale, new.scale)
+            return next
+        }
+        poseMatch = shape.flatMap { PoseMatcher.compare(references: referenceShapes, live: $0, seen: Set(reading.joints.keys)) }
+            ?? PoseMatcher.compare(reference: referencePose, live: reading.pose)
         smoothed.silhouette = reading.silhouette
-        smoothed.measuredSubjectHeight = reading.measuredSubjectHeight
     }
 
     private func blend(_ old: Double?, _ new: Double) -> Double {

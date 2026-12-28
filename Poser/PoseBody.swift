@@ -82,8 +82,7 @@ struct Body3D: Equatable {
         return total / CGFloat(shared.count) / size
     }
 
-    /// Vision sometimes calls the left side the right one, mostly from behind. The live camera uses Vision too, so
-    /// this takes on its names and the part to fix lights up on the correct side.
+    /// Vision sometimes calls the left side the right one, mostly from behind. This takes on its names, to compare the two.
     func named(like seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Body3D {
         var swapped = self
         for index in stride(from: 0, to: Self.joints.count, by: 2) {
@@ -94,6 +93,63 @@ struct Body3D: Equatable {
         swapped.hiddenLegs = Set(hiddenLegs.map { $0 == .leftHip ? .rightHip : .leftHip })
         return swapped.miss(seen, aspect: aspect) < miss(seen, aspect: aspect) ? swapped : self
     }
+}
+
+/// A body in meters around its hips, with Y up and Z toward the camera, so it can be compared with one from another photo.
+struct BodyShape {
+    private(set) var joints: [PoseJoint: SIMD3<Float>]
+    /// Joints inside the photo, without legs that are hidden behind something.
+    let shown: Set<PoseJoint>
+
+    /// `aspect` is the width of the photo or frame over its height.
+    init(_ body: Body3D, aspect: CGFloat) {
+        let scale = body.pointsPerMeter
+        joints = body.points.reduce(into: [:]) {
+            $0[$1.key] = SIMD3(Float($1.value.x * aspect / scale), Float(-$1.value.y / scale), body.depth[$1.key] ?? 0)
+        }
+        let hips = (joints[.leftHip]! + joints[.rightHip]!) / 2
+        joints = joints.mapValues { $0 - hips }
+        var hidden: Set<PoseJoint> = []
+        if body.hiddenLegs.contains(.leftHip) { hidden.formUnion([.leftKnee, .leftAnkle]) }
+        if body.hiddenLegs.contains(.rightHip) { hidden.formUnion([.rightKnee, .rightAnkle]) }
+        shown = Set(body.visible.keys).subtracting(hidden)
+    }
+
+    func blended(from old: BodyShape?, by amount: Float) -> BodyShape {
+        guard let old else { return self }
+        var copy = self
+        copy.joints = joints.reduce(into: [:]) { $0[$1.key] = simd_mix(old.joints[$1.key]!, $1.value, SIMD3(repeating: amount)) }
+        return copy
+    }
+
+    /// Seen from a camera this much higher.
+    func tipped(by degrees: Double) -> BodyShape {
+        let turn = simd_quatf(angle: Float(degrees) * .pi / 180, axis: SIMD3(1, 0, 0))
+        var copy = self
+        copy.joints = joints.mapValues { turn.act($0) }
+        return copy
+    }
+
+    func line(_ from: PoseJoint, _ to: PoseJoint) -> SIMD3<Float> { joints[to]! - joints[from]! }
+
+    /// From the hips to the shoulders.
+    var back: SIMD3<Float> { (joints[.leftShoulder]! + joints[.rightShoulder]!) / 2 }
+    /// Toward their left side.
+    private var across: SIMD3<Float> { line(.rightShoulder, .leftShoulder) + line(.rightHip, .leftHip) }
+
+    /// Level directions toward their left and their front. Nil when they lie on their side, which has neither.
+    var facing: (left: SIMD3<Float>, front: SIMD3<Float>)? {
+        let level = across * SIMD3(1, 0, 1)
+        guard simd_length(level) > max(0.05, simd_length(across) * 0.5) else { return nil }
+        let left = simd_normalize(level)
+        return (left, simd_cross(left, SIMD3(0, 1, 0)))
+    }
+
+    /// Positive when the camera is on their left, like `ShotSpec.subjectYawDegrees`.
+    var yawDegrees: Double? { facing.map { -Double(atan2($0.front.x, $0.front.z)) * 180 / .pi } }
+
+    /// How far their upper body tips toward the camera, which is also how far above them the camera is.
+    var tipDegrees: Double { Double(asin(max(-1, min(1, back.z / max(simd_length(back), 0.01))))) * 180 / .pi }
 }
 
 private enum BundledBodies {

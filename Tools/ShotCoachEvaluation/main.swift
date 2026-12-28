@@ -81,7 +81,7 @@ func liveReading(_ image: UIImage, targetX: CGFloat) -> LiveReading? {
     let focal = LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM)
     let intrinsics = LensModel.intrinsicsData(width: cgImage.width, height: cgImage.height, focalPixels: focal)
     let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [.cameraIntrinsics: intrinsics as CFData])
-    var reading = LiveFrameAnalyzer.reading(using: handler, frameSize: size, focalPixels: focal,
+    var reading = LiveFrameAnalyzer.reading(using: handler, image: CIImage(cgImage: cgImage), frameSize: size, focalPixels: focal,
                                             subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targetX: targetX)
     LiveFrameAnalyzer.measureLight(in: CIImage(cgImage: cgImage), using: handler, for: &reading)
     return reading
@@ -103,14 +103,20 @@ let folder = URL(fileURLWithPath: CommandLine.arguments[1])
 let limit = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2]) ?? 40 : 40
 let photos = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
     .filter { ["jpg", "jpeg"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
+/// The library's own poses. Other folders have none, so the bundled model reads those.
+let bodies = (try? JSONDecoder().decode([String: [Double]].self, from: Data(contentsOf: folder.deletingLastPathComponent().appending(path: "bodies.json")))) ?? [:]
 let step = max(1, photos.count / limit)
+if CommandLine.arguments.contains("pairs") {
+    await comparePairs(Array(stride(from: 0, to: photos.count, by: step).prefix(limit)).map { photos[$0] }, bodies: bodies)
+    exit(0)
+}
 struct Outcome {
     let guideMoved: Bool
     var given: [(name: String, instruction: CoachInstruction)] = []
 }
 
 func evaluate(_ url: URL) async -> Outcome? {
-    guard let image = load(url), let reference = try? await AnalysisService.analyze(image) else { return nil }
+    guard let image = load(url), let reference = try? await AnalysisService.analyze(image, body: bodies[url.deletingPathExtension().lastPathComponent].flatMap(Body3D.init(values:))) else { return nil }
     let spec = reference.shotSpec.withSubjectBox(reference.subjectBox)
     func coach(_ placement: PoseGuidePlacement) -> LiveCoach {
         LiveCoach(spec: spec, referencePose: reference.poseSkeleton, liveAspect: spec.imageAspect, switchAfter: 1,
@@ -135,6 +141,7 @@ func evaluate(_ url: URL) async -> Outcome? {
 
 var results: [String: (total: Int, hit: Int)] = [:]
 var wrong: [String: [String: Int]] = [:]
+var ready: [String: Int] = [:]
 var moved = 0, tested = 0
 
 func record(_ outcome: Outcome?) {
@@ -145,6 +152,7 @@ func record(_ outcome: Outcome?) {
         guard let item = breaks.first(where: { $0.name == name }) else { continue }
         var row = results[name] ?? (0, 0)
         row.total += 1
+        if instruction.kind == .hold { ready[name, default: 0] += 1 }
         if item.expected.contains(instruction.kind) { row.hit += 1 }
         else { wrong[name, default: [:]][instruction.text, default: 0] += 1 }
         results[name] = row
@@ -163,7 +171,7 @@ await withTaskGroup(of: Outcome?.self) { group in
 print("\(tested) photos tested, \(moved) skipped because the guide could not be lined up")
 for item in breaks {
     guard let row = results[item.name] else { continue }
-    print("\(item.name): \(row.hit)/\(row.total) right")
+    print("\(item.name): \(row.hit)/\(row.total) right" + (item.expected == good ? ", \(ready[item.name] ?? 0) said take the shot" : ""))
     for (tip, count) in (wrong[item.name] ?? [:]).sorted(by: { $0.value > $1.value }).prefix(4) {
         print("    \(count)x \(tip)")
     }

@@ -3,6 +3,7 @@ import CoreML
 
 /// Reads the whole body from a photo on the phone, for photos that aren't in the library.
 /// Uses SAM 3D Body, the model behind the library's poses, or InstantHMR when that one is missing or won't fit.
+/// InstantHMR also reads the live camera, at about 15 ms a frame on an iPhone 18 Pro.
 /// Tools/ReferenceLibrary/large_body_model.py and body_model.py convert them.
 enum BodyReader {
     /// A person cut out of the photo. `frame` is where, normalized with a top-left origin.
@@ -15,8 +16,16 @@ enum BodyReader {
     private static let lock = NSLock()
     private static let small: MLModel? = {
         guard let url = Bundle.main.url(forResource: "BodyPose", withExtension: "mlmodelc") else { return nil }
-        return try? MLModel(contentsOf: url)
+        // The Neural Engine takes 28 s to prepare it after an install and 6 s after every launch, the GPU 7 s and 0.6 s.
+        let settings = MLModelConfiguration()
+        settings.computeUnits = .cpuAndGPU
+        return try? MLModel(contentsOf: url, configuration: settings)
     }()
+
+    /// Loads the small model, so the first live frame doesn't wait for it.
+    static func warmUp() {
+        Task.detached(priority: .utility) { _ = small }
+    }
 
     /// `photo` is upright. `person` is normalized with a top-left origin.
     static func read(_ photo: CIImage, person: CGRect, cutout: Cutout? = nil) -> Body3D? {
@@ -63,7 +72,7 @@ enum BodyReader {
         return Reading(output, crop)
     }
 
-    private static func quickly(_ photo: CIImage, person: CGRect) -> Body3D? {
+    static func quickly(_ photo: CIImage, person: CGRect) -> Body3D? {
         let width = photo.extent.width, height = photo.extent.height
         let size = max(person.width * width, person.height * height)
         guard size > 8, size.isFinite, let small else { return nil }

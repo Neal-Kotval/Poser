@@ -329,7 +329,7 @@ enum AnalysisService {
             let subject = (everyone.results ?? []).map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
                 .map { CGRect(x: $0.minX, y: 1 - $0.maxY, width: $0.width, height: $0.height) }
                 ?? main.flatMap { Pose2DReader.box(Pose2DReader.points($0)) }.map { $0.insetBy(dx: -$0.width * 0.1, dy: -$0.height * 0.1) }
-            var body = known ?? subject.flatMap { BodyReader.read(CIImage(cgImage: cgImage).oriented(orientation), person: $0, cutout: cutout) }
+            let body = known ?? subject.flatMap { BodyReader.read(CIImage(cgImage: cgImage).oriented(orientation), person: $0, cutout: cutout) }
             // Vision also finds passersby and faces on posters, so take whoever the body belongs to.
             func miss(_ person: VNHumanBodyPoseObservation) -> CGFloat {
                 let seen = Pose2DReader.points(person)
@@ -339,7 +339,6 @@ enum AnalysisService {
             let limit: CGFloat = known == nil ? 0.3 : 0.15
             let closest = (person.results ?? []).min { miss($0) < miss($1) }.flatMap { miss($0) < limit ? $0 : nil }
             let pose = body == nil ? main : closest
-            if let pose { body = body?.named(like: Pose2DReader.points(pose), aspect: uprightAspect) }
             // Decoding the photo another way finds joints that sat right at Vision's limit.
             let secondPass = VNDetectHumanBodyPoseRequest()
             if pose != nil, imageData != nil {
@@ -350,7 +349,7 @@ enum AnalysisService {
             }
             var poseSkeleton = pose.flatMap { PoseSkeleton.detected(from: $0, aspect: uprightAspect, second: second) }
             var torso = Pose2DReader.torso(pose.map(Pose2DReader.points) ?? [:])
-            if let known = known.flatMap({ _ in body }), PoseMatcher.compare(reference: poseSkeleton, live: poseSkeleton) == nil,
+            if let known, PoseMatcher.compare(reference: poseSkeleton, live: poseSkeleton) == nil,
                let skeleton = PoseSkeleton.normalized(known.visible.mapValues { CGPoint(x: $0.x * uprightAspect, y: $0.y) }) {
                 poseSkeleton = skeleton
                 torso = Pose2DReader.torso(known.visible)
@@ -411,6 +410,11 @@ enum AnalysisService {
             let outline = CGMutablePath()
             outline.addLines(between: estimate.spec.silhouette)
             estimate.spec.body = estimate.spec.silhouette.count < 3 ? body : body?.trimmed { outline.contains($0) }
+            if let body, let person = FrameMapping.boundingBox(of: estimate.spec.silhouette) ?? estimate.spec.subjectBox,
+               let quick = BodyReader.quickly(CIImage(cgImage: cgImage).oriented(orientation), person: person),
+               quick.miss(body.points, aspect: uprightAspect) < 0.3 {
+                estimate.spec.quickBody = quick
+            }
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)

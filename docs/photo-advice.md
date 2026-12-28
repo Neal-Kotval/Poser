@@ -1,20 +1,20 @@
 # How the photo advice works
 
-Poser measures the reference photo and the live camera the same way, compares them, and tells you the most useful thing to change. It uses Apple Vision, the phone's motion sensors, and rules in this repo. The finishing tip also uses Apple's on-device model. There is no custom trained model.
+Poser measures the reference photo and the live camera the same way, compares them, and tells you the most useful thing to change. It uses Apple Vision, the phone's motion sensors, two existing body models (SAM 3D Body and InstantHMR), and rules in this repo. The finishing tip also uses Apple's on-device model. There is no custom trained model.
 
 ## Live coach
 
 `LiveFrameAnalyzer` turns a camera frame into a `LiveReading`. `LiveCoach` compares readings with the reference's `ShotSpec` and returns one `CoachInstruction`, shown as an arrow or a short line.
 
-- It covers distance, phone height, tilt, level, framing, body turn, pose, face shadow, and scene light.
-- `PoseMatcher` compares limb angles. A score of 85 or more counts as close.
-- Moving or resizing the outline moves the target too.
+It covers distance, framing, level, body turn, phone height, pose, face shadow, and scene light. See [Live coaching](live-coaching.md) for the order, limits, and measurements.
 
 ## Scene matching
 
 `SceneMatcher` compares a scanned place with each reference: 60% on what Apple's image classifier sees in it, 40% on color and light. Labels for bundled photos are made ahead of time in `Poser/PinterestLibrary/scene-labels.json`. [Regenerate them](../Tools/ReferenceLibrary/README.md#scene-labels) when the photos change; a test fails if any are missing.
 
 ## After the shot
+
+No screen has shown these since the redesign. The code and its tests are still there.
 
 - `LocalShotCoach` gives up to three tips on pose, framing, light, and distance.
 - **Finishing tip:** when the pose scores 85 or more, `PhotoDetails` compares small details in both photos (looking at the camera, smiling, hands, props) and shows at most one pre-written line. It needs iOS 27 and Apple Intelligence. Without them, or if the model declines a photo, no tip appears.
@@ -27,7 +27,7 @@ These come from tests on a Mac or in the simulator, not from real shoots. Decemb
 
 | Part | Test | Result |
 | --- | --- | --- |
-| Live coach | 45 simulated shoots | 41 ended in a good shot, in about 9 to 10 seconds |
+| Live coach, before it used 3D bodies | 45 simulated shoots | 41 ended in a good shot, in about 9 to 10 seconds |
 | Scene matching | 160 photos of empty places, top 8 picks | 71% of picks fit the place (55% before labels); 4% of scans had no fitting pick (26% before) |
 | Finishing tip | 90 references not used for tuning | 96% of tips were right; 5% of near-identical shots got a tip they didn't need |
 

@@ -240,8 +240,12 @@ final class ShootStore: ObservableObject {
 
     static func matchScore(reference: UIImage, shot: UIImage) async -> Int? {
         guard let target = try? await AnalysisService.analyze(reference),
-              let live = try? await AnalysisService.analyze(shot),
-              target.poseSkeleton != nil, live.poseSkeleton != nil else { return nil }
+              let live = try? await AnalysisService.analyze(shot) else { return nil }
+        if let wanted = target.shotSpec.body, let body = live.shotSpec.body,
+           let match = PoseMatcher.compare(references: [BodyShape(wanted, aspect: target.shotSpec.imageAspect)],
+                                           live: BodyShape(body, aspect: live.shotSpec.imageAspect)) {
+            return match.score
+        }
         return PoseMatcher.compare(reference: target.poseSkeleton, live: live.poseSkeleton)?.score
     }
 

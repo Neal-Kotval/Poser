@@ -12,7 +12,10 @@ struct PoserApp: App {
     var body: some Scene {
         WindowGroup {
             HomeView()
-                .task { PoseBodyRenderer.warmUp() }
+                .task {
+                    PoseBodyRenderer.warmUp()
+                    BodyReader.warmUp()
+                }
                 .tint(.poserLink)
                 .modifier(AppearanceSetting())
         }

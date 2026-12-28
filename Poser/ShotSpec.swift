@@ -59,6 +59,8 @@ struct ShotSpec: Equatable {
     /// when the body runs past the edge.
     var torsoJoints: [PoseJoint: CGPoint] = [:]
     var body: Body3D? = nil
+    /// The same person read by the model the live camera uses. See `PoseMatcher.compare(references:live:seen:)`.
+    var quickBody: Body3D? = nil
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,

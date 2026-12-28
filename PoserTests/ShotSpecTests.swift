@@ -428,7 +428,8 @@ final class ShotSpecTests: XCTestCase {
 
     @MainActor func testAFigureShowsEvenWithTooLittleToCoachOn() throws {
         var spec = ShotSpec(source: .fallback, subjectBox: CGRect(x: 0.3, y: 0.1, width: 0.4, height: 0.8))
-        spec.body = Body3D(values: standing)
+        // Only the shoulders and up are in the photo.
+        spec.body = Body3D(values: standing)?.moved { CGPoint(x: $0.x, y: $0.y + 0.7) }
         let recipe = ShotRecipe.presets[0]
         let analysis = PhotoAnalysis(labels: [], subjectPoint: nil, hasPerson: true, poseSkeleton: nil, faceDistanceMeters: nil,
                                      subjectBox: spec.subjectBox, geometry: ShotGeometryEstimator.fallback(for: recipe), shotSpec: spec,

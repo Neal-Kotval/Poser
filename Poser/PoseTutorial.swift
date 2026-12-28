@@ -16,10 +16,12 @@ struct ReferenceStartingSetup {
 
 extension LiveCoach {
     /// The reference body, moved to where the guide is drawn.
-    var guideBody: Body3D? {
+    var guideBody: Body3D? { placed(spec.body) }
+
+    func placed(_ body: Body3D?) -> Body3D? {
         guard let targetBox, let box = FrameMapping.boundingBox(of: spec.silhouette) ?? spec.subjectBox,
               box.width > 0, box.height > 0 else { return nil }
-        return spec.body?.moved { point in
+        return body?.moved { point in
             CGPoint(x: targetBox.minX + (point.x - box.minX) / box.width * targetBox.width,
                     y: targetBox.minY + (point.y - box.minY) / box.height * targetBox.height)
         }

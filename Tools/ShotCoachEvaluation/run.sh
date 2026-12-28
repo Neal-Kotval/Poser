@@ -1,6 +1,9 @@
 #!/bin/sh
 # Usage: run.sh [photo count] [photo folder]
+#        run.sh pairs [photo count]
 set -e
+mode=
+if [ "$1" = pairs ]; then mode=pairs; set -- "${2:-400}"; fi
 cd "$(dirname "$0")/../.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
@@ -9,6 +12,8 @@ xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-ios26.0-macabi" -sdk
     -Fsystem "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/lib/swift" \
     -L "$sdk/System/iOSSupport/usr/lib/swift" \
     Poser/ShotCoach.swift Poser/ShotAnalysis.swift Poser/ShotSpec.swift Poser/ShotSpecEstimator.swift \
-    Poser/ShotGeometry.swift Poser/LiveCoach.swift Poser/PoseMatcher.swift Tools/ShotCoachEvaluation/main.swift \
+    Poser/ShotGeometry.swift Poser/LiveCoach.swift Poser/PoseMatcher.swift Poser/PoseBody.swift Poser/PoseTutorial.swift \
+    Poser/BodyReader.swift Poser/StickerCutout.swift Tools/ShotCoachEvaluation/stubs.swift Tools/ShotCoachEvaluation/pairs.swift Tools/ShotCoachEvaluation/main.swift \
     -o "$out/evaluate"
-"$out/evaluate" "${2:-Poser/PinterestLibrary/images}" "${1:-40}"
+xcrun coremlcompiler compile Poser/BodyPose.mlpackage "$out" --platform ios --deployment-target 26.0 > /dev/null
+"$out/evaluate" "${2:-Poser/PinterestLibrary/images}" "${1:-40}" $mode

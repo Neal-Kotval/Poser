@@ -12,7 +12,7 @@ Two people with one iPhone: someone who wants a photo like one they saw, and the
 
 ## Product Purpose
 
-Poser is a camera-first personal photography assistant with social-app ergonomics. It helps users discover or import reference photos, match poses to their real surroundings, follow live camera guidance (pose outline and one arrow or short instruction at a time), and review and save their recreations with a pose match score and a few tips.
+Poser is a camera-first personal photography assistant with social-app ergonomics. It helps users discover or import reference photos, match poses to their real surroundings, follow live camera guidance (a 3D pose figure and one short instruction at a time), and review and save their recreations with a pose match score and a few tips.
 
 ## Positioning
 
@@ -29,7 +29,7 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 
 - Bundled catalog of 816 curated solo Instagram-style Pinterest reference photos (`ReferenceCatalog`) with setting and pose tags, local text search, and scene matching.
 - Photo library import (up to 10 photos with review sheet) into a local inspiration library (`InspirationStore`) with edit/bulk-delete support.
-- Live camera with an adjustable pose outline (drag/pinch/snap), coach arrows, and thirds grid, then a side-by-side comparison with a pose score, up to three tips, and one optional finishing tip (iOS 27 with Apple Intelligence).
+- Live camera with a 3D pose figure, one short instruction at a time, and arrows for the limb to fix ([how it works](docs/live-coaching.md)). Tips after the shot and an optional finishing tip (iOS 27 with Apple Intelligence) are built but not shown on any screen since the redesign.
 - Must support Dynamic Type, Reduce Motion, Reduce Transparency fallbacks, and 44pt minimum touch targets. The redesign follows the system look, with a light and dark choice in Settings. The camera is always dark.
 - Reference asset rights are unverified (development-only bundled Pinterest references). Do not invent creator names or engagement numbers.
 

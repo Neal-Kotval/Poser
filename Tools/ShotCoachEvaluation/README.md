@@ -7,7 +7,12 @@ fits the problem. Unchanged and barely changed copies should get "take the shot"
 the photo".
 
 Run `Tools/ShotCoachEvaluation/run.sh [photo count] [photo folder]` on a Mac with Xcode. It uses the
-app's own source files and real Apple Vision, and defaults to 40 bundled references.
+app's own source files, real Apple Vision and the bundled body model, and defaults to 40 bundled references.
+
+Run `Tools/ShotCoachEvaluation/run.sh pairs [photo count]` to check the pose comparison on its own. It compares
+each library photo with a retake of itself and with the four closest poses, and scores the tips against the exact
+bodies in `bodies.json`. The older matcher that only uses Vision's joints is shown next to it. Results are in
+[Live coaching](../../docs/live-coaching.md#measured).
 
 Edited copies are easier than real shoots. Phone tilt and roll, movement between frames, and face
 shadow are not covered, so a good score does not show that guidance helps on location.
