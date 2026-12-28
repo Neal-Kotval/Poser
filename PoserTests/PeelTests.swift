@@ -25,6 +25,18 @@ final class PeelTests: XCTestCase {
         XCTAssertFalse(peel.isOff)
     }
 
+    func testTheLooseCornerIsWhereItCurlsAndNudgingNeverPeelsIt() {
+        var peel = peel()
+        XCTAssertEqual(peel.corner, CGPoint(x: 300, y: 500))
+        run(&peel, 1.5)
+        peel.nudge()
+        run(&peel, 0.08)
+        XCTAssertGreaterThan(peel.travel, Peel.rest + 20)
+        run(&peel, 1.5)
+        XCTAssertFalse(peel.isOff)
+        XCTAssertEqual(peel.travel, Peel.rest, accuracy: 1)
+    }
+
     func testAShortPullSticksBackDown() {
         var peel = peel()
         run(&peel, 1.5)
@@ -36,6 +48,25 @@ final class PeelTests: XCTestCase {
         run(&peel, 1.5)
         XCTAssertFalse(peel.isOff)
         XCTAssertEqual(peel.travel, Peel.rest, accuracy: 1)
+    }
+
+    func testAnActivePeelIgnoresSmallAdjustmentsButStillTurns() {
+        var peel = peel()
+        peel.drag = .init(100, 0)
+        run(&peel, 1)
+        let direction = peel.pull
+        let travel = peel.travel
+
+        for drag in [Peel.Point(102, 3), .init(97, -5), .init(104, 6)] {
+            peel.drag = drag
+            run(&peel, 0.3)
+            XCTAssertEqual(simd_distance(peel.pull, direction), 0, accuracy: 0.001)
+            XCTAssertEqual(peel.travel, travel, accuracy: 0.01)
+        }
+
+        peel.drag = .init(105, 35)
+        run(&peel, 0.4)
+        XCTAssertGreaterThan(peel.pull.y, 0.25)
     }
 
     func testALongPullComesOffAndLandsFlat() {

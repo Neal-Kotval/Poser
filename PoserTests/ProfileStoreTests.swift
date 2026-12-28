@@ -119,6 +119,48 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertNil(committed.reference(for: second))
     }
 
+    func testStickersArePlacedByHandAndFollowTheirPhoto() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ShootStore(folder: folder)
+        let first = try store.add(photo: sampleImage(), reference: sampleImage())
+        let second = try store.add(photo: sampleImage(), reference: sampleImage())
+        XCTAssertTrue(store.placed.isEmpty)
+
+        let spot = StickerPlacement(x: 90, y: 130, width: 100, height: 200, angle: 4)
+        try store.place(first.id, at: spot)
+        try store.place(second.id, at: spot)
+        try store.place(first.id, at: spot)
+        XCTAssertEqual(ShootStore(folder: folder).placed.map(\.id), [second.id, first.id])
+
+        try store.delete([first.id])
+        XCTAssertEqual(store.placed.map(\.id), [second.id])
+        try store.undoDeletion()
+        XCTAssertEqual(store.placed.map(\.id), [second.id, first.id])
+        try store.place(first.id, at: nil)
+        XCTAssertEqual(store.placed.map(\.id), [second.id])
+        XCTAssertEqual(store.shots.count, 2)
+    }
+
+    func testShotsSavedBeforeStickersCouldBePlacedStillOpen() throws {
+        let old = #"{"id":"\#(UUID().uuidString)","createdAt":0,"photoFilename":"a","referenceFilename":"b"}"#
+        XCTAssertNil(try JSONDecoder().decode(CompletedShot.self, from: Data(old.utf8)).placement)
+    }
+
+    func testNewStickersFindOpenSpotsAndStayOnThePage() {
+        var placed: [StickerPlacement] = []
+        for _ in 0..<7 { placed.append(.open(for: CGSize(width: 300, height: 600), among: placed)) }
+        XCTAssertEqual(placed.prefix(3).map(\.x), [76, 195, 314])
+        for (index, one) in placed.enumerated() {
+            for other in placed.dropFirst(index + 1) {
+                let shared = one.frame.intersection(other.frame)
+                XCTAssertLessThan(shared.isNull ? 0 : shared.width * shared.height, one.width * one.height * 0.3)
+            }
+        }
+        let lost = StickerPlacement(x: -300, y: -300, width: 100, height: 200, angle: 0).onPage()
+        XCTAssertTrue(lost.frame.intersects(CGRect(x: 0, y: 0, width: StickerPlacement.pageWidth, height: 400)))
+    }
+
     private func sampleImage() -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 24, height: 32)).image { context in
             UIColor.systemBlue.setFill()

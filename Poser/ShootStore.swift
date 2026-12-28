@@ -11,6 +11,8 @@ struct CompletedShot: Codable, Identifiable, Equatable {
     /// Which reference was recreated, so distinct poses can be counted.
     var referenceID: UUID?
     var isBest: Bool?
+    /// Where its sticker is on the profile. Nil until it is peeled and stuck there.
+    var placement: StickerPlacement?
     var poseID: UUID { referenceID ?? id }
 }
 
@@ -115,6 +117,17 @@ final class ShootStore: ObservableObject {
             updated[i].isBest = selected && updated[i].id == shot.id
         }
         try persist(updated)
+    }
+
+    /// Stickers on the profile, in the order they were stuck down.
+    var placed: [CompletedShot] {
+        shots.filter { $0.placement != nil }.sorted { ($0.placement?.order ?? 0) < ($1.placement?.order ?? 0) }
+    }
+
+    func place(_ shotID: UUID, at placement: StickerPlacement?) throws {
+        var placement = placement
+        placement?.order = (placed.last?.placement?.order ?? 0) + 1
+        try update(shotID) { $0.placement = placement }
     }
 
     private func persist(_ updated: [CompletedShot]) throws {

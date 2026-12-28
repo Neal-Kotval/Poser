@@ -68,7 +68,7 @@ See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `
 - **Pigeon:** a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist (with camera) on the welcome screen, looking around while a scan runs, pecking when nothing matches, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
 - **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
-- **Peel:** hold a cutout and its corner curls up, then send it as a sticker or save it. See `docs/peel-mockup.png`.
+- **Peel:** hold a cutout and its corner curls up. Pull it off, the photo drops away and the sticker lands in your hand over your own page. "Stick it" puts it down with a slap, then "Done". Sharing is a small button next to both.
 - **App icon:** the tourist pigeon on Sky, in `docs/app-icon/`. Dark uses the same art on Ink. Tinted uses a flat gray version without the white edge.
 
 ## Screens
@@ -105,6 +105,7 @@ See `docs/shoot-mockup.png`. For two people. Shooting alone is not part of launc
 See `docs/takes-mockup.png`. Shots save to Shots automatically, so nothing here is about saving.
 - **Take:** tall photo, close and grid top left, pose cutout top right, strip of takes, then delete, "Pick as best" and share. Swipe the photo or the strip.
 - **Suggestion:** "Closest to the pose" under the closest take only. No score. The person still chooses.
+- **Peeling from a take:** no button. The best take is a sticker with its bottom corner curled up, showing foil that moves with the phone. The corner lifts a few times on arrival. Pull it, or tap it to have it peeled. The line under the photo says "Pull the corner to peel" until someone has done it once. Holding any other take peels that one.
 - **Best take:** the white edge snaps around the person. That cutout is used in Shots. Until one is picked, Shots uses the closest take.
 - **Clear the rest:** the grid selects by tap or drag, then a red "Delete 5 takes", which says so if the best take is included. No confirmation, an "Undo" bar instead, which also brings back the best pick and order. The bar takes the delete button's place and nothing there opens the camera. If the take being viewed was deleted, Back shows the nearest one left. With four or fewer takes, two columns.
 
@@ -120,7 +121,7 @@ See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
 ## Profile, settings and search
 See `docs/profile-settings-mockup.png`. No account, bio, streak, counts, scores or milestones.
 - **Getting there:** the person's picture at the top right of Shots. No fourth tab.
-- **Profile:** picture, name, "Edit", then the sticker sheet: the best take of each pose in each outing. Saved poses live on Poses only. Share shows the whole sheet first, then sends it as a picture.
+- **Profile:** picture, name, "Edit", then the sticker page. It starts empty and only holds stickers the person peeled and stuck there. Move, resize and turn them freely, overlapping is fine, last one stuck is on top. Tapping one picks it up to move, share or remove. One sticker per photo, and deleting the photo removes it. Saved poses live on Poses only. Share shows the whole sheet first, then sends it as a picture.
 - **Edit:** name and picture only. The picture can be one of their stickers or a photo.
 - **Settings:** one page. Also save shots to Photos (off at first), Appearance (System, Light, Dark), shots on this phone, delete everything, how Poser works, send feedback, privacy policy, version.
 - **Delete everything:** asks first because there is no undo, and says what goes: shots, saved poses, name and picture, and recent searches. Photos already in the library stay.
