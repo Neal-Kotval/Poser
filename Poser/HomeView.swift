@@ -124,6 +124,7 @@ struct HomeView: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scenePhase) private var scenePhase
     @Namespace private var cameraTransition
+    @Namespace private var searchMorph
     @FocusState private var searchFocused: Bool
     @State private var visibleCards: Set<UUID> = []
     @State private var launch: Launch?
@@ -412,16 +413,19 @@ struct HomeView: View {
 
     private var poses: some View {
         VStack(spacing: 0) {
-            if searching {
-                searchScreen
-                    .transition(.opacity)
-            } else {
-                posesHeader
-                placeRail
-                ZStack {
-                    poseWall
-                        .transition(.asymmetric(insertion: (reduceMotion ? .opacity : .offset(y: 28).combined(with: .opacity)),
-                                                removal: .opacity.animation(.easeOut(duration: 0.1))))
+            ZStack(alignment: .top) {
+                if searching {
+                    searchField.transition(headerSwap)
+                } else {
+                    posesHeader.transition(headerSwap)
+                }
+            }
+            if !searching { placeRail.transition(.opacity.animation(.easeOut(duration: 0.1))) }
+            ZStack {
+                if searching {
+                    searchContent.transition(pageRise)
+                } else {
+                    poseWall.transition(pageRise)
                 }
             }
         }
@@ -435,12 +439,24 @@ struct HomeView: View {
         }
     }
 
+    /// The new page rises in while the old one gets out of the way.
+    private var pageRise: AnyTransition {
+        .asymmetric(insertion: reduceMotion ? .opacity : .offset(y: 28).combined(with: .opacity),
+                    removal: .opacity.animation(.easeOut(duration: 0.1)))
+    }
+
+    /// The old text is gone before the stretching field reaches it.
+    private var headerSwap: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18)), removal: .opacity.animation(.easeOut(duration: 0.08)))
+    }
+
     private var posesHeader: some View {
         HStack(spacing: 0) {
             Text("Poses")
                 .font(.poser(34, .bold))
                 .tracking(-0.7)
                 .accessibilityAddTraits(.isHeader)
+                .zIndex(1)
             if let art = Self.places.first(where: { $0.id == placeID })?.art {
                 Image(art)
                     .resizable()
@@ -456,9 +472,14 @@ struct HomeView: View {
             }
             Spacer(minLength: 4)
             Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { searching = true }
+                openSearch()
             } label: {
-                circle("search")
+                Icon(name: "search")
+                    .foregroundStyle(Color.poserInk)
+                    .matchedGeometryEffect(id: "searchIcon", in: searchMorph, properties: .position)
+                    .frame(width: 46, height: 46)
+                    .background { searchShape }
+                    .contentShape(Circle())
             }
             .buttonStyle(.poser)
             .accessibilityLabel("Search poses")
@@ -767,72 +788,116 @@ struct HomeView: View {
         }
     }
 
-    private var searchScreen: some View {
-        VStack(spacing: 0) {
+    /// The round search button stretches into the field, and shrinks back on Cancel.
+    private var searchShape: some View {
+        Capsule().fill(Color.poserTile)
+            .matchedGeometryEffect(id: reduceMotion ? "searchShape-\(searching)" : "searchShape", in: searchMorph)
+    }
+
+    private func openSearch() {
+        // Decoding these on the tap itself would hold up the results.
+        Task.detached(priority: .utility) {
+            for asset in ReferenceSearch.poseCategories.flatMap({ $0.references.prefix(6) }) { _ = asset.sticker }
+        }
+        withAnimation(reduceMotion ? .poserFade : .poserRise) { searching = true }
+        // Loading the keyboard blocks everything for a moment, so the field stretches first.
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            if searching { searchFocused = true }
+        }
+    }
+
+    private func closeSearch() {
+        searchFocused = false
+        withAnimation(reduceMotion ? .poserFade : .poserRise) {
+            searching = false
+            query = ""
+            searchAnchor = nil
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
             HStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    Icon(name: "search")
-                        .foregroundStyle(Color.poserSecondary)
-                        .accessibilityHidden(true)
-                    TextField("Search poses", text: $query)
-                        .font(.poser(17))
-                        .focused($searchFocused)
-                        .submitLabel(.search)
-                        .onSubmit { submitSearch(query) }
-                    if !query.isEmpty {
-                        Button {
-                            query = ""
-                            searchAnchor = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(Color.poserSecondary)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.poser)
-                        .accessibilityLabel("Clear search")
+                Icon(name: "search")
+                    .foregroundStyle(Color.poserSecondary)
+                    .matchedGeometryEffect(id: reduceMotion ? "searchIcon-field" : "searchIcon", in: searchMorph, properties: .position)
+                    .accessibilityHidden(true)
+                TextField("Search poses", text: $query)
+                    .font(.poser(17))
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .onSubmit { submitSearch(query) }
+                    .frame(minHeight: 46)
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchAnchor = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.poserSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.poser)
+                    .accessibilityLabel("Clear search")
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
                 }
-                .padding(.leading, 14)
-                .padding(.trailing, query.isEmpty ? 14 : 0)
-                .frame(minHeight: 46)
-                .background(Color.poserTile, in: Capsule())
-                Button("Cancel") {
-                    searchFocused = false
-                    searching = false
-                    query = ""
-                    searchAnchor = nil
-                }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, query.isEmpty ? 14 : 0)
+            .background { searchShape }
+            .contentShape(Capsule())
+            .onTapGesture { searchFocused = true }
+            .animation(.poserFade, value: query.isEmpty)
+            Button("Cancel", action: closeSearch)
                 .font(.poser(17, .semibold))
                 .foregroundStyle(Color.poserLink)
                 .frame(minWidth: 44, minHeight: 44)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 10)
-
-            ScrollView {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    searchBrowse
-                } else {
-                    let results = ReferenceSearch.poses(matching: query)
-                    if results.isEmpty {
-                        VStack(spacing: 8) {
-                            Text("No poses found").font(.poser(22, .semibold))
-                                .accessibilityAddTraits(.isHeader)
-                            Text("Try a place or a pose, like café or sitting.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(32)
-                    } else {
-                        wall(results.map { PoseTile(entry: .reference($0)) }, top: 48)
-                    }
-                }
-            }
-            .scrollPosition(id: $searchAnchor, anchor: .top)
-            .onChange(of: query) { searchAnchor = nil }
-            .scrollDismissesKeyboard(.interactively)
+                .buttonStyle(.poser)
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 10)
+    }
+
+    private var searchContent: some View {
+        let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let results = browsing ? [] : ReferenceSearch.poses(matching: query)
+        return ZStack(alignment: .top) {
+            if browsing {
+                ScrollView { searchBrowse }
+                    .transition(pageRise)
+            } else if results.isEmpty {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        Text("No poses found").font(.poser(22, .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Try a place or a pose, like café or sitting.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(32)
+                }
+                .transition(pageRise)
+            } else {
+                ScrollView {
+                    // Typing on only fades when the poses really change.
+                    ZStack(alignment: .top) {
+                        wall(results.map { PoseTile(entry: .reference($0)) }, top: 48)
+                            .id(results.map(\.id))
+                            .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
+                    }
+                    .animation(.poserFade, value: results.map(\.id))
+                }
+                .scrollPosition(id: $searchAnchor, anchor: .top)
+                .transition(pageRise)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(reduceMotion ? .poserFade : .poserRise, value: browsing)
+        .animation(reduceMotion ? .poserFade : .poserRise, value: results.isEmpty)
+        .onChange(of: query) { searchAnchor = nil }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var searchBrowse: some View {
@@ -864,6 +929,7 @@ struct HomeView: View {
                 }
                 .padding(.top, -12)
                 .padding(.bottom, 16)
+                .transition(.opacity)
             }
             Text("Browse by pose").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 11, alignment: .top), count: textSize.isAccessibilitySize ? 2 : 3), spacing: 18) {
@@ -889,6 +955,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
+        .animation(reduceMotion ? .poserFade : .poserRise, value: recent.isEmpty)
     }
 
     private func submitSearch(_ value: String) {
@@ -1666,7 +1733,7 @@ struct HomeView: View {
             do {
                 let (data, image) = try await readPhoto(photo)
                 guard !Task.isCancelled else { return }
-                let inspection = try? await ImportInspection.inspect(image, includeOutlines: quick)
+                let inspection = try? await ImportInspection.inspect(image, includeStickers: quick)
                 guard !Task.isCancelled, generation == inspiration.clearGeneration else { return }
                 let needsReview = quick || inspection?.people.count != 1 || inspection?.people.first?.topHalf == true
                 let item = try inspiration.add(inspection?.photo ?? image, source: .photoLibrary,
@@ -1721,7 +1788,7 @@ struct HomeView: View {
         defer { importBusy = false }
         do {
             let (data, image) = try await readPhoto(photo)
-            let result = try? await ImportInspection.inspect(image, includeOutlines: true)
+            let result = try? await ImportInspection.inspect(image, includeStickers: true)
             guard inspiration.pending.contains(where: { $0.id == previous.item.id }) else { return }
             let item = try inspiration.add(result?.photo ?? image, source: .photoLibrary, originalData: data,
                                            needsReview: true, replacing: previous.item)
@@ -1747,7 +1814,7 @@ struct HomeView: View {
         review = nil
         importBusy = true
         Task {
-            let result = try? await ImportInspection.inspect(photo, includeOutlines: true)
+            let result = try? await ImportInspection.inspect(photo, includeStickers: true)
             importBusy = false
             if showingReview {
                 review = Review(item: item, inspect: result, photo: result?.photo ?? photo, quick: false)
@@ -1835,66 +1902,40 @@ struct HomeView: View {
         let onSkip: () -> Void
 
         @State private var selected: Int?
+        @State private var textHeight: CGFloat = 27
+        @State private var buttonsHeight: CGFloat = 108
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var people: [ImportInspection.Person] { review.noModel ? [] : review.inspect?.people ?? [] }
         private var person: ImportInspection.Person? {
-            people.count == 1 ? people.first : people.first { $0.id == selected }
+            people.first { $0.id == selected } ?? people.max { $0.box.width * $0.box.height < $1.box.width * $1.box.height }
         }
 
         var body: some View {
             GeometryReader { geometry in
                 // Opened right after the photo picker, this screen can be told it has no safe area.
                 let top = max(geometry.safeAreaInsets.top, UIWindow.topInset)
+                let screen = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+                let room = max(185, screen - textHeight - buttonsHeight - 68)
+                let frame = photoFrame(in: CGSize(width: geometry.size.width, height: room))
+                let height = min(room, frame.height)
                 ScrollView {
-                    VStack(spacing: 22) {
-                        photo
-                            .frame(height: max(185, geometry.size.height + geometry.safeAreaInsets.top
-                                + geometry.safeAreaInsets.bottom - (people.isEmpty ? 306 : detail == nil && review.quick ? 204 : 264)))
-                        if people.isEmpty {
-                            PigeonView(.land, review.noModel || review.inspect == nil ? .peck : .look, height: 150)
-                                .padding(.top, -124)
-                        }
-                        VStack(spacing: 6) {
-                            Text(title)
-                                .font(.poser(22, .semibold))
-                                .accessibilityAddTraits(.isHeader)
-                            if let detail {
-                                Text(detail)
-                                    .font(.poser(17))
-                                    .foregroundStyle(Color.poserSecondary)
-                            }
-                        }
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-                        VStack(spacing: 10) {
-                            if people.isEmpty {
-                                replacementButton(primary: true)
-                                if review.quick {
-                                    Button("Find poses for this place", action: onScan)
-                                        .buttonStyle(ReviewButtonStyle(primary: false))
-                                        .disabled(importBusy)
-                                }
-                            } else {
-                                if let person {
-                                    Button(review.quick ? "Use this pose" : "Save this pose") { onAccept(person) }
-                                        .buttonStyle(ReviewButtonStyle(primary: true))
-                                        .disabled(importBusy)
-                                }
-                                replacementButton(primary: false)
-                            }
-                            if !review.quick {
-                                Button("Skip this one", action: onSkip)
-                                    .buttonStyle(ReviewButtonStyle(primary: false))
-                                    .disabled(importBusy)
-                            }
-                            if importBusy { ProgressView("Reading photo…").font(.poser(15)) }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 12)
+                    VStack(spacing: 0) {
+                        photo(frame)
+                            .frame(width: geometry.size.width, height: height, alignment: .topLeading)
+                            .background(Color.poserTile)
+                            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                        message
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+                            .padding(.top, 22)
+                            .padding(.bottom, 22 + room - height)
+                        buttons
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
+                            .padding(.bottom, 24)
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .ignoresSafeArea(edges: .top)
+                .ignoresSafeArea(edges: .vertical)
                 .overlay(alignment: .topLeading) {
                     Button(action: onClose) {
                         Icon(name: "close")
@@ -1905,16 +1946,83 @@ struct HomeView: View {
                     .buttonStyle(.poser)
                     .accessibilityLabel("Close photo review")
                     .padding(.leading, 16)
-                    .padding(.top, top + 9)
+                    .padding(.top, top - geometry.safeAreaInsets.top + 9)
                 }
             }
+        }
+
+        private var message: some View {
+            VStack(spacing: 6) {
+                if people.isEmpty {
+                    PigeonView(.land, review.noModel || review.inspect == nil ? .peck : .look, height: 150)
+                        .padding(.top, -124)
+                        .padding(.bottom, 16)
+                }
+                Text(title)
+                    .font(.poser(22, .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                // Keeps its line while switching between people, so nothing moves.
+                if let detail = detail ?? (people.contains(where: \.topHalf) ? " " : nil) {
+                    Text(detail)
+                        .font(.poser(17))
+                        .foregroundStyle(Color.poserSecondary)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 20)
+        }
+
+        private var buttons: some View {
+            VStack(spacing: 10) {
+                if let person {
+                    Button { onAccept(person) } label: {
+                        Text(review.quick ? "Use this pose" : "Save this pose")
+                            .opacity(importBusy ? 0 : 1)
+                            .overlay { if importBusy { ProgressView().tint(.white).accessibilityLabel("Reading photo") } }
+                    }
+                    .buttonStyle(ReviewButtonStyle(primary: true))
+                    .disabled(importBusy)
+                    if review.quick {
+                        replacementButton(primary: false)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 0) {
+                                replacementButton(primary: false).fixedSize()
+                                Spacer(minLength: 20)
+                                skipButton.fixedSize()
+                            }
+                            .padding(.horizontal, 12)
+                            VStack(spacing: 10) {
+                                replacementButton(primary: false)
+                                skipButton
+                            }
+                        }
+                    }
+                } else {
+                    replacementButton(primary: true)
+                    if review.quick {
+                        Button("Find poses for this place", action: onScan)
+                            .buttonStyle(ReviewButtonStyle(primary: false))
+                            .disabled(importBusy)
+                    } else {
+                        skipButton
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+
+        private var skipButton: some View {
+            Button("Skip this one", action: onSkip)
+                .buttonStyle(ReviewButtonStyle(primary: false))
+                .disabled(importBusy)
         }
 
         private var title: String {
             if review.inspect == nil { return "Couldn’t check this photo" }
             if review.noModel { return "Couldn’t make a 3D model" }
             if people.isEmpty { return "Couldn’t spot a pose" }
-            if person == nil { return "Tap the person to copy" }
+            if people.count > 1 { return "Tap the person to copy" }
             return person?.topHalf == true ? "Only the top half is showing" : "Got the pose"
         }
 
@@ -1924,66 +2032,77 @@ struct HomeView: View {
             }
             if review.noModel { return "This pose is a tricky one. A clearer photo with more of their body should work." }
             if people.isEmpty { return "We couldn’t find anyone to copy. Try a photo that shows more of the person." }
-            if person?.topHalf == true { return "You can still copy the head and arms." }
+            if person?.topHalf == true {
+                return people.count > 1 ? "Only their head and arms are showing." : "You can still copy the head and arms."
+            }
             return nil
         }
 
-        private var photo: some View {
-            GeometryReader { geometry in
-                let size = review.photo.size
-                let across = geometry.size.width / max(1, size.width), down = geometry.size.height / max(1, size.height)
-                let scale = people.count > 1 ? min(across, down) : max(across, down)
-                let width = size.width * scale
-                let height = size.height * scale
-                let focus = people.first?.box ?? CGRect(x: 0.5, y: 0.6, width: 0, height: 0)
-                let x = people.count > 1 ? 0 : min(max(0, width - geometry.size.width) / 2, max(-max(0, width - geometry.size.width) / 2, width * (0.5 - focus.midX)))
-                let y = people.count > 1 ? 0 : min(max(0, height - geometry.size.height) / 2, max(-max(0, height - geometry.size.height) / 2, height * (0.5 - focus.midY)))
-                ZStack {
-                    Color.poserTile
-                    ZStack {
-                        Image(uiImage: review.photo)
-                            .resizable().frame(width: width, height: height)
-                            .accessibilityLabel("Imported photo")
-                        if !people.isEmpty, review.inspect?.outlines.isEmpty == false { Color.black.opacity(0.42) }
-                        ForEach(people) { person in
-                            if let outline = review.inspect?.outlines[person.id] {
-                                Image(uiImage: outline).resizable()
-                                    .frame(width: width, height: height)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        if people.count > 1 {
-                            ForEach(people) { person in
-                                let targetWidth = max(44, person.box.width * width)
-                                let targetHeight = max(44, person.box.height * height)
-                                Button { selected = person.id } label: {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        if review.inspect?.outlines[person.id] == nil {
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .strokeBorder(.white, lineWidth: 2)
-                                        }
-                                        Image(systemName: selected == person.id ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 20, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 32, height: 32)
-                                            .background(selected == person.id ? Color.poserBlue : .black.opacity(0.5), in: Circle())
-                                    }
-                                    .frame(width: targetWidth, height: targetHeight)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.poser)
-                                .accessibilityLabel("Person \(person.id + 1)")
-                                .accessibilityAddTraits(selected == person.id ? [.isSelected] : [])
-                                .position(x: person.box.midX * width, y: person.box.midY * height)
-                            }
-                        }
-                    }
-                    .frame(width: width, height: height)
-                    .offset(x: x, y: y)
+        /// Where the whole photo goes so it fills `room`, or as much of it as keeps everyone in view.
+        private func photoFrame(in room: CGSize) -> CGRect {
+            let size = review.photo.size
+            let across = room.width / max(1, size.width), down = room.height / max(1, size.height)
+            let found = people.dropFirst().reduce(people.first?.box) { $0?.union($1.box) }
+            let focus = found?.insetBy(dx: -0.03, dy: -0.03) ?? CGRect(x: 0.5, y: 0.6, width: 0, height: 0)
+            let fill = max(across, down)
+            let scale = people.count > 1 ? max(across, min(fill, across / focus.width, down / focus.height)) : fill
+            let width = size.width * scale, height = size.height * scale
+            return CGRect(x: min(0, max(room.width - width, room.width / 2 - focus.midX * width)),
+                          y: min(0, max(room.height - height, room.height / 2 - focus.midY * height)), width: width, height: height)
+        }
+
+        private func photo(_ frame: CGRect) -> some View {
+            ZStack(alignment: .topLeading) {
+                Image(uiImage: review.photo).resizable()
+                    .accessibilityLabel("Imported photo")
+                if !people.isEmpty { Color.black.opacity(0.5) }
+                ForEach(people) { found in
+                    let chosen = found.id == person?.id
+                    let width = found.box.width * frame.width, height = found.box.height * frame.height
+                    figure(found, chosen: chosen, frame: frame)
+                        .frame(width: width, height: height)
+                        .accessibilityElement()
+                        .accessibilityLabel("Person \(found.id + 1)")
+                        .accessibilityAddTraits(people.count == 1 ? [] : chosen ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityAction { selected = found.id }
+                        .position(x: found.box.midX * frame.width, y: found.box.midY * frame.height)
+                        .zIndex(chosen ? 1 : 0)
                 }
-                .frame(width: geometry.size.width, height: geometry.size.height)
             }
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+            .frame(width: frame.width, height: frame.height)
+            .contentShape(Rectangle())
+            .onTapGesture { place in
+                let point = CGPoint(x: place.x / frame.width, y: place.y / frame.height)
+                // Boxes of people who touch overlap, so the tap goes to whoever it is most in the middle of.
+                func miss(_ box: CGRect) -> CGFloat { hypot((point.x - box.midX) / box.width, (point.y - box.midY) / box.height) }
+                guard !importBusy, let near = people.min(by: { miss($0.box) < miss($1.box) }), miss(near.box) < 0.8 else { return }
+                selected = near.id
+            }
+            .animation(reduceMotion ? .poserFade : .poserSlap, value: person?.id)
+            .sensoryFeedback(.selection, trigger: selected)
+            .offset(x: frame.minX, y: frame.minY)
+        }
+
+        /// The picked person is a sticker. Someone who couldn't be cut out stays lit, fading into the dimmed photo.
+        @ViewBuilder private func figure(_ found: ImportInspection.Person, chosen: Bool, frame: CGRect) -> some View {
+            let width = found.box.width * frame.width
+            if let sticker = review.inspect?.stickers[found.id] {
+                let scale = frame.width / sticker.source.width, place = sticker.frame
+                StickerArt(image: sticker.image, width: place.width * scale)
+                    .frame(width: place.width * scale, height: place.height * scale)
+                    .stickerShadow()
+                    .offset(x: place.midX * scale - found.box.midX * frame.width, y: place.midY * scale - found.box.midY * frame.height)
+                    .scaleEffect(chosen || reduceMotion ? 1 : 0.94)
+                    .opacity(chosen ? 1 : 0)
+            } else {
+                let height = found.box.height * frame.height, soft = min(width, height) * 0.12
+                Image(uiImage: review.photo).resizable()
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.width * (0.5 - found.box.midX), y: frame.height * (0.5 - found.box.midY))
+                    .frame(width: width + soft * 4, height: height + soft * 4)
+                    .mask { RoundedRectangle(cornerRadius: width * 0.4).padding(soft * 1.5).blur(radius: soft) }
+                    .opacity(chosen ? 1 : 0)
+            }
         }
 
         private func replacementButton(primary: Bool) -> some View {

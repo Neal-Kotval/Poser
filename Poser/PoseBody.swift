@@ -73,6 +73,34 @@ struct Body3D: Equatable {
         points.filter { (0...1).contains($0.value.x) && (0...1).contains($0.value.y) }
     }
 
+    /// How many meters `point` is from the skin, and below zero inside. Each limb counts as a tube about as thick as a person's.
+    func distance(to point: CGPoint, aspect: CGFloat) -> CGFloat {
+        func middle(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+        func joint(_ name: PoseJoint) -> CGPoint { points[name] ?? head }
+        let neck = middle(joint(.leftShoulder), joint(.rightShoulder)), hips = middle(joint(.leftHip), joint(.rightHip))
+        var nearest = CGFloat.infinity
+        func tube(_ a: CGPoint, _ b: CGPoint, _ radius: CGFloat) {
+            let x = (b.x - a.x) * aspect, y = b.y - a.y, length = x * x + y * y
+            let along = (point.x - a.x) * aspect * x + (point.y - a.y) * y
+            let share = length == 0 ? 0 : min(1, max(0, along / length))
+            nearest = min(nearest, hypot((point.x - a.x) * aspect - share * x, point.y - a.y - share * y) / pointsPerMeter - radius)
+        }
+        tube(head, head, 0.12)
+        tube(head, neck, 0.07)
+        tube(neck, hips, 0.15)
+        for (shoulder, elbow, wrist, hip, knee, ankle) in [
+            (PoseJoint.leftShoulder, PoseJoint.leftElbow, PoseJoint.leftWrist, PoseJoint.leftHip, PoseJoint.leftKnee, PoseJoint.leftAnkle),
+            (.rightShoulder, .rightElbow, .rightWrist, .rightHip, .rightKnee, .rightAnkle)
+        ] {
+            tube(joint(shoulder), joint(hip), 0.09)
+            tube(joint(shoulder), joint(elbow), 0.06)
+            tube(joint(elbow), joint(wrist), 0.05)
+            tube(joint(hip), joint(knee), 0.09)
+            tube(joint(knee), joint(ankle), 0.06)
+        }
+        return nearest
+    }
+
     /// How far off `seen` is on average, as a share of the body's size. Infinite when there is too little to compare.
     func miss(_ seen: [PoseJoint: CGPoint], aspect: CGFloat) -> CGFloat {
         let shared = points.filter { seen[$0.key] != nil }

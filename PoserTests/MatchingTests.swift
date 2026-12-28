@@ -182,7 +182,7 @@ final class MatchingTests: XCTestCase {
         XCTAssertEqual(results.map(\.id), expected.map(\.id))
     }
 
-    func testSearchingForAPlaceFindsWhatItsFilterShows() {
+    @MainActor func testSearchingForAPlaceFindsWhatItsFilterShows() {
         for (place, settings) in ReferenceCatalog.placeSettings {
             let shown = ReferenceCatalog.items.filter { settings.contains($0.setting ?? "") }
             XCTAssertFalse(shown.isEmpty, place)

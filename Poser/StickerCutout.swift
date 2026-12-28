@@ -18,7 +18,11 @@ struct StickerCutout {
         let size = photo.extent.size
         guard let mask = await SubjectMask.mask(for: photo, context: context, preferForeground: preferForeground),
               let subject = subjectBounds(mask, size: size, context: context) else { return nil }
+        return cut(subject, from: photo, mask: mask, context: context)
+    }
 
+    /// `subject` is where the mask is filled, in the photo's own coordinates.
+    static func cut(_ subject: CGRect, from photo: CIImage, mask: CIImage, context: CIContext) -> StickerCutout? {
         let radius = max(2, max(subject.width, subject.height) * edgeShare)
         let crop = subject.insetBy(dx: -radius - edgeRoom, dy: -radius - edgeRoom).integral
         let expanded = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: radius])
@@ -29,7 +33,7 @@ struct StickerCutout {
             kCIInputBackgroundImageKey: border, kCIInputMaskImageKey: mask
         ])
         guard let cgImage = context.createCGImage(result, from: crop) else { return nil }
-        let frame = CGRect(x: crop.minX, y: size.height - crop.maxY, width: crop.width, height: crop.height)
+        let frame = CGRect(x: crop.minX, y: photo.extent.height - crop.maxY, width: crop.width, height: crop.height)
         return StickerCutout(image: cgImage, frame: frame, photo: photo)
     }
 

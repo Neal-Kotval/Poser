@@ -32,8 +32,16 @@ enum ReferenceSearch {
                      pins: ["1057712662502407347", "528961918754021925", "865183778420689639", "832532681159169710", "596164069472652111", "890446157610396732", "751960469076714173"])
     ]
 
-    static func poses(matching query: String) -> [ReferenceAsset] {
+    @MainActor private static var last: (terms: [Substring], poses: [ReferenceAsset]) = ([], [])
+
+    /// Keeps the last answer, because the page asks again every time a card scrolls into view.
+    @MainActor static func poses(matching query: String) -> [ReferenceAsset] {
         let terms = ReferenceCatalog.searchTerms(query)
+        if terms != last.terms { last = (terms, find(terms, query: query)) }
+        return last.poses
+    }
+
+    private static func find(_ terms: [Substring], query: String) -> [ReferenceAsset] {
         guard !terms.isEmpty else { return [] }
         let labeled = poseCategories.filter { category in
             ([category.title] + category.aliases).contains { name in
@@ -94,11 +102,11 @@ struct ImportInspection {
     let photo: UIImage
     let people: [Person]
     let selections: [Int: UIImage]
-    let outlines: [Int: UIImage]
+    let stickers: [Int: Sticker]
 
-    private typealias Found = (box: CGRect, topHalf: Bool, points: [PoseJoint: CGPoint])
+    private typealias Found = (box: CGRect, topHalf: Bool, body: Body3D?)
 
-    static func inspect(_ image: UIImage, includeOutlines: Bool) async throws -> ImportInspection {
+    static func inspect(_ image: UIImage, includeStickers: Bool) async throws -> ImportInspection {
         try await Task.detached(priority: .userInitiated) {
             let normalized = image.resized(maxDimension: 1400)
             guard let pixels = normalized.cgImage else { throw InspirationStoreError.imageEncodingFailed }
@@ -106,48 +114,35 @@ struct ImportInspection {
             let detected = try posed(in: pixels, using: handler)
             var people = detected.enumerated().map { Person(id: $0.offset, box: $0.element.box, topHalf: $0.element.topHalf) }
             var selections: [Int: UIImage] = [:]
-            var outlines: [Int: UIImage] = [:]
-            if includeOutlines, !people.isEmpty {
-                let maskRequest = VNGenerateForegroundInstanceMaskRequest()
-                try? handler.perform([maskRequest])
-                if let masks = maskRequest.results?.first {
-                    let context = CIContext()
-                    var assigned: [Int: Int] = [:]
-                    for person in people.sorted(by: { $0.box.width * $0.box.height > $1.box.width * $1.box.height }) {
-                        if let instance = instance(in: masks, around: detected[person.id].points), !assigned.values.contains(instance) {
-                            assigned[person.id] = instance
-                        }
+            var stickers: [Int: Sticker] = [:]
+            if includeStickers, !people.isEmpty {
+                let context = CIContext()
+                let photo = CIImage(cgImage: pixels)
+                let masks = PersonMasks.make(for: detected.map(\.body), size: photo.extent.size, using: handler, context: context)
+                people = withoutStrays(people, cutOut: Set(masks.keys)).map { person in
+                    Person(id: person.id, box: masks[person.id]?.box ?? person.box, topHalf: person.topHalf)
+                }
+                for person in people {
+                    guard let mask = masks[person.id]?.image else { continue }
+                    let bounds = photo.extent
+                    let box = person.box
+                    let subject = CGRect(x: box.minX * bounds.width, y: (1 - box.maxY) * bounds.height,
+                                         width: box.width * bounds.width, height: box.height * bounds.height)
+                    if let made = StickerCutout.cut(subject, from: photo, mask: mask, context: context) {
+                        stickers[person.id] = Sticker(image: UIImage(cgImage: made.image), frame: made.frame, source: bounds.size)
                     }
-                    people = withoutStrays(people, cutOut: Set(assigned.keys))
-                    for person in people {
-                        guard let instance = assigned[person.id],
-                              let buffer = try? masks.generateMaskedImage(ofInstances: IndexSet(integer: instance),
-                                                                           from: handler, croppedToInstancesExtent: false)
-                        else { continue }
-                        let cutout = CIImage(cvPixelBuffer: buffer)
-                        let bounds = cutout.extent
-                        let expanded = cutout.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 5])
-                        let outline = CIFilter.blendWithAlphaMask()
-                        outline.inputImage = CIImage(color: .white).cropped(to: bounds)
-                        outline.backgroundImage = CIImage(color: .clear).cropped(to: bounds)
-                        outline.maskImage = expanded
-                        if let stroke = outline.outputImage,
-                           let output = context.createCGImage(cutout.composited(over: stroke), from: bounds) {
-                            outlines[person.id] = UIImage(cgImage: output)
-                        }
-                        if people.count > 1 {
-                            let box = person.box
-                            let crop = CGRect(x: box.minX * bounds.width, y: (1 - box.maxY) * bounds.height,
-                                              width: box.width * bounds.width, height: box.height * bounds.height)
-                            let background = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18)).cropped(to: bounds)
-                            if let output = context.createCGImage(cutout.composited(over: background), from: crop.integral) {
-                                selections[person.id] = UIImage(cgImage: output)
-                            }
+                    if people.count > 1 {
+                        let background = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18)).cropped(to: bounds)
+                        let alone = photo.applyingFilter("CIBlendWithMask", parameters: [
+                            kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: mask
+                        ])
+                        if let output = context.createCGImage(alone, from: subject.integral) {
+                            selections[person.id] = UIImage(cgImage: output)
                         }
                     }
                 }
             }
-            return ImportInspection(photo: normalized, people: people, selections: selections, outlines: outlines)
+            return ImportInspection(photo: normalized, people: people, selections: selections, stickers: stickers)
         }.value
     }
 
@@ -169,12 +164,12 @@ struct ImportInspection {
                              labeled: (labels.results ?? []).contains { $0.identifier == "people" && $0.confidence >= 0.35 })
         let found = spotted.sorted { $0.height > $1.height }.prefix(6).compactMap { box -> Found? in
             // Kept without a body, so the person is told the model failed and not that no one is there.
-            guard let body = BodyReader.read(CIImage(cgImage: pixels), person: box) else { return (box, false, [:]) }
+            guard let body = BodyReader.read(CIImage(cgImage: pixels), person: box) else { return (box, false, nil) }
             // The model draws a whole body even for a pair of legs, and then the head and shoulders end up outside the photo.
             let top = [body.head, body.points[.leftShoulder]!, body.points[.rightShoulder]!]
             guard top.filter(CGRect(x: 0, y: 0, width: 1, height: 1).contains).count >= 2 else { return nil }
             let legs = [PoseJoint.leftKnee, .rightKnee].contains { body.visible[$0].map(box.contains) == true }
-            return (box, !legs, body.visible)
+            return (box, !legs, body)
         }
         let tallest = found.map(\.box.height).max() ?? 0
         return found.filter { $0.box.height >= tallest * 0.5 }.sorted { $0.box.midX < $1.box.midX }
@@ -212,25 +207,6 @@ struct ImportInspection {
         }
     }
 
-    private static func instance(in observation: VNInstanceMaskObservation, around points: [PoseJoint: CGPoint]) -> Int? {
-        let mask = observation.instanceMask
-        guard CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return nil }
-        CVPixelBufferLockBaseAddress(mask, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
-        guard let address = CVPixelBufferGetBaseAddress(mask) else { return nil }
-        let width = CVPixelBufferGetWidth(mask)
-        let height = CVPixelBufferGetHeight(mask)
-        let stride = CVPixelBufferGetBytesPerRow(mask)
-        var votes: [Int: Int] = [:]
-        for point in points.values {
-            let x = min(width - 1, max(0, Int(point.x * CGFloat(width))))
-            let y = min(height - 1, max(0, Int(point.y * CGFloat(height))))
-            let label = Int(address.load(fromByteOffset: y * stride + x, as: UInt8.self))
-            if observation.allInstances.contains(label) { votes[label, default: 0] += 1 }
-        }
-        return votes.max { $0.value < $1.value }?.key
-    }
-
     func image(for person: Person) -> UIImage {
         if let selected = selections[person.id] { return selected }
         guard people.count > 1, let pixels = photo.cgImage else { return photo }
@@ -239,5 +215,105 @@ struct ImportInspection {
         let bounds = CGRect(x: person.box.minX * width, y: person.box.minY * height,
                             width: person.box.width * width, height: person.box.height * height)
         return pixels.cropping(to: bounds.integral).map { UIImage(cgImage: $0) } ?? photo
+    }
+}
+
+/// Cuts each person out on their own, even when they touch.
+enum PersonMasks {
+    private struct Labels {
+        let width: Int, height: Int, values: [UInt8]
+
+        init?(_ observation: VNInstanceMaskObservation?) {
+            guard let mask = observation?.instanceMask, CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8,
+                  CVPixelBufferLockBaseAddress(mask, .readOnly) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+            guard let address = CVPixelBufferGetBaseAddress(mask) else { return nil }
+            let columns = CVPixelBufferGetWidth(mask), stride = CVPixelBufferGetBytesPerRow(mask)
+            width = columns
+            height = CVPixelBufferGetHeight(mask)
+            values = (0..<height).flatMap { UnsafeRawBufferPointer(start: address + $0 * stride, count: columns) }
+        }
+
+        subscript(point: CGPoint) -> Int {
+            let x = min(width - 1, max(0, Int(point.x * CGFloat(width)))), y = min(height - 1, max(0, Int(point.y * CGFloat(height))))
+            return Int(values[y * width + x])
+        }
+
+        /// The instance most of the body is on.
+        func under(_ body: Body3D) -> Int? {
+            let points = body.visible.values
+            var votes: [Int: Int] = [:]
+            for point in points where self[point] > 0 { votes[self[point], default: 0] += 1 }
+            guard let best = votes.max(by: { $0.value < $1.value }), best.value * 2 >= points.count else { return nil }
+            return best.key
+        }
+    }
+
+    /// The lift has the crisp edges but keeps people who touch in one piece, so each part of it goes to the closest 3D body.
+    /// Vision's own person masks settle close calls, and stand in for someone the lift missed.
+    static func make(for bodies: [Body3D?], size: CGSize, using handler: VNImageRequestHandler,
+                     context: CIContext) -> [Int: (image: CIImage, box: CGRect)] {
+        let lift = VNGenerateForegroundInstanceMaskRequest(), persons = VNGeneratePersonInstanceMaskRequest()
+        for request in [lift, persons] { VisionRunner.perform(request, on: handler) }
+        let lifted = Labels(lift.results?.first), separate = Labels(persons.results?.first)
+        let extent = CGRect(origin: .zero, size: size)
+        let own = bodies.map { $0.flatMap { separate?.under($0) } }
+        let pieces = bodies.map { $0.flatMap { lifted?.under($0) } }
+        var made: [Int: (image: CIImage, box: CGRect)] = [:]
+        for (index, body) in bodies.enumerated() {
+            guard let body, let source = pieces[index] == nil ? persons.results?.first : lift.results?.first,
+                  let label = pieces[index] ?? own[index],
+                  let buffer = try? source.generateScaledMaskForImage(forInstances: IndexSet(integer: label), from: handler) else { continue }
+            var mask = fitted(CIImage(cvPixelBuffer: buffer), to: extent)
+            let others = bodies.indices.filter { $0 != index && pieces[index] != nil && pieces[$0] == pieces[index] }
+            if !others.isEmpty {
+                let rivals = others.map { (body: bodies[$0]!, label: own[$0]) }
+                let share = territory(of: (body, own[index]), against: rivals, size: size, separate: separate)
+                mask = mask.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: fitted(share, to: extent)])
+            }
+            if let box = bounds(of: mask, context: context) { made[index] = (mask, box) }
+        }
+        return made
+    }
+
+    /// White where this body is closer than everyone it shares a piece with.
+    private static func territory(of person: (body: Body3D, label: Int?), against rivals: [(body: Body3D, label: Int?)],
+                                  size: CGSize, separate: Labels?) -> CIImage {
+        let scale = 320 / max(size.width, size.height)
+        let width = max(1, Int(size.width * scale)), height = max(1, Int(size.height * scale))
+        let aspect = size.width / size.height
+        func cost(_ who: (body: Body3D, label: Int?), _ point: CGPoint, _ label: Int?) -> CGFloat {
+            max(-0.03, who.body.distance(to: point, aspect: aspect)) - (who.label != nil && who.label == label ? 0.1 : 0)
+        }
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let point = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width), y: (CGFloat(y) + 0.5) / CGFloat(height))
+                let label = separate?[point]
+                let mine = cost(person, point, label)
+                if rivals.allSatisfy({ mine <= cost($0, point, label) }) { pixels[y * width + x] = 255 }
+            }
+        }
+        return CIImage(bitmapData: Data(pixels), bytesPerRow: width, size: CGSize(width: width, height: height), format: .L8, colorSpace: nil)
+    }
+
+    private static func fitted(_ image: CIImage, to extent: CGRect) -> CIImage {
+        image.clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: extent.width / image.extent.width, y: extent.height / image.extent.height))
+            .cropped(to: extent)
+    }
+
+    private static func bounds(of mask: CIImage, context: CIContext) -> CGRect? {
+        let scale = 320 / max(mask.extent.width, mask.extent.height)
+        let width = max(1, Int(mask.extent.width * scale)), height = max(1, Int(mask.extent.height * scale))
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        context.render(fitted(mask, to: CGRect(x: 0, y: 0, width: width, height: height)), toBitmap: &pixels, rowBytes: width,
+                       bounds: CGRect(x: 0, y: 0, width: width, height: height), format: .R8, colorSpace: nil)
+        let filled = pixels.indices.filter { pixels[$0] > 127 }
+        guard let top = filled.first, let bottom = filled.last else { return nil }
+        let columns = filled.map { $0 % width }
+        let left = columns.min()!, right = columns.max()!
+        return CGRect(x: CGFloat(left) / CGFloat(width), y: CGFloat(top / width) / CGFloat(height),
+                      width: CGFloat(right - left + 1) / CGFloat(width), height: CGFloat(bottom / width - top / width + 1) / CGFloat(height))
     }
 }

@@ -74,6 +74,19 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertEqual(agreed(whole: [body, hugging], bodies: [body]).count, 2, "two people hugging")
     }
 
+    func testTouchingPeopleKeepTheirOwnLimbs() throws {
+        func standing(at x: Double, reaching wrist: Double) throws -> Body3D {
+            let points = [(x + 0.05, 0.3), (x - 0.05, 0.3), (x + 0.06, 0.42), ((x + wrist) / 2, 0.4), (x + 0.06, 0.52), (wrist, 0.5),
+                          (x + 0.03, 0.55), (x - 0.03, 0.55), (x + 0.03, 0.72), (x - 0.03, 0.72), (x + 0.03, 0.9), (x - 0.03, 0.9), (x, 0.2)]
+            return try XCTUnwrap(Body3D(values: points.flatMap { [$0.0, $0.1, 0] } + [0.45]))
+        }
+        let friend = try standing(at: 0.3, reaching: 0.24), reaching = try standing(at: 0.7, reaching: 0.4)
+        let hand = CGPoint(x: 0.42, y: 0.49), foot = CGPoint(x: 0.33, y: 0.88)
+        XCTAssertLessThan(reaching.distance(to: hand, aspect: 0.75), friend.distance(to: hand, aspect: 0.75), "a hand next to a friend's hip")
+        XCTAssertLessThan(friend.distance(to: foot, aspect: 0.75), 0, "inside the shin")
+        XCTAssertGreaterThan(reaching.distance(to: foot, aspect: 0.75), 0.3)
+    }
+
     @MainActor
     func testPhotoWithoutAModelGoesBackToReview() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
