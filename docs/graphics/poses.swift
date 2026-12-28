@@ -1,6 +1,6 @@
 // Draws the pigeon acting out each pose for Browse by pose, using the bird in pigeon.swift.
 // (sed '/^let ci = /,$d' docs/graphics/pigeon.swift; cat docs/graphics/poses.swift) > /tmp/poses.swift
-// swiftc -Ounchecked /tmp/poses.swift -o /tmp/poses && /tmp/poses Poser/Assets.xcassets
+// swiftc -Ounchecked /tmp/poses.swift -o /tmp/poses && /tmp/poses tiles Poser/Assets.xcassets
 func part(_ d: @escaping F, _ c: V) -> Part { Part(d: d, c: s(c), o: V(0,0,0), r: 0) }
 func leg(_ q: [V], _ toe: Float = 0) -> [Part] {
     let f = q.last! + V(0.07,0,0)
@@ -25,13 +25,11 @@ let ground = V(0,-0.94,0)
 func worn(_ o: [String: Float], _ parts: [Part]) -> [Part] {
     let v = stand.merging(o) { $1 }, rad = Float.pi / 180, hd = V(v["hx"]!, v["hy"]!, 0)
     let q = (simd_quatf(angle: v["nod"]! * rad, axis: V(0,0,1)) * simd_quatf(angle: -v["yaw"]! * rad, axis: V(0,1,0))).inverse
-    return bird(o) + parts.map { p in Part(d: { p.d(q.act($0 - hd)) }, c: { p.c(q.act($0 - hd)) }) }
+    return bird(o) + parts.map { p in Part(d: { p.d(q.act($0 - hd) / 1.13) * 1.13 }, c: { p.c(q.act($0 - hd) / 1.13) }) }
 }
 func lean(_ parts: [Part], _ c: V, z: Float = 0, x: Float = 0) -> [Part] { turn(parts, c, x: x, z: z) }
 let bucket = lean([part(u(0.05, cyl(V(0,0.33,0), 0.31, 0.25, 0.13, 0.06), cyl(V(0,0.22,0), 0.47, 0.33, 0.055, 0.03)), paper), part(cyl(V(0,0.285,0), 0.332, 0.318, 0.035, 0.01), sky)], V(0,0.2,0), z: 10)
 let beret = lean([part(ell(V(-0.03,0.33,0.04), V(0.37,0.12,0.37)), sky), part(cyl(V(-0.02,0.245,0), 0.30, 0.31, 0.04, 0.02), sky), part(cap(V(-0.03,0.42,0.04), V(-0.05,0.51,0.05), 0.026), sky)], V(0,0.2,0), z: 8, x: 12)
-let phones: [Part] = [part(path((0...16).map { let a = Float($0) / 16 * Float.pi; return V(-0.02, 0.02 + 0.41 * sin(a), 0.40 * cos(a)) }, 0.036, 0.036), paper)]
-    + [Float(-1), 1].flatMap { z in [part(ell(V(-0.02,0,0.38 * z), V(0.16,0.18,0.085)), paper), part(ell(V(-0.02,0,0.435 * z), V(0.105,0.12,0.055)), sky)] }
 let shades: [Part] = [Float(-1), 1].flatMap { z in
     [part(rot(box(V(0.285,0.07,0.215 * z), V(0.030,0.105,0.150), 0.030), V(0.285,0.07,0.215 * z), y: -40 * z), ink),
      part(cap(V(0.20,0.10,0.31 * z), V(-0.08,0.09,0.365 * z), 0.02), ink)] } + [part(cap(V(0.36,0.09,-0.10), V(0.36,0.09,0.10), 0.02), ink)]
@@ -45,15 +43,15 @@ let bits: [Part] = [(V(0.1,0.93,0.62), sky, 20), (V(0.1,1.12,0.35), deep, 65), (
 let door: [Part] = [part(box(V(-0.36,0.13,0.90), V(0.32,1.07,0.085), 0.05), paper), part(box(V(-0.40,0.13,-0.66), V(0.32,1.07,0.085), 0.05), paper),
     part(box(V(-0.40,1.22,0.12), V(0.37,0.085,0.90), 0.05), sky), part(box(V(-0.66,0.13,0.12), V(0.05,1.06,0.74), 0.03), ice),
     part(box(V(-0.60,0.84,0.12), V(0.03,0.20,0.48), 0.025), paper), part(ell(V(-0.54,-0.02,-0.42), V(0.07,0.07,0.07)), deep)]
-let sit: [String: Float] = ["noleg": 1, "tilt": 32, "hx": 0.08, "hy": 0.48, "nod": 16, "yaw": 26, "w1": 236, "w2": 236, "px": 0.0, "arc": 1]
-let tour: [String: Float] = ["noleg": 1, "tilt": 30, "hx": 0.12, "hy": 0.52, "nod": 8, "yaw": 11, "w1": 236, "w2": 236, "px": 0.02, "cam": 1]
-let cool: [String: Float] = ["noleg": 1, "tilt": 28, "hx": 0.12, "hy": 0.50, "nod": 8, "yaw": 13, "w1": 240, "w2": 240, "px": 0.04]
-let away: [String: Float] = ["tilt": 26, "hx": 0.14, "hy": 0.52, "nod": 6, "yaw": 58, "w1": 236, "w2": 236, "px": 0.12]
-let cafe: [String: Float] = ["tilt": 24, "hx": 0.16, "hy": 0.50, "nod": -4, "yaw": 11, "w1": 326, "w2": 205, "px": 0.20, "py": -0.14, "arc": 1]
-let jump: [String: Float] = ["noleg": 1, "tilt": 30, "hx": 0.12, "hy": 0.48, "nod": 16, "yaw": 22, "w1": 84, "w2": 84, "px": 0.0, "py": 0.02, "flap": 38, "arc": 1]
+let sit: [String: Float] = ["noleg": 1, "tilt": 32, "hx": 0.00, "hy": 0.38, "nod": 16, "yaw": 26, "w1": 236, "w2": 236, "px": 0.0, "arc": 1]
+let tour: [String: Float] = ["noleg": 1, "tilt": 30, "hx": 0.04, "hy": 0.42, "nod": 8, "yaw": 11, "w1": 236, "w2": 236, "px": 0.02]
+let cool: [String: Float] = ["noleg": 1, "tilt": 28, "hx": 0.04, "hy": 0.40, "nod": 8, "yaw": 13, "w1": 240, "w2": 240, "px": 0.04]
+let away: [String: Float] = ["tilt": 26, "hx": 0.06, "hy": 0.42, "nod": 6, "yaw": 58, "bare": 1, "w1": 236, "w2": 236, "px": 0.12]
+let cafe: [String: Float] = ["tilt": 24, "hx": 0.08, "hy": 0.40, "nod": -4, "yaw": 11, "bare": 1, "w1": 326, "w2": 205, "px": 0.20, "py": -0.14, "arc": 1]
+let jump: [String: Float] = ["noleg": 1, "tilt": 30, "hx": 0.04, "hy": 0.38, "nod": 16, "yaw": 22, "w1": 84, "w2": 84, "px": 0.0, "py": 0.02, "flap": 38, "arc": 1]
 let straw = V(0.66,-0.12,0.10)
 let scenes: [(String, Float, () -> [Part])] = [
-    ("sitting", -52, { worn(sit, phones + cheeks)
+    ("sitting", -52, { worn(sit, cheeks)
         + leg([V(0.16,-0.58,0.17), V(0.46,-0.58,0.17), V(0.50,-0.92,0.17)], 6) + leg([V(0.16,-0.58,-0.17), V(0.48,-0.56,-0.17), V(0.70,-0.76,-0.17)], 42)
         + [part(box(V(-0.12,-0.98,0), V(0.42,0.24,0.46), 0.09), paper), part(box(V(-0.12,-0.72,0), V(0.47,0.065,0.52), 0.055), sky)] }),
     ("standing", -56, { worn(tour, bucket) + leg([V(0.02,-0.56,0.18), V(0.16,-0.88,0.24)]) + leg([V(0.02,-0.56,-0.16), V(-0.02,-0.88,-0.16)]) }),

@@ -20,7 +20,6 @@ func prism(_ t: [SIMD2<Float>], _ z: Float, _ r: Float) -> F { let wind: Float =
 func arc(_ c: V, _ r: Float, _ a: Float, _ b: Float, _ n: Int = 14) -> [V] { (0...n).map { let t = (a + (b - a) * Float($0) / Float(n)) * .pi / 180; return c + V(cos(t), sin(t), 0) * r } }
 
 func ev(_ k: String, _ d: Float) -> Float { ProcessInfo.processInfo.environment[k].flatMap(Float.init) ?? d }
-let acc = ProcessInfo.processInfo.environment["ACC"] ?? ""
 var parts: [Part] = [], yaw: Float = 0, pitch: Float = 0, roll: Float = 0
 func add(_ d: @escaping F, _ c: V) { parts.append(Part(d: d, c: s(c))) }
 let A = CommandLine.arguments, name = A[1], flat = A[3] == "flat"
@@ -78,39 +77,6 @@ case "camera":
     add(box(V(-0.56,0.50,0), V(0.13,0.08,0.13), 0.06), sky)
     add(rot(cyl(V(0,-0.08,0.36), 0.42, 0.42, 0.13, 0.08), V(0,-0.08,0.36), x: 90), ice); add(ell(V(0,-0.08,0.48), V(0.29,0.29,0.10)), deep); add(ell(V(-0.09,0.02,0.565), V(0.07,0.07,0.03)), white)
     add(ell(V(0.60,0.24,0.31), V(0.085,0.085,0.05)), ice)
-case "pigeon", "pose", "peck", "back", "nap":
-    pitch = ev("PITCH", 7); yaw = ev("YAW", -40)
-    let pk = name == "peck", po = name == "pose", bk = name == "back", np = name == "nap"
-    let bc = V(-0.06,-0.20,0), tilt: Float = pk ? -14 : po ? 26 : 12
-    let hd = pk ? V(0.52,-0.28,0) : po ? V(0.20,0.50,0) : np ? V(0.22,0.24,0) : V(0.22,0.44,0)
-    let hy: Float = bk ? 118 : 0, hz: Float = pk ? -50 : po ? 14 : np ? -10 : 0
-    let q = simd_quatf(angle: hz * .pi / 180, axis: V(0,0,1)) * simd_quatf(angle: -hy * .pi / 180, axis: V(0,1,0))
-    func H(_ v: V) -> V { hd + q.act(v) }
-    let nk = simd_normalize(hd - bc), nd = simd_length(hd - bc)
-    parts.append(Part(d: u(0.26, rot(ell(bc, V(0.60,0.50,0.49)), bc, z: tilt), ell(hd, V(0.37,0.36,0.36))), c: { p in
-        let t = simd_dot(p - bc, nk) / nd; return t > 0.70 ? blue : t > 0.40 ? sky : pale }))
-    let ta = (tilt + 180) * Float.pi / 180, tc = bc + V(cos(ta), sin(ta), 0) * 0.66; add(rot(ell(tc, V(0.27,0.10,0.19)), tc, z: tilt), blue)
-    for z in [Float(-1), 1] {
-        let an: Float = po ? (z > 0 ? 128 : 104) : 190 + tilt, pv = po ? V(-0.02,0.0,0.40 * z) : bc + V(pk ? 0.14 : 0.20,0.09,0.42 * z), dv = V(cos(an * .pi / 180), sin(an * .pi / 180), 0), w = pv + dv * 0.32
-        parts.append(Part(d: rot(ell(w, V(0.40,0.255,0.14)), w, z: an - 180), c: { p in let t = simd_dot(p - pv, dv); return t > 0.40 && t < 0.51 ? deep : blue }))
-        if ev("BOTH", 0) == 0 && z != (bk ? -1 : 1) { } else if po || np { let sg: Float = po ? 1 : -1; add(path((0...10).map { let t = (20 + 14 * Float($0)) * .pi / 180; return H(simd_normalize(V(0.245 + 0.075 * cos(t), 0.05 + 0.075 * sin(t) * sg, 0.235 * z * (1 - 0.0 * t))) * 0.366) }, 0.026, 0.026), ink) }
-        else if acc == "lens" || acc == "shades" { }
-        else { add(ell(H(V(0.245,0.06,0.235 * z)), V(0.070,0.082,0.070)), ink); add(ell(H(V(0.290,0.095,0.258 * z)), V(0.026,0.026,0.026)), white) }
-        let lift = po && z > 0, fx: Float = 0.02, top = V(fx,-0.58,0.17 * z), f = np ? V(0.06,-0.70,0.17 * z) : lift ? V(0.44,-0.66,0.20) : V(fx + 0.02,-0.88,0.17 * z)
-        if lift { add(path([V(0.08,-0.50,0.17), V(0.28,-0.58,0.19), f], 0.062, 0.062), sky) } else if !np { add(cap(top, f, 0.062), sky) }
-        let fc = f + V(0.07, 0, 0); add(rot(ell(fc, V(0.17,0.065,0.12)), fc, z: lift ? 38 : 0), sky) }
-    add(cap(H(V(0.33,-0.05,0)), H(V(0.45,-0.09,0)), 0.075, 0.035), deep)
-    func disc(_ a: Float, _ y: Float, _ R: Float, _ r: V) -> F { let t = a * .pi / 180, n = V(cos(t), 0, sin(t)), k = V(-sin(t), 0, cos(t)), c = n * R + V(0, y, 0), e = ell(V(0,0,0), r); return { p in let v = q.inverse.act(p - hd) - c; return e(V(simd_dot(v, n), v.y, simd_dot(v, k))) } }
-    if acc == "lens" { for (R, w, d, c) in [(Float(0.335), Float(0.175), Float(0.07), white), (0.365, 0.138, 0.06, deep), (0.392, 0.092, 0.045, sky), (0.412, 0.050, 0.035, ink)] { add(disc(50, 0.07, R, V(d, w, w)), c) }
-        add(disc(43, 0.125, 0.435, V(0.022, 0.030, 0.030)), white) }
-    if acc == "shades" {
-        for g in [Float(-1), 1] { add(disc(40 * g, 0.07, 0.355, V(0.055, 0.125, 0.165)), ink); add(disc(33 * g, 0.115, 0.405, V(0.014, 0.022, 0.050)), white) }
-        add(cap(H(V(0.36,0.09,-0.09)), H(V(0.36,0.09,0.09)), 0.030), ink)
-        for g in [Float(-1), 1] { add(path((0...6).map { let t = (62 + 11 * Float($0)) * .pi / 180; return H(V(0.372 * cos(t), 0.10, 0.372 * sin(t) * g)) }, 0.028, 0.028), ink) } }
-    if acc == "tourist" { let c = bc + V(0.60,0.02,0)
-        add(u(0.04, box(c, V(0.13,0.17,0.25), 0.075), box(c + V(0,0.17,0), V(0.09,0.06,0.10), 0.04)), ice)
-        let l = c + V(0.14,-0.01,0); add(rot(cyl(l, 0.125, 0.125, 0.06, 0.03), l, z: 90), deep); add(ell(l + V(0.055,0,0), V(0.035,0.085,0.085)), sky); add(ell(l + V(0.085,0.03,0.03), V(0.015,0.022,0.022)), white)
-        for g in [Float(-1), 1] { add(path([c + V(-0.02,0.12,0.22 * g), bc + V(0.50,0.24,0.30 * g), bc + V(0.30,0.36,0.37 * g), bc + V(0.10,0.44,0.36 * g)], 0.030, 0.030), deep) } }
 default: fatalError()
 }
 func map(_ p: V) -> (Float, Int) { var d: Float = 9, k = 0; for (i, q) in parts.enumerated() { let e = q.d(p); if e < d { d = e; k = i } }; return (d, k) }

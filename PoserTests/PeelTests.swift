@@ -43,7 +43,7 @@ final class PeelTests: XCTestCase {
         XCTAssertEqual(peel.travel, Peel.rest, accuracy: 1)
         peel.drag = .init(-30, -60)
         run(&peel, 0.3)
-        XCTAssertGreaterThan(peel.travel, 90)
+        XCTAssertGreaterThan(peel.travel, 80)
         peel.letGo(predicted: .init(-32, -64))
         run(&peel, 1.5)
         XCTAssertFalse(peel.isOff)
@@ -52,21 +52,56 @@ final class PeelTests: XCTestCase {
 
     func testAnActivePeelIgnoresSmallAdjustmentsButStillTurns() {
         var peel = peel()
-        peel.drag = .init(100, 0)
+        peel.drag = .init(-100, 0)
         run(&peel, 1)
         let direction = peel.pull
         let travel = peel.travel
 
-        for drag in [Peel.Point(102, 3), .init(97, -5), .init(104, 6)] {
+        for drag in [Peel.Point(-102, 3), .init(-97, -5), .init(-104, 6)] {
             peel.drag = drag
             run(&peel, 0.3)
             XCTAssertEqual(simd_distance(peel.pull, direction), 0, accuracy: 0.001)
             XCTAssertEqual(peel.travel, travel, accuracy: 0.01)
         }
 
-        peel.drag = .init(105, 35)
+        peel.drag = .init(-105, -60)
         run(&peel, 0.4)
-        XCTAssertGreaterThan(peel.pull.y, 0.25)
+        XCTAssertLessThan(peel.pull.y, direction.y - 0.1)
+    }
+
+    func testAWobbleEarlyInThePullBarelyTurnsIt() {
+        var peel = peel()
+        peel.drag = Peel.restPull * 40
+        run(&peel, 0.4)
+        let direction = peel.pull
+        peel.drag = Peel.restPull * 40 + .init(14, -10)
+        run(&peel, 0.4)
+        XCTAssertGreaterThan(simd_dot(peel.pull, direction), 0.99)
+    }
+
+    func testThePeelFollowsTheFingerWithoutSteps() {
+        var peel = peel()
+        peel.drag = Peel.restPull * 120
+        run(&peel, 1)
+        var last = peel.travel
+        for length in stride(from: Float(120), through: 200, by: 1) {
+            peel.drag = Peel.restPull * length
+            run(&peel, 1 / 60)
+            XCTAssertLessThan(peel.travel - last, 1.6)
+            last = peel.travel
+        }
+        XCTAssertGreaterThan(last, 190)
+    }
+
+    func testAQuickFlickDoesNotPeelIt() {
+        var peel = peel()
+        run(&peel, 1)
+        peel.drag = Peel.restPull * 70
+        run(&peel, 0.1)
+        peel.letGo(predicted: Peel.restPull * 700)
+        run(&peel, 2)
+        XCTAssertFalse(peel.isOff)
+        XCTAssertEqual(peel.travel, Peel.rest, accuracy: 1)
     }
 
     func testALongPullComesOffAndLandsFlat() {
@@ -102,13 +137,46 @@ final class PeelTests: XCTestCase {
         XCTAssertTrue(peel.isSettled)
     }
 
-    func testItPeelsFromAnySide() {
-        for drag in [Peel.Point(200, 0), .init(0, 330), .init(-200, 0), -Peel.restPull * 300] {
+    func testPushingBackLaysTheCornerFlatInsteadOfPeelingAnotherSide() {
+        for drag in [Peel.Point(0, 45), .init(40, 0), .init(0, 300), .init(200, 0), -Peel.restPull * 300] {
+            var peel = peel()
+            run(&peel, 1.5)
+            peel.drag = drag
+            for _ in 0..<120 {
+                peel.step(1 / 240)
+                XCTAssertLessThan(peel.travel, Peel.rest + 5)
+                XCTAssertLessThan(peel.pull.y, 0)
+            }
+            peel.letGo(predicted: drag * 3)
+            run(&peel, 2)
+            XCTAssertFalse(peel.isOff)
+            XCTAssertEqual(peel.travel, Peel.rest, accuracy: 1)
+            XCTAssertGreaterThan(simd_dot(peel.pull, Peel.restPull), 0.999)
+        }
+    }
+
+    func testReversingMidPeelStaysOnTheSameCorner() {
+        var peel = peel()
+        peel.drag = Peel.restPull * 180
+        run(&peel, 0.5)
+        var last = peel.travel
+        for length in stride(from: Float(180), through: -60, by: -4) {
+            peel.drag = Peel.restPull * length + .init(6, 0)
+            run(&peel, 1 / 60)
+            XCTAssertGreaterThan(simd_dot(peel.pull, Peel.restPull), 0.9)
+            XCTAssertLessThanOrEqual(peel.travel, last + 0.5)
+            last = peel.travel
+        }
+        XCTAssertLessThan(last, Peel.rest)
+    }
+
+    func testTheHeldCornerStaysUnderTheFinger() {
+        for drag in [Peel.Point(-200, 0), .init(0, -300), .init(-150, -260)] {
             var peel = peel()
             peel.drag = drag
-            run(&peel, 0.4)
-            XCTAssertGreaterThan(simd_dot(peel.pull, simd_normalize(drag)), 0.95)
-            XCTAssertGreaterThan(peel.progress, 0.4)
+            run(&peel, 0.6)
+            let held = Peel.restPull * Peel.rest + drag * (1 - 20 / simd_length(drag))
+            XCTAssertLessThan(simd_distance(peel.pull * peel.travel, held), 12)
         }
     }
 }

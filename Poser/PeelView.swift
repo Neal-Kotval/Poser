@@ -2,7 +2,8 @@ import CoreMotion
 import MetalKit
 import SwiftUI
 
-/// How a sticker behaves while it is pulled: it follows the finger, sticks back down if let go early, and comes off past halfway.
+/// How a sticker behaves while it is pulled: it stays pinched at its loose corner, so the fold always sits between that corner and
+/// the finger. Pushing back lays it flat. It sticks back down if let go early, and comes off past halfway.
 struct Peel {
     typealias Point = SIMD2<Float>
 
@@ -11,12 +12,16 @@ struct Peel {
     static let restPull = simd_normalize(Point(-0.55, -0.83))
     private static let dragThreshold: Float = 20
     private static let adjustmentThreshold: Float = 8
-    private static let give: Float = 1.25
+    /// How far the fold can turn from the corner's own direction, in radians. A small lift can only turn a little.
+    private static let turnRange: (short: Float, long: Float) = (0.25, 1.3)
+    private static let fullTurnLength: Float = 200
 
     let edge: [Point]
     let stuck: CGRect
     let home: CGRect
     let photo: CGRect
+    /// The loose corner, which is the spot the finger holds.
+    private let grip: Point
     /// How far the corner stays lifted when no one is pulling.
     var restingTravel = rest
     var drag: Point?
@@ -37,6 +42,10 @@ struct Peel {
         self.stuck = stuck
         self.home = home
         self.photo = photo
+        let size = Point(Float(stuck.width), Float(stuck.height))
+        grip = edge.map { $0 * size }
+            .filter { photo.contains(CGPoint(x: stuck.minX + CGFloat($0.x), y: stuck.minY + CGFloat($0.y))) }
+            .min { simd_dot($0, Self.restPull) < simd_dot($1, Self.restPull) } ?? size / 2
     }
 
     private var frame: CGRect {
@@ -58,10 +67,10 @@ struct Peel {
         return low < high ? (low, high) : (0, 1)
     }
 
-    var progress: Float {
-        let span = span(stuck, visibleOnly: true)
-        return isOff ? 1 : min(1, travel / (span.high - span.low))
-    }
+    /// How far the corner has to go to lift everything that is still stuck.
+    private var reach: Float { max(1, span(stuck, visibleOnly: true).high - simd_dot(grip, pull)) }
+
+    var progress: Float { isOff ? 1 : min(1, travel / reach) }
 
     var isSettled: Bool {
         isOff && abs(fly - 1) < 0.001 && abs(flySpeed) < 0.01 && fold == 0
@@ -72,9 +81,8 @@ struct Peel {
         drag = nil
         steadyDrag = nil
         guard !isOff, let releasedDrag, simd_length(releasedDrag) > Self.dragThreshold else { return }
-        let span = span(stuck, visibleOnly: true), reach = span.high - span.low
         let ahead = travelTarget(for: predicted)
-        if travel > reach * 0.42 || (travel > reach * 0.14 && ahead > reach * 0.8) { pullOff() }
+        if travel > reach * 0.55 || (travel > reach * 0.35 && ahead > reach) { pullOff() }
     }
 
     mutating func pullOff() {
@@ -91,11 +99,7 @@ struct Peel {
 
     /// The tip of the curl at rest, which is where a finger goes to pull.
     var corner: CGPoint {
-        let size = Point(Float(stuck.width), Float(stuck.height))
-        let inside = edge.map { CGPoint(x: stuck.minX + CGFloat($0.x * size.x), y: stuck.minY + CGFloat($0.y * size.y)) }
-            .filter(photo.contains)
-        return inside.min { $0.x * CGFloat(Self.restPull.x) + $0.y * CGFloat(Self.restPull.y) < $1.x * CGFloat(Self.restPull.x) + $1.y * CGFloat(Self.restPull.y) }
-            ?? CGPoint(x: stuck.midX, y: stuck.midY)
+        CGPoint(x: stuck.minX + CGFloat(grip.x), y: stuck.minY + CGFloat(grip.y))
     }
 
     mutating func skipToOff() {
@@ -109,15 +113,13 @@ struct Peel {
         let minimumDrag = steadyDrag == nil ? Self.dragThreshold : Self.dragThreshold - Self.adjustmentThreshold
         if let drag, !pulling, simd_length(drag) > minimumDrag {
             let previous = steadyDrag ?? drag
-            let targetDrag = simd_distance(drag, previous) > Self.adjustmentThreshold ? drag : previous
+            let moved = drag - previous, distance = simd_length(moved)
+            let targetDrag = previous + moved * max(0, 1 - Self.adjustmentThreshold / max(distance, 0.001))
             steadyDrag = targetDrag
-            let heading = atan2(pull.y, pull.x)
-            let turn = (atan2(targetDrag.y, targetDrag.x) - heading).remainder(dividingBy: 2 * .pi)
-            let angle = heading + turn * (1 - exp(-time * 20))
-            pull = Point(cos(angle), sin(angle))
+            turn(toward: heading(for: targetDrag), by: 1 - exp(-time * 14))
             let before = travel
             let target = travelTarget(for: targetDrag)
-            travel += (target - travel) * (1 - exp(-time * 45))
+            travel += (target - travel) * (1 - exp(-time * 30))
             speed = max(0, (travel - before) / max(time, 0.001))
         } else if pulling {
             speed += time * 2600
@@ -126,17 +128,40 @@ struct Peel {
             steadyDrag = nil
             speed += ((restingTravel - travel) * 230 - speed * 19) * time
             travel = max(0, travel + speed * time)
+            turn(toward: 0, by: 1 - exp(-time * 10))
         }
 
-        let span = span(stuck, visibleOnly: true)
-        if pulling, travel >= span.high - span.low {
+        if pulling, travel >= reach {
             isOff = true
-            fold = (span.low + (travel + .pi * radius) / 2 - self.span(stuck, visibleOnly: false).low) / Float(stuck.width)
+            fold = (simd_dot(grip, pull) + (travel + .pi * radius) / 2 - self.span(stuck, visibleOnly: false).low) / Float(stuck.width)
         }
     }
 
+    /// Where the held corner is now, measured from where it was stuck.
+    private func held(_ translation: Point) -> Point {
+        let length = simd_length(translation)
+        return Self.restPull * restingTravel + translation * max(0, 1 - Self.dragThreshold / max(length, 0.001))
+    }
+
     private func travelTarget(for translation: Point) -> Float {
-        restingTravel + max(0, simd_dot(translation, pull) - Self.dragThreshold) * Self.give
+        max(0, simd_dot(held(translation), pull))
+    }
+
+    /// The angle away from the corner's own direction.
+    private func heading(for translation: Point) -> Float {
+        let held = held(translation), rest = Self.restPull
+        let along = simd_dot(held, rest), across = rest.x * held.y - rest.y * held.x
+        let range = Self.turnRange
+        let limit = range.short + (range.long - range.short) * min(1, max(0, along) / Self.fullTurnLength)
+        return min(limit, max(-limit, atan2(across, max(along, 0.001))))
+    }
+
+    private mutating func turn(toward target: Float, by amount: Float) {
+        let rest = Self.restPull
+        let now = atan2(rest.x * pull.y - rest.y * pull.x, simd_dot(rest, pull))
+        guard abs(target - now) > 0.0001 else { return }
+        let angle = now + (target - now) * amount
+        pull = rest * cos(angle) + Point(-rest.y, rest.x) * sin(angle)
     }
 
     private mutating func settle(_ time: Float) {
@@ -165,7 +190,7 @@ struct Peel {
             look.fold = span(frame, visibleOnly: false).low + distance
         } else {
             look.radius = radius
-            look.fold = span(stuck, visibleOnly: true).low + (travel + .pi * radius) / 2
+            look.fold = simd_dot(grip, pull) + (travel + .pi * radius) / 2
         }
         look.turn = Self.turn * fly
         look.lift = min(1, max(0, fly))
@@ -219,6 +244,7 @@ struct Peel {
     private var tilt = SIMD2<Float>(0, 0)
     private var last: CFTimeInterval = 0
     private var notch = 0
+    fileprivate private(set) var hasDrawn = false
 
     /// Cuts the person out and lays the sticker over them. Nil when there is no one to cut out.
     func load(_ url: URL, in frame: CGRect, top: CGFloat) async -> Sticker? {
@@ -236,6 +262,7 @@ struct Peel {
 
     func wake() {
         last = 0
+        hasDrawn = false
         view.isPaused = false
     }
 
@@ -276,6 +303,7 @@ struct Peel {
             notch = reached
         }
         ink.draw(peel.look(in: view.bounds.size, tilt: tilt), texture, into: pass, showing: drawable)
+        hasDrawn = true
         if peel.isSettled {
             stop()
             onSettled()
@@ -322,7 +350,7 @@ struct PulledSticker: Identifiable {
     var id: UUID { shot.id }
 }
 
-/// The best take is a sticker with one loose corner. Pulling the corner peels it, tapping it peels it for you.
+/// Turns the photo on screen into a sticker with one loose corner. Pulling the corner peels it.
 struct PeelCorner: View {
     let shot: CompletedShot
     let url: URL
@@ -353,9 +381,9 @@ struct PeelCorner: View {
                 }
                 PeelCanvas(stage: stage).allowsHitTesting(false)
                 Color.clear.contentShape(Rectangle())
-                    .frame(width: 110, height: 110)
-                    .onTapGesture(perform: pullOff)
-                    .highPriorityGesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                    .frame(width: 96, height: 96)
+                    .onTapGesture { stage.peel?.nudge() }
+                    .highPriorityGesture(DragGesture(minimumDistance: 10, coordinateSpace: .global)
                         .updating($touching) { _, touching, _ in touching = true }
                         .onChanged { stage.peel?.drag = SIMD2(Float($0.translation.width), Float($0.translation.height)) }
                         .onEnded { stage.peel?.letGo(predicted: SIMD2(Float($0.predictedEndTranslation.width), Float($0.predictedEndTranslation.height))) })
@@ -373,18 +401,26 @@ struct PeelCorner: View {
             // A cancelled drag never ends on its own, so the sticker would hang in the air.
             if !touching, let drag = stage.peel?.drag { stage.peel?.letGo(predicted: drag) }
         }
-        .task {
-            guard let made = await stage.load(url, in: frame, top: top), !Task.isCancelled else { return }
+        .task(id: size) {
+            // Coming from the camera, the first layout has no size yet and would clip the sticker away.
+            guard size.width > 0 else { return }
+            let made = await stage.load(url, in: frame, top: top)
+            guard !Task.isCancelled else { return }
+            guard let made else { onReady(false); return }
             let url = url
             photo = await Task.detached(priority: .userInitiated) { UIImage(contentsOfFile: url.path)?.preparingForDisplay() }.value
             guard !Task.isCancelled else { return }
             stage.onOff = { handOver(made) }
             stage.peel?.restingTravel = 66
             sticker = made
+            // Leaving the screen pauses the drawing, and coming back does not start it again.
+            stage.wake()
             onReady(true)
             // The drawn sticker has to cover the photo's before the gap goes underneath it.
-            try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled else { return }
+            repeat {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+            } while !stage.hasDrawn
             bare = true
             guard !reduceMotion else { return }
             stage.followMotion()
@@ -522,7 +558,7 @@ struct PeelView: View {
         .frame(width: frame.width, height: frame.height)
         .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
         .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 2)
+        .gesture(DragGesture(minimumDistance: 10)
             .onChanged { stage.peel?.drag = SIMD2(Float($0.translation.width), Float($0.translation.height)) }
             .onEnded { stage.peel?.letGo(predicted: SIMD2(Float($0.predictedEndTranslation.width), Float($0.predictedEndTranslation.height))) },
                  isEnabled: sticker != nil && !off)
@@ -541,7 +577,7 @@ struct PeelView: View {
         } else if !off, !alreadyPulled {
             VStack(spacing: 6) {
                 Text("Pull the sticker off").font(.poser(22, .semibold)).tracking(-0.4).accessibilityAddTraits(.isHeader)
-                Text("Drag it from any edge.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                Text("Pull up the loose corner.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
                 FilledAction("Peel it for me", quiet: true) {
                     if reduceMotion { skip() } else { stage.peel?.pullOff() }
                 }

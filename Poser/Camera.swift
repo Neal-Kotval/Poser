@@ -725,7 +725,7 @@ struct ShootView: View {
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 28) {
                     ForEach(swapOptions) { option in
-                        poseButton(option, width: nil, height: 206, showsTitle: false)
+                        poseButton(option)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -771,23 +771,22 @@ struct ShootView: View {
                     .frame(minHeight: 162, alignment: .top)
                 buttons("Scan again", action: scanAgain)
             } else {
-                Color.clear.frame(height: 324)
+                Color.clear.frame(height: 358)
             }
         }
         .overlay(alignment: .bottom) {
             if !isScanning, !matches.isEmpty {
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment: .bottom, spacing: 8) {
+                    LazyHStack(alignment: .bottom, spacing: 14) {
                         ForEach(Array(matches.compactMap { option(for: $0.id) }.enumerated()), id: \.element.id) { index, option in
-                            poseButton(option, width: 114, height: 344, showsTitle: true)
+                            photoButton(option)
                                 .offset(y: matchesShown || reduceMotion ? 0 : 380)
                                 .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: matchesShown)
                         }
                     }
                     .scrollTargetLayout()
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
                 }
+                .contentMargins(.horizontal, 20, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollIndicators(.hidden)
                 .scrollClipDisabled()
@@ -900,25 +899,33 @@ struct ShootView: View {
         return [current] + ids.compactMap { visited.insert($0).inserted ? option(for: $0) : nil }
     }
 
-    private func poseButton(_ option: PoseOption, width: CGFloat?, height: CGFloat, showsTitle: Bool) -> some View {
+    private func photoButton(_ option: PoseOption) -> some View {
         Button {
             guard let image = option.fullImage() else { return }
             select(PoseChoice(id: option.id, image: image))
         } label: {
-            VStack(spacing: 12) {
-                Group {
-                    if let preview = option.preview() {
-                        StickerView(image: preview, asset: ReferenceCatalog.asset(id: option.id))
-                    }
-                    else { Image(systemName: "photo").foregroundStyle(Color.poserSecondary) }
-                }
-                .frame(maxWidth: .infinity).frame(height: height, alignment: showsTitle ? .bottom : .center)
-                .padding(.horizontal, showsTitle ? -12 : 0)
-                if showsTitle {
-                    Text(option.title).font(.poser(15, .medium)).multilineTextAlignment(.center)
-                }
+            if let preview = option.preview() {
+                ReferencePhoto(image: preview, asset: ReferenceCatalog.asset(id: option.id))
+                    .frame(maxWidth: 300).frame(height: 300, alignment: .bottom)
+                    .contentShape(.rect)
             }
-            .frame(width: width)
+        }
+        .buttonStyle(.poser)
+        .accessibilityLabel(option.title)
+    }
+
+    private func poseButton(_ option: PoseOption) -> some View {
+        Button {
+            guard let image = option.fullImage() else { return }
+            select(PoseChoice(id: option.id, image: image))
+        } label: {
+            Group {
+                if let preview = option.preview() {
+                    StickerView(image: preview, asset: ReferenceCatalog.asset(id: option.id))
+                }
+                else { Image(systemName: "photo").foregroundStyle(Color.poserSecondary) }
+            }
+            .frame(maxWidth: .infinity).frame(height: 206)
             .contentShape(.rect)
             .overlay(alignment: .topTrailing) {
                 if pose?.id == option.id {

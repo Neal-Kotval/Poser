@@ -60,12 +60,12 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 
 **Matched.** The ring turns Blue, the figure clears and the text says "Looks good. Take the shot". The scene never dims, so it cannot look like a capture. The sticker effect is saved for after the shot.
 
-**Tab bar.** Poses, Scan, Shots. Hidden during scanning and shooting.
+**Tab bar.** Poses, Scan, Shots. Solid page color with a thin line on top, no blur or fade. Hidden during scanning and shooting.
 
 ## Graphics
-See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `docs/graphics/`.
+Files and renderers are in `docs/graphics/`: `render.swift` for the place objects, `pigeon.swift` for the pigeon's clips, stills and app icon, and `poses.swift` for the Browse by pose tiles. `docs/graphics-mockup.png` shows the older pigeon.
 - **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
-- **Pigeon:** a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist (with camera) on the welcome screen, looking around while a scan runs, pecking when nothing matches, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
+- **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, looking around while a scan runs, pecking when nothing matches, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
 - **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
 - **Peel:** hold a cutout and its corner curls up. Pull it off, the photo drops away and the sticker lands in your hand over your own page. "Stick it" puts it down with a slap, then "Done". Sharing is a small button next to both.
@@ -73,19 +73,21 @@ See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `
 
 ## Screens
 - **Scan:** the camera, one line, "Scan this place". Nothing drawn on the scene until the scan starts, then the pigeon looks around.
-- **Results:** the place on top, matching poses as large cutouts across the edge of the photo. Swipe for more. "Browse poses" is always offered too.
+- **Results:** the place on top, matching poses below it as whole, uncropped photos with the white edge around the person, so the two places can be compared. No labels. Swipe for more. "Browse poses" is always offered too.
 - **Poses:** place names, "Saved" first, then a two-column wall of pop-out cards. Tapping a pose opens the camera directly, with no detail page. The selected place is underlined and the next one is cut off at the edge, so it is clear the row scrolls. A small white bookmark on a dark circle at the top right of each card saves it, and works without camera access. Its 44 point area never opens the camera. In "Saved" the same button removes it, with "Undo".
 - **Camera:** close top left, pose cutout top right (tap to see it large), instruction below the photo, then takes, shutter and "Swap pose".
-- **Shots:** grouped by day, one cover per outing, like "2 poses, 5 takes". Today is larger. No scores.
+- **Shots:** grouped by day. Each day is one rounded block of covers, one per pose, with 2 point lines between them and every row filled edge to edge (3 across, or 2 when 3 leaves a gap). The number of takes sits on the photo, only when there is more than one. A day with one pose gets a wide photo placed so the person stays in it. Holding a photo lifts it in the same shape it has in the block. No scores.
 - **Outing:** shots less than about an hour apart, whatever the pose and even if the camera was closed in between. The hour is a starting guess to test. Uses the time and pose already saved with each shot. The cover is the best take of the first pose.
 - **Inside an outing:** one section per pose, each with the reference, its takes, its own best and "Shoot again". Going back to a pose adds to its section. An outing with one pose opens its takes directly. Deleting the last take of a pose removes its section, and "Undo" brings back the order and picks.
 
 ## First time opening
 `docs/onboarding-mockup.png` shows the older flow with one pose pick. No account and no tutorial.
 1. **Welcome:** a crowd of cutouts, "Copy a pose you like", "Get started".
-2. **Where do you take photos?** The five place objects, pick any number. The pigeon starts alone, and someone from each picked place joins it. "Next" appears after the first pick.
-3. **Tap poses you'd try:** the same people fly into a wall built from the picked places. Tap any number, then "Save 3 poses".
+2. **Where do you take photos?** The five place objects, pick any number. The pigeon starts alone, and someone from each picked place jumps out from behind its object to join it, while the others shuffle over. "Next" appears after the first pick.
+3. **Tap poses you'd try:** the same people fly onto their own photo cards, in a section per picked place with its name and object. Photos, not bare cutouts, so the place is clear. Tap any number, then "Save 3 poses".
 4. **Poses:** the picks fly into Saved. Picked places come first in the row, in the order they were tapped, and the app opens on the first one. Each place starts with the poses whose 3D bodies are closest to the picks.
+
+It is one pigeon the whole way: it lands on Welcome, flies to its spot on each page, takes a photo when a pose is tapped, stands at the bottom while the poses are scrolled, and flies off at the end.
 
 Both questions have "Skip". Only ask what visibly changes the app, so no name, age, goals or experience. The first tap on a pose then brings up:
 - **Camera access:** the chosen pose, one reason, "Continue", then the iOS prompt.
@@ -107,11 +109,13 @@ See `docs/shoot-mockup.png`. For two people. Shooting alone is not part of launc
 
 ## Looking through takes
 See `docs/takes-mockup.png`. Shots save to Shots automatically, so nothing here is about saving.
-- **Take:** tall photo, close and grid top left, pose cutout top right, strip of takes, then delete, "Pick as best" and share. Swipe the photo or the strip.
-- **Suggestion:** "Closest to the pose" under the closest take only, "Closest" on it in the grid. "Best" is only ever a pick the person made. No score. The person still chooses.
-- **Peeling from a take:** no button. The best take is a sticker with its bottom corner curled up, showing foil that moves with the phone. The corner lifts a few times on arrival. Pull it, or tap it to have it peeled. The line under the photo says "Pull the corner to peel" until someone has done it once. Holding any other take peels that one.
-- **Best take:** the white edge snaps around the person. That cutout is used in Shots. Until one is picked, Shots uses the closest take.
-- **Clear the rest:** the grid selects by tap or drag, then a red "Delete 5 takes", which says so if the best take is included. No confirmation, an "Undo" bar instead, which also brings back the best pick and order. The bar takes the delete button's place and nothing there opens the camera. If the take being viewed was deleted, Back shows the nearest one left. With four or fewer takes, two columns.
+- **Take:** tall photo, back and grid top left, pose cutout top right, strip of the whole day's takes with a gap between poses, then delete, peel, "Pick as best" and share. Swipe the photo or the strip. Tapping the photo hides the buttons over it.
+- **Going back:** the arrow and swiping the page away both land on Shots, and the photo shrinks into the cover of the pose being viewed.
+- **The day's grid:** the grid button opens every take from that day by pose, laid out like Shots. The best take leads across the full width, and two takes sit side by side. "Shoot again" is on each pose's line.
+- **Suggestion:** "Closest to the pose" under the closest take only, a small dot under it in the strip, "Closest" on it in the grid. "Best" is only ever a pick the person made. No score. The person still chooses.
+- **Peeling from a take:** photos stay plain until someone taps the peel button or holds the photo. Then the white edge snaps on with the bottom corner curled up, showing foil that moves with the phone, and the line under the photo says "Pull the corner to peel". The sticker stays pinched at that corner: the fold follows the finger from there, and pushing back lays it flat instead of lifting another side. Pull it past halfway to take it off; letting go sooner sticks it back down. The button turns into a close, and swiping to another take also puts the photo back.
+- **Best take:** a check on it in the strip. It is the pose's cover in Shots. Until one is picked, Shots uses the closest take.
+- **Clear the rest:** the grid selects by tap or drag, then a red "Delete 5 takes", which says so if the best take is included. No confirmation, an "Undo" bar instead, which also brings back the best pick and order. The bar takes the delete button's place and nothing there opens the camera. Black bars rise from the bottom and leave the same way. Swiping one down puts it away from wherever it was let go, a short pull springs back, and for deleted takes that makes it final. Deleting the take being viewed moves to the nearest one left, from the same pose if there is one.
 
 ## Using your own photo
 See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
@@ -127,7 +131,7 @@ See `docs/profile-settings-mockup.png`. No account, bio, streak, counts, scores 
 - **Getting there:** the person's picture at the top right of Shots. No fourth tab.
 - **Profile:** picture, name, "Edit", then the sticker page. It starts empty and only holds stickers the person peeled and stuck there. Move, resize and turn them freely, overlapping is fine, last one stuck is on top. Tapping one picks it up to move, share or remove. One sticker per photo, and deleting the photo removes it. Saved poses live on Poses only. Share shows the whole sheet first, then sends it as a picture.
 - **Edit:** name and picture only. The picture can be one of their stickers or a photo.
-- **Settings:** one page. Also save shots to Photos (off at first), Appearance (System, Light, Dark), shots on this phone, delete everything, how Poser works, send feedback, privacy policy, version.
+- **Settings:** one page. Also save shots to Photos (off at first), Appearance (System, Light, Dark), shots on this phone, sign out (back to Welcome, clears the first-run answers and keeps shots, saved poses and profile), delete everything, how Poser works, send feedback, privacy policy, version.
 - **Delete everything:** asks first because there is no undo, and says what goes: shots, saved poses, name and picture, and recent searches. Photos already in the library stay.
 - **Search:** recent searches, then poses by what the body is doing. Places stay on Poses. Needs every pose labeled.
 - **Wording:** say "sticker" in the app, not "cutout".

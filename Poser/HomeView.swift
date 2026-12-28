@@ -136,6 +136,8 @@ struct HomeView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var replacementPhotos: [PhotosPickerItem] = []
     @State private var importBusy = false
+    @State private var hold = CardHold()
+    @State private var shownCover: UUID?
     @State private var choosingPhotos = false
     @State private var importing: Task<Void, Never>?
     @State private var showingReview = false
@@ -147,9 +149,7 @@ struct HomeView: View {
     @State private var landed = false
     @State private var crowdShown = false
     @State private var welcomeShown = false
-    @State private var pigeonShown = false
-    @State private var pigeonLeft = false
-    @State private var pigeonLands = false
+    @State private var perch = Perch()
     @State private var stepShown = false
     @State private var pickedPoses: [String] = []
     @State private var permissionShown = false
@@ -225,7 +225,7 @@ struct HomeView: View {
             .allowsHitTesting(permission == nil)
             if let permission { permissionRationale(permission).transition(.opacity) }
             FlightLayer(flights: flights, landed: landed)
-            if pigeonLeft, let spot = frames["pigeon"] { leavingPigeon(from: spot) }
+            RoamingPigeon(perch: perch)
         }
         .sensoryFeedback(.impact(weight: .light), trigger: touchdown)
         .foregroundStyle(Color.poserInk)
@@ -262,17 +262,20 @@ struct HomeView: View {
                 camera(next)
             }
         }
-        .fullScreenCover(item: $openedShot, onDismiss: openQueuedLaunch) { link in
+        .fullScreenCover(item: $openedShot, onDismiss: { shownCover = nil; openQueuedLaunch() }) { link in
             ShotReviewView(shotID: link.id, fromCamera: false, onShoot: { pose in
                 openedShot = nil
                 afterReview = Launch(pose: pose)
-            }, onClose: { openedShot = nil })
-            .modifier(ZoomFrom(id: reduceMotion ? nil : link.id, namespace: cameraTransition))
+            }, onShow: { shownCover = $0 }, onClose: { openedShot = nil })
+            .modifier(ZoomFrom(id: reduceMotion ? nil : shownCover ?? link.id, namespace: cameraTransition))
         }
         .fullScreenCover(isPresented: $showingProfile) {
             ProfileSheet {
                 showingProfile = false
                 showPoses()
+            } onSignOut: {
+                restartIntro()
+                showingProfile = false
             }
         }
         .fullScreenCover(item: $peeledShot) { shot in
@@ -338,22 +341,24 @@ struct HomeView: View {
             }
         }
         .allowsHitTesting(!opening)
+        .closesHold($hold)
+        .onAppear(perform: WindowTouches.watch)
         .sensoryFeedback(.selection, trigger: destination)
         .sensoryFeedback(.selection, trigger: placeID)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if destination != .poses || !searchFocused {
                 VStack(spacing: 10) {
-                    if let notice { noticeBar(notice).transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)) }
+                    if let notice { noticeBar(notice).transition(.bar(reduceMotion)) }
                     if destination != .poses || !searching { tabBar }
                 }
-                .animation(.poserRise, value: notice?.id)
+                .animation(reduceMotion ? .poserFade : .poserRise, value: notice?.id)
             }
         }
     }
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            tabButton("Poses", icon: "poses", selected: destination == .poses, action: showPoses)
+            tabButton("Poses", icon: "pose", selected: destination == .poses, action: showPoses)
             tabButton("Scan", icon: "scan", selected: false) {
                 let denied = AVCaptureDevice.authorizationStatus(for: .video) == .denied
                 let previous = denied ? resumeScan ?? retainedReference(retainedScan)?.image : nil
@@ -367,13 +372,12 @@ struct HomeView: View {
         }
         .frame(maxWidth: 324)
         .frame(maxWidth: .infinity)
+        .padding(.top, 4)
         .padding(.bottom, -8)
         .background {
-            LinearGradient(stops: [.init(color: Color.poserPage.opacity(0), location: 0), .init(color: Color.poserPage, location: 0.28)],
-                           startPoint: .top, endPoint: .bottom)
-                .padding(.top, -18)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            Color.poserPage
+                .overlay(alignment: .top) { Color.poserLine.frame(height: 1) }
+                .ignoresSafeArea(edges: .bottom)
         }
     }
 
@@ -634,6 +638,7 @@ struct HomeView: View {
             .overlay {
                 if let image = tileImage(tile) {
                     Button {
+                        hold.release()
                         guard let full = tileImage(tile, full: true) else { return }
                         if isSaved { notice = nil }
                         addRecent(query)
@@ -643,18 +648,19 @@ struct HomeView: View {
                         PopoutCard(image: image, asset: asset(tile))
                             .contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
                     }
-                    .buttonStyle(.poser)
+                    .buttonStyle(PoserPressStyle(onPress: { hold.press(tile.id) }))
                     .accessibilityLabel("Try \(tile.title)")
                     .contextMenu {
                         Button(isSaved(tile) ? "Remove from Saved" : "Save pose",
-                               systemImage: isSaved(tile) ? "bookmark.slash" : "bookmark") { toggleSaved(tile) }
+                               image: isSaved(tile) ? .iconBookmarkOff : .iconBookmark) { toggleSaved(tile) }
                     }
                     .background {
                         // The camera grows from and shrinks back into this copy, so it lands on the same picture.
-                        // It also stays put under a held card, which iOS fades for a moment.
+                        // It hides under a held card, which iOS fades for a moment, or its edges would show through.
                         PopoutCard(image: image, asset: asset(tile))
                             .background(Color.poserTile)
                             .clipShape(RoundedRectangle(cornerRadius: 20))
+                            .opacity(hold.id == tile.id ? 0 : 1)
                             .matchedTransitionSource(id: tile.id, in: cameraTransition) { $0.clipShape(RoundedRectangle(cornerRadius: 20)) }
                     }
                     .scrollTransition(.interactive) { [reduceMotion] card, phase in
@@ -741,8 +747,10 @@ struct HomeView: View {
         .frame(minHeight: 52)
         .foregroundStyle(.white)
         .background(Color.poserToast, in: RoundedRectangle(cornerRadius: 26))
-        .padding(.horizontal, 20)
         .accessibilityElement(children: .contain)
+        .swipeAway { if notice?.id == item.id { notice = nil } }
+        .id(item.id)
+        .padding(.horizontal, 20)
         .task(id: item.id) {
             if item.actionTitle == "Undo" { return }
             try? await Task.sleep(for: .seconds(10))
@@ -968,7 +976,7 @@ struct HomeView: View {
         guard !sawWelcome, !crowdShown, !reduceMotion else {
             crowdShown = true
             welcomeShown = true
-            pigeonShown = true
+            perch.land(.idle)
             return
         }
         // The app is still growing out of its icon for the first moment, so wait until it can be seen.
@@ -978,8 +986,7 @@ struct HomeView: View {
         withAnimation(.poserRise.delay(0.35)) { welcomeShown = true }
         try? await Task.sleep(for: .milliseconds(450))
         guard !Task.isCancelled else { return }
-        pigeonLands = true
-        pigeonShown = true
+        perch.land(.land, .idle)
         try? await Task.sleep(for: .milliseconds(740))
         guard !Task.isCancelled else { return }
         touchdown += 1
@@ -989,13 +996,13 @@ struct HomeView: View {
     private func leaveWelcome() {
         guard intro == .welcome else { return }
         sawWelcome = true
-        pigeonLeft = pigeonShown && !reduceMotion
         advance(to: .places, with: Self.crowd.map(\.asset))
     }
 
     /// People already on screen fly to their spot on the next one, or off the side when they have none.
     private func advance(to next: Intro, with people: [ReferenceAsset]) {
         stepShown = false
+        perch.fly(to: next.rawValue, animated: !reduceMotion)
         guard !reduceMotion else {
             withAnimation(.poserFade) { intro = next }
             return
@@ -1011,7 +1018,7 @@ struct HomeView: View {
         Task {
             try? await Task.sleep(for: .milliseconds(50))
             for index in flights.indices {
-                guard next == .poses, let spot = frames["pick-\(flights[index].id)"] else { continue }
+                guard next == .poses, let spot = pickSpot(people.first { $0.assetName == flights[index].id }) else { continue }
                 flights[index].to = spot
                 flights[index].fades = false
             }
@@ -1020,21 +1027,7 @@ struct HomeView: View {
             stepShown = true
             try? await Task.sleep(for: .milliseconds(850))
             flights = []
-            pigeonLeft = false
         }
-    }
-
-    private func leavingPigeon(from spot: CGRect) -> some View {
-        GeometryReader { geometry in
-            let origin = geometry.frame(in: .global).origin
-            PigeonView(.land, height: spot.height, repeats: false, leaves: true)
-                .opacity(landed ? 0 : 1)
-                .animation(.easeIn(duration: 0.2).delay(0.45), value: landed)
-                .offset(x: spot.minX - origin.x - (landed ? 130 : 0), y: spot.minY - origin.y - (landed ? 380 : 0))
-                .animation(.easeIn(duration: 0.7), value: landed)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 
     private func isFlying(_ asset: ReferenceAsset) -> Bool { flights.contains { $0.id == asset.assetName } }
@@ -1055,17 +1048,8 @@ struct HomeView: View {
                         .offset(x: person.x * scale, y: person.y * scale)
                 }
             }
-            if pigeonShown {
-                Group {
-                    if pigeonLands {
-                        PigeonView(.land, .idle, height: 152 * scale)
-                    } else {
-                        PigeonView(.idle, height: 152 * scale)
-                    }
-                }
-                .tracked("pigeon", in: frames)
+            PerchSpot(page: Intro.welcome.rawValue, height: 152 * scale, perch: perch)
                 .offset(x: 120 * scale, y: 482 * scale)
-            }
         }
         .frame(width: 390 * scale, height: 632 * scale, alignment: .topLeading)
         .accessibilityHidden(true)
@@ -1123,7 +1107,12 @@ struct HomeView: View {
                         ForEach(Array(stride(from: 0, to: art.count, by: perRow)), id: \.self) { start in
                             HStack(spacing: 10) {
                                 ForEach(art[start..<min(start + perRow, art.count)], id: \.id) { place in
+                                    let index = art.firstIndex { $0.id == place.id } ?? 0
                                     placeButton(place.id, place.title, place.art ?? "", height: 84 * scale)
+                                        .opacity(stepShown ? 1 : 0)
+                                        .offset(y: stepShown || reduceMotion ? 0 : -44)
+                                        .rotationEffect(.degrees(stepShown || reduceMotion ? 0 : index.isMultiple(of: 2) ? -12 : 12))
+                                        .animation(reduceMotion ? nil : .poserHop.delay(0.1 + Double(index) * 0.09), value: stepShown)
                                         .frame(maxWidth: (geometry.size.width - 60) / CGFloat(perRow))
                                 }
                             }
@@ -1131,7 +1120,6 @@ struct HomeView: View {
                         }
                     }
                     .padding(.top, 26)
-                    .rises(stepShown)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
@@ -1142,14 +1130,17 @@ struct HomeView: View {
             introButton("Next", shown: !favoritePlaces.isEmpty) { leavePlaces(skipping: false) }
         }
         .animation(reduceMotion ? nil : .poserRise, value: stepShown)
-        .onAppear { if flights.isEmpty { stepShown = true } }
+        .onAppear {
+            perch.fly(to: intro.rawValue, animated: false)
+            if flights.isEmpty { stepShown = true }
+        }
     }
 
     private func placeButton(_ id: String, _ title: String, _ art: String, height: CGFloat) -> some View {
         let picked = favoritePlaces.contains(id)
         return Button {
             touchdown += 1
-            withAnimation(reduceMotion ? .poserFade : .poserSlap) {
+            withAnimation(reduceMotion ? .poserFade : .poserHop) {
                 pickedPlaces = (picked ? favoritePlaces.filter { $0 != id } : favoritePlaces + [id]).joined(separator: ",")
             }
         } label: {
@@ -1160,6 +1151,8 @@ struct HomeView: View {
                     .overlay(alignment: .bottomTrailing) { if picked { pickMark } }
                     .scaleEffect(picked && !reduceMotion ? 1.07 : 1, anchor: .bottom)
                     .rotationEffect(.degrees(picked && !reduceMotion ? -5 : 0))
+                    .hops(16, when: picked)
+                    .tracked("object-\(id)", in: frames)
                 Text(title)
                     .font(.poser(17, picked ? .semibold : .medium))
                     .foregroundStyle(picked ? Color.poserLink : Color.poserSecondary)
@@ -1172,7 +1165,7 @@ struct HomeView: View {
         .accessibilityAddTraits(picked ? [.isSelected] : [])
     }
 
-    /// Someone from each picked place walks in and the pigeon makes room for them.
+    /// Someone from each picked place jumps out from behind its object, and the others make room for them.
     private func placeCrowd(width: CGFloat, height: CGFloat) -> some View {
         let people = favoritePlaces.compactMap { Self.introPoses[$0]?.first }.compactMap { asset in
             asset.sticker.map { sticker -> (asset: ReferenceAsset, image: UIImage, size: CGSize) in
@@ -1184,21 +1177,27 @@ struct HomeView: View {
         let pigeon = height * 0.46
         let total = people.reduce(pigeon * 0.75) { $0 + $1.size.width }
         let spacing = people.isEmpty ? 0 : min(-6, (width - total) / CGFloat(people.count))
+        let left = (width - total - spacing * CGFloat(people.count)) / 2
         return HStack(alignment: .bottom, spacing: spacing) {
-            ForEach(people, id: \.asset.id) { person in
+            ForEach(Array(people.enumerated()), id: \.element.asset.id) { index, person in
+                let middle = people[..<index].reduce(left + person.size.width / 2) { $0 + $1.size.width + spacing }
                 Image(uiImage: person.image).resizable().interpolation(.high)
                     .stickerShadow()
                     .frame(width: person.size.width, height: person.size.height)
                     .tracked("crowd-\(person.asset.assetName)", in: frames)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 1.16).combined(with: .opacity))
+                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition(JumpFrom(start: jumpStart(index, to: middle))))
             }
-            Group {
-                if stepShown, !pigeonLeft { PigeonView(.land, .look, .idle, height: pigeon) } else { Color.clear.frame(width: pigeon * 0.75, height: pigeon) }
-            }
-            .zIndex(1)
+            PerchSpot(page: Intro.places.rawValue, height: pigeon, perch: perch, hopping: true)
         }
         .frame(width: width, height: height, alignment: .bottom)
+        .tracked("crowd", in: frames)
         .accessibilityHidden(true)
+    }
+
+    private func jumpStart(_ index: Int, to middle: CGFloat) -> CGSize {
+        guard favoritePlaces.indices.contains(index), let crowd = frames["crowd"],
+              let object = frames["object-\(favoritePlaces[index])"] else { return CGSize(width: 0, height: 60) }
+        return CGSize(width: object.midX - crowd.minX - middle, height: object.maxY - crowd.maxY)
     }
 
     private func leavePlaces(skipping: Bool) {
@@ -1208,72 +1207,104 @@ struct HomeView: View {
         advance(to: .poses, with: people)
     }
 
-    /// Takes turns between the picked places, so each one shows up near the top.
-    private var introChoices: [ReferenceAsset] {
-        let places = favoritePlaces.isEmpty ? Self.places.map(\.id) : favoritePlaces
-        let groups = places.compactMap { Self.introPoses[$0] }
-        let turns = (0..<9).flatMap { turn in groups.compactMap { $0.indices.contains(turn) ? $0[turn] : nil } }
-        return Array(turns.prefix(max(12, groups.count * 3)))
-    }
-
-    private var introChoicesText: String {
-        let names = ["cafe": "cafés", "street": "streets", "stairs": "steps", "grass": "grass", "water": "water"]
-        let picked = favoritePlaces.compactMap { names[$0] }
-        return picked.isEmpty ? "A few from all over." : "A few for \(picked.formatted(.list(type: .and)))."
+    /// A row or more of poses for each picked place, or one row for every place.
+    private var introChoices: [(id: String, title: String, art: String, poses: [ReferenceAsset])] {
+        let ids = favoritePlaces.isEmpty ? Self.places.map(\.id) : favoritePlaces
+        let count = switch favoritePlaces.count { case 1: 9; case 2: 6; default: 3 }
+        return ids.compactMap { id in
+            guard let place = Self.places.first(where: { $0.id == id }), let art = place.art, let poses = Self.introPoses[id] else { return nil }
+            return (id, place.title, art, Array(poses.prefix(count)))
+        }
     }
 
     private var posesIntro: some View {
-        GeometryReader { geometry in
-            let columns = textSize.isAccessibilitySize ? 2 : 3
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    introHeader("Tap poses you’d try", introChoicesText) { finishIntro([]) }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 22) {
-                        ForEach(introChoices) { poseChoice($0, height: min(190, (geometry.size.height + geometry.safeAreaInsets.bottom) * 0.25)) }
+        let columns = textSize.isAccessibilitySize ? 2 : 3
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                introHeader("Tap poses you’d try", "They go in Saved.") { finishIntro([]) }
+                ForEach(introChoices, id: \.id) { place in
+                    VStack(alignment: .leading, spacing: 30) {
+                        HStack(spacing: 10) {
+                            Text(place.title).font(.poser(20, .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Image(place.art).resizable().scaledToFit()
+                                .frame(height: 34)
+                                .rotationEffect(.degrees(-4))
+                                .stickerShadow()
+                                .accessibilityHidden(true)
+                        }
+                        .rises(stepShown)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .bottomTrailing) {
+                            if place.id == introChoices.first?.id {
+                                PerchSpot(page: Intro.poses.rawValue, height: 72, perch: perch).padding(.trailing, 10)
+                            }
+                        }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 38) {
+                            ForEach(place.poses) { poseChoice($0) }
+                        }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 84)
+        }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 60 } action: { _, scrolled in
+            guard intro == .poses else { return }
+            perch.fly(to: scrolled ? "low" : Intro.poses.rawValue, animated: !reduceMotion)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            PerchSpot(page: "low", height: 72, perch: perch).padding(.trailing, 30)
         }
         .safeAreaInset(edge: .bottom) {
             if !pickedPoses.isEmpty {
                 introButton(pickedPoses.count == 1 ? "Save 1 pose" : "Save \(pickedPoses.count) poses", shown: true) {
-                    finishIntro(introChoices.filter { pickedPoses.contains($0.assetName) })
+                    finishIntro(introChoices.flatMap(\.poses).filter { pickedPoses.contains($0.assetName) })
                 }
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? nil : .poserRise, value: stepShown)
-        .onAppear { if flights.isEmpty { stepShown = true } }
+        .onAppear {
+            perch.fly(to: intro.rawValue, animated: false)
+            if flights.isEmpty { stepShown = true }
+        }
     }
 
-    private func poseChoice(_ asset: ReferenceAsset, height: CGFloat) -> some View {
+    private func poseChoice(_ asset: ReferenceAsset) -> some View {
         let picked = pickedPoses.contains(asset.assetName)
         return Button {
             touchdown += 1
             withAnimation(reduceMotion ? .poserFade : .poserSlap) {
                 if picked { pickedPoses.removeAll { $0 == asset.assetName } } else { pickedPoses.append(asset.assetName) }
             }
+            if !picked { perch.snap() }
         } label: {
-            Color.clear.frame(height: height)
+            Color.clear.aspectRatio(0.78, contentMode: .fit)
                 .overlay {
-                    if let sticker = asset.sticker?.image {
-                        Image(uiImage: sticker).resizable().interpolation(.high).scaledToFit()
-                            .stickerShadow()
-                            .tracked("pick-\(asset.assetName)", in: frames)
-                            .overlay(alignment: .bottomTrailing) { if picked { pickMark } }
-                            .scaleEffect(picked && !reduceMotion ? 1.07 : stepShown || reduceMotion ? 1 : 1.16)
-                            .rotationEffect(.degrees(picked && !reduceMotion ? -4 : 0))
-                            .opacity(stepShown && !isFlying(asset) ? 1 : 0)
-                            .animation(isFlying(asset) || !stepShown || reduceMotion ? nil : .poserSlap.delay(0.25), value: stepShown)
-                    }
+                    if let image = asset.preview ?? asset.image { PopoutCard(image: image, asset: asset) }
                 }
+                .tracked("pick-\(asset.assetName)", in: frames)
+                .overlay(alignment: .bottomTrailing) { if picked { pickMark.padding(6) } }
+                .scaleEffect(picked && !reduceMotion ? 1.05 : 1)
+                .rotationEffect(.degrees(picked && !reduceMotion ? -3 : 0))
+                // Someone flying in lands on their own photo, so it waits for them.
+                .opacity(stepShown ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.3).delay(isFlying(asset) ? 0.4 : 0.2), value: stepShown)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.poser)
         .accessibilityLabel(asset.title)
         .accessibilityAddTraits(picked ? [.isSelected] : [])
+    }
+
+    /// Where the person stands on their card.
+    private func pickSpot(_ asset: ReferenceAsset?) -> CGRect? {
+        guard let asset, let sticker = asset.sticker, let card = frames["pick-\(asset.assetName)"] else { return nil }
+        let (scale, x, y) = PopoutCard.placement(sticker, in: card.size)
+        return CGRect(x: card.minX + x + sticker.frame.minX * scale, y: card.minY + y + sticker.frame.minY * scale,
+                      width: sticker.frame.width * scale, height: sticker.frame.height * scale)
     }
 
     private func permissionRationale(_ next: Launch) -> some View {
@@ -1330,6 +1361,23 @@ struct HomeView: View {
         withAnimation(reduceMotion ? .poserFade : .poserRise.delay(0.12)) { permissionShown = true }
     }
 
+    /// Shots, saved poses and the profile stay.
+    private func restartIntro() {
+        pickedPlaces = ""
+        suggested = ""
+        openPlace = ""
+        pickedPoses = []
+        sawWelcome = false
+        didHandOver = false
+        crowdShown = false
+        welcomeShown = false
+        stepShown = false
+        flights = []
+        perch = Perch()
+        notice = nil
+        intro = .welcome
+    }
+
     private func finishIntro(_ picks: [ReferenceAsset]) {
         guard intro == .poses else { return }
         for pose in picks { bookmarks.setSaved(pose.assetName, true) }
@@ -1337,6 +1385,7 @@ struct HomeView: View {
         openPlace = ""
         destination = .poses
         searching = false
+        perch.leave(animated: !reduceMotion)
         if !picks.isEmpty {
             notice = Notice(title: picks.count == 1 ? "1 pose in Saved" : "\(picks.count) poses in Saved", actionTitle: "View") {
                 placeID = "saved"
@@ -1349,7 +1398,7 @@ struct HomeView: View {
         let screen = UIScreen.main.bounds
         landed = false
         flights = picks.compactMap { asset in
-            guard let sticker = asset.sticker, let from = frames["pick-\(asset.assetName)"], from.intersects(screen) else { return nil }
+            guard let sticker = asset.sticker, let from = pickSpot(asset), from.intersects(screen) else { return nil }
             return Flight(id: asset.assetName, image: sticker.image, from: from, to: from, fades: true)
         }
         intro = .complete

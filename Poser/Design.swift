@@ -284,6 +284,33 @@ struct StickerView: View {
     }
 }
 
+/// The whole reference photo, uncropped, with the sticker edge around the person. For when the place matters.
+struct ReferencePhoto: View {
+    let image: UIImage
+    var asset: ReferenceAsset?
+    @State private var sharp: UIImage?
+
+    var body: some View {
+        Image(uiImage: sharp ?? asset?.cachedFeedImage ?? image).resizable().scaledToFit()
+            .overlay {
+                GeometryReader { photo in
+                    if let sticker = asset?.sticker ?? ImportedStickers.sticker(for: image) {
+                        let spot = sticker.place(in: CGRect(origin: .zero, size: photo.size))
+                        Image(uiImage: sticker.image).resizable().interpolation(.high)
+                            .frame(width: spot.width, height: spot.height)
+                            .position(x: spot.midX, y: spot.midY)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .accessibilityHidden(true)
+            .task(id: asset?.id) {
+                guard let asset else { return }
+                sharp = await Task.detached(priority: .userInitiated) { asset.feedImage }.value
+            }
+    }
+}
+
 /// The card plus everything of the person that sticks out of it, so holding a pose lifts both as one piece.
 struct CardOutline: Shape {
     let sticker: Sticker?

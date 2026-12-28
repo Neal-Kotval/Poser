@@ -1,8 +1,10 @@
+import Combine
 import SwiftUI
 
 extension Animation {
     static let poserSlap = Animation.spring(duration: 0.38, bounce: 0.24)
     static let poserFly = Animation.spring(duration: 0.52, bounce: 0.12)
+    static let poserHop = Animation.spring(duration: 0.7, bounce: 0.28)
     static let poserRise = Animation.spring(duration: 0.42, bounce: 0)
     static let poserPress = Animation.spring(duration: 0.22, bounce: 0.2)
     static let poserFade = Animation.easeOut(duration: 0.2)
@@ -14,9 +16,50 @@ extension View {
     }
 }
 
+/// Leaves small from one spot and arcs up into place. Height and sideways travel ease differently, which makes the arc.
+struct JumpFrom: Transition {
+    let start: CGSize
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let there = phase.isIdentity
+        content
+            .scaleEffect(there ? 1 : 0.24, anchor: .bottom)
+            .rotationEffect(.degrees(there ? 0 : start.width > 0 ? 14 : -14), anchor: .bottom)
+            .animation(.spring(duration: 0.6, bounce: 0.18), value: there)
+            .offset(y: there ? 0 : start.height)
+            .animation(.spring(duration: 0.62, bounce: 0.42), value: there)
+            .offset(x: there ? 0 : start.width)
+            .animation(.easeInOut(duration: 0.55), value: there)
+            .opacity(there ? 1 : 0)
+            .animation(there ? .easeOut(duration: 0.12) : .easeIn(duration: 0.15).delay(0.35), value: there)
+    }
+}
+
+private struct Hop<Trigger: Equatable>: ViewModifier {
+    let height: CGFloat
+    let trigger: Trigger
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: CGFloat.zero, trigger: trigger) { view, lift in
+            view.offset(y: reduceMotion ? 0 : -lift)
+        } keyframes: { _ in
+            CubicKeyframe(height, duration: 0.2)
+            CubicKeyframe(0, duration: 0.2)
+            CubicKeyframe(height * 0.25, duration: 0.12)
+            CubicKeyframe(0, duration: 0.12)
+        }
+    }
+}
+
+extension View {
+    func hops(_ height: CGFloat, when trigger: some Equatable) -> some View { modifier(Hop(height: height, trigger: trigger)) }
+}
+
 /// Every button gives a little under the finger.
 struct PoserPressStyle: ButtonStyle {
     var depth: CGFloat = 0.96
+    var onPress: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
@@ -24,6 +67,7 @@ struct PoserPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? depth : 1)
             .opacity(configuration.isPressed ? 0.88 : 1)
             .animation(.poserPress, value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { _, pressed in if pressed { onPress() } }
     }
 }
 
@@ -36,10 +80,14 @@ extension ButtonStyle where Self == PoserPressStyle {
 struct PigeonView: View {
     enum Clip: String {
         case land, idle, snap, look, peck, wave, nap, wake
+        /// Landing without its own path, for when the view itself is moving.
+        case fly
+
+        fileprivate var reel: String { self == .fly ? "land" : rawValue }
 
         fileprivate var still: String {
             switch self {
-            case .land, .idle, .snap: "tourist"
+            case .land, .idle, .snap, .fly: "tourist"
             case .look: "back"
             case .peck: "peck"
             case .wave: "pose"
@@ -50,8 +98,8 @@ struct PigeonView: View {
         /// How tall the bird is at the start, against its standing height. Clips are measured by their first frame.
         fileprivate var crouch: CGFloat {
             switch self {
-            case .nap, .wake: 0.805
-            case .peck: 0.758
+            case .nap, .wake: 0.876
+            case .peck: 0.772
             default: 1
             }
         }
@@ -74,11 +122,13 @@ struct PigeonView: View {
     let clips: [Clip]
     let height: CGFloat
     var repeats = true
-    var leaves = false
+    /// Changing it starts the clips over.
+    var turn = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var shown: Shown?
     @State private var played = 0
+    @State private var lastTurn = 0
 
     private static let rate = 60.0
     private static let reels: [String: Reel] = {
@@ -87,15 +137,19 @@ struct PigeonView: View {
         return (try? JSONDecoder().decode([String: Reel].self, from: data)) ?? [:]
     }()
 
-    init(_ clips: Clip..., height: CGFloat, repeats: Bool = true, leaves: Bool = false) {
+    init(_ clips: Clip..., height: CGFloat, repeats: Bool = true) {
+        self.init(clips, height: height, repeats: repeats)
+    }
+
+    init(_ clips: [Clip], height: CGFloat, repeats: Bool = true, turn: Int = 0) {
         self.clips = clips
         self.height = height
         self.repeats = repeats
-        self.leaves = leaves
+        self.turn = turn
     }
 
     var body: some View {
-        let aspect = Self.reels[clips[0].rawValue]?.box[4] ?? 0.75
+        let aspect = Self.reels[clips[0].reel]?.box[4] ?? 0.75
         Color.clear
             .frame(width: height * aspect, height: height)
             .overlay(alignment: .topLeading) {
@@ -104,14 +158,18 @@ struct PigeonView: View {
                         .frame(width: shown.box[2] * shown.size * height, height: shown.box[3] * shown.size * height)
                         .offset(x: ((shown.box[0] + shown.move[0]) * shown.size + (aspect - shown.width * shown.size) / 2) * height,
                                 y: ((shown.box[1] + shown.move[1] - 1) * shown.size + 1) * height)
-                } else if reduceMotion || leaves || clips[0] != .land {
+                } else if reduceMotion || clips[0] != .land {
                     Image(clips[0].still).resizable().frame(width: height * aspect, height: height)
                 }
             }
             .stickerShadow()
             .accessibilityHidden(true)
-            .task(id: scenePhase == .active && !reduceMotion) {
+            .task(id: scenePhase == .active && !reduceMotion ? turn : nil) {
                 guard scenePhase == .active, !reduceMotion else { return }
+                if lastTurn != turn {
+                    lastTurn = turn
+                    played = 0
+                }
                 await play()
             }
     }
@@ -120,7 +178,7 @@ struct PigeonView: View {
         while !Task.isCancelled {
             guard played < clips.count || repeats else { return }
             guard let clip = clips.indices.contains(played) ? clips[played] : clips.last,
-                  let reel = Self.reels[clip.rawValue], !reel.frames.isEmpty else { return }
+                  let reel = Self.reels[clip.reel], !reel.frames.isEmpty else { return }
             await play(clip, reel)
             guard !Task.isCancelled else { return }
             played += 1
@@ -128,19 +186,18 @@ struct PigeonView: View {
     }
 
     private func play(_ clip: Clip, _ reel: Reel) async {
-        // The bird has touched down by frame 44, so leaving plays only the flight, backwards.
-        let order = leaves ? Array((0..<min(44, reel.frames.count)).reversed()) : Array(reel.frames.indices)
+        let moves = clip == .fly ? nil : reel.moves
         let clock = ContinuousClock()
         let start = clock.now
         var last = -1
         while !Task.isCancelled {
             let tick = Int(start.duration(to: clock.now) / .seconds(1) * Self.rate)
-            guard tick < order.count else { return }
-            let index = order[tick]
-            if reel.frames[index] != last || reel.moves != nil,
+            guard tick < reel.frames.count else { return }
+            let index = tick
+            if reel.frames[index] != last || moves != nil,
                let image = await Self.load(clip, reel.frames[index]), !Task.isCancelled {
                 last = reel.frames[index]
-                shown = Shown(image: image, box: reel.box, move: reel.moves?[index] ?? [0, 0],
+                shown = Shown(image: image, box: reel.box, move: moves?[index] ?? [0, 0],
                               size: clip.crouch / clips[0].crouch, width: reel.box[4])
             }
             try? await clock.sleep(until: start + .seconds(Double(tick + 1) / Self.rate))
@@ -148,8 +205,120 @@ struct PigeonView: View {
     }
 
     @concurrent private static func load(_ clip: Clip, _ frame: Int) async -> UIImage? {
-        guard let url = Bundle.main.url(forResource: "\(frame)", withExtension: "heic", subdirectory: "Pigeon/\(clip.rawValue)") else { return nil }
+        guard let url = Bundle.main.url(forResource: "\(frame)", withExtension: "heic", subdirectory: "Pigeon/\(clip.reel)") else { return nil }
         return await UIImage(contentsOfFile: url.path)?.byPreparingForDisplay()
+    }
+}
+
+/// One pigeon for the whole first run. Pages mark where it should stand and it flies there.
+@MainActor @Observable final class Perch {
+    private(set) var x: CGFloat = 0
+    private(set) var y: CGFloat = 0
+    private(set) var height: CGFloat = 0
+    private(set) var clips: [PigeonView.Clip] = [.idle]
+    private(set) var turn = 0
+    private(set) var hops = 0
+    var shown = false
+    @ObservationIgnored private(set) var page = ""
+    @ObservationIgnored private var traveling = false
+    @ObservationIgnored private var arrival = Date.distantPast
+    @ObservationIgnored private var spots: [String: CGRect] = [:]
+
+    func land(_ clips: PigeonView.Clip...) {
+        play(clips)
+        shown = true
+    }
+
+    /// A page that has not been laid out yet starts the trip once it says where to stand.
+    func fly(to page: String, animated: Bool) {
+        guard self.page != page else { return }
+        self.page = page
+        traveling = animated && shown
+        play(traveling ? [.fly, .look, .idle] : [.land, .look, .idle])
+        shown = true
+        if let spot = spots[page] { move(to: spot, hopping: false) }
+    }
+
+    func snap() { play([.snap, .idle]) }
+
+    func leave(animated: Bool) {
+        page = ""
+        guard animated else { return shown = false }
+        play([.fly])
+        withAnimation(.easeIn(duration: 0.7)) {
+            x += 130
+            y = -60
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(750))
+            shown = false
+        }
+    }
+
+    fileprivate func stand(_ rect: CGRect, on page: String, hopping: Bool) {
+        if self.page.isEmpty, !shown { self.page = page }
+        guard rect != spots[page], !rect.isEmpty else { return }
+        spots[page] = rect
+        if page == self.page { move(to: rect, hopping: hopping) }
+    }
+
+    private func move(to rect: CGRect, hopping: Bool) {
+        if traveling {
+            traveling = false
+            arrival = .now + 0.72
+            withAnimation(.easeInOut(duration: 0.72)) {
+                x = rect.midX
+                height = rect.height
+            }
+            withAnimation(.spring(duration: 0.74, bounce: 0.22)) { y = rect.maxY }
+        } else {
+            // The spot can scroll while it is still on the way there.
+            let inFlight = arrival > .now
+            withAnimation(hopping && shown ? .poserHop : inFlight ? .easeOut(duration: 0.3) : nil) {
+                x = rect.midX
+                y = rect.maxY
+                height = rect.height
+            }
+            if hopping, shown { hops += 1 }
+        }
+    }
+
+    private func play(_ clips: [PigeonView.Clip]) {
+        self.clips = clips
+        turn += 1
+    }
+}
+
+struct RoamingPigeon: View {
+    let perch: Perch
+    private let size: CGFloat = 152
+
+    var body: some View {
+        GeometryReader { geometry in
+            let origin = geometry.frame(in: .global).origin
+            if perch.shown {
+                PigeonView(perch.clips, height: size, turn: perch.turn)
+                    .scaleEffect(perch.height / size, anchor: .bottom)
+                    .hops(22, when: perch.hops)
+                    .position(x: perch.x - origin.x, y: perch.y - origin.y - size / 2)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Holds the pigeon's place on a page.
+struct PerchSpot: View {
+    let page: String
+    let height: CGFloat
+    let perch: Perch
+    var hopping = false
+
+    var body: some View {
+        Color.clear.frame(width: height * 0.75, height: height)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { perch.stand($0, on: page, hopping: hopping) }
     }
 }
 
@@ -396,4 +565,99 @@ struct SleepyPigeon: View {
         .onTapGesture { awake = true }
         .sensoryFeedback(.impact(weight: .light), trigger: awake)
     }
+}
+
+extension AnyTransition {
+    /// How the black bars at the bottom come and go.
+    static func bar(_ reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
+}
+
+/// Swipe a bar at the bottom down to put it away. It follows the finger, and leaves the way it came from wherever it was let go.
+private struct SwipeAway: ViewModifier {
+    let dismiss: () -> Void
+    @State private var pull: CGFloat = 0
+    @GestureState private var touching = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var settle: Animation { reduceMotion ? .poserFade : .poserRise }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: pull)
+            .highPriorityGesture(DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                .updating($touching) { _, touching, _ in touching = true }
+                .onChanged { pull = max(0, $0.translation.height) }
+                .onEnded { value in
+                    let away = value.translation.height > 24 || value.predictedEndTranslation.height > 70
+                    withAnimation(settle) { if away { dismiss() } else { pull = 0 } }
+                })
+            .onChange(of: touching) { _, touching in
+                // A cancelled drag never ends on its own.
+                if !touching, pull > 0 { withAnimation(settle) { pull = 0 } }
+            }
+            .accessibilityAction(named: "Dismiss") { withAnimation(settle, dismiss) }
+    }
+}
+
+extension View {
+    func swipeAway(_ dismiss: @escaping () -> Void) -> some View { modifier(SwipeAway(dismiss: dismiss)) }
+}
+
+/// Hides the still copy behind a card while the card is held, because iOS fades a held card and the copy's edges show through.
+/// SwiftUI never says when a long press menu closes, so the next touch does. The copy is back in time for the landing,
+/// where iOS shrinks the card a little too far.
+struct CardHold: Equatable {
+    private(set) var id: UUID?
+    private var since: TimeInterval = 0
+
+    mutating func press(_ id: UUID, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.id = id
+        since = time
+    }
+
+    mutating func release() { id = nil }
+
+    /// Whether a touch that started at this time came after the hold, which closes its menu.
+    func closes(_ began: TimeInterval) -> Bool { id != nil && began > since }
+}
+
+extension View {
+    func closesHold(_ hold: Binding<CardHold>) -> some View {
+        onReceive(WindowTouches.ended) { began in
+            guard hold.wrappedValue.closes(began) else { return }
+            let held = hold.wrappedValue
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                if hold.wrappedValue == held { hold.wrappedValue.release() }
+            }
+        }
+    }
+}
+
+/// Watches touches anywhere in the window without taking them, and says when each one ends and when it began.
+final class WindowTouches: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    static let ended = PassthroughSubject<TimeInterval, Never>()
+    private var began: TimeInterval = 0
+
+    @MainActor static func watch() {
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows }.joined()
+        for window in windows where window.gestureRecognizers?.contains(where: { $0 is WindowTouches }) != true {
+            let touches = WindowTouches(target: nil, action: nil)
+            touches.cancelsTouchesInView = false
+            touches.delaysTouchesEnded = false
+            touches.delegate = touches
+            window.addGestureRecognizer(touches)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { began = touches.first?.timestamp ?? 0 }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        Self.ended.send(began)
+        state = .failed
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
