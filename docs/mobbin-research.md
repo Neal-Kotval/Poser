@@ -18,7 +18,7 @@ Patterns from Mobbin screens and flows that shaped the design in [DESIGN.md](../
 
 ## Onboarding
 
-Welcome, pick a pose, camera access, hand the phone over, shoot. The welcome and hand-over screens are confirmed.
+Welcome, places, poses, then the wall. Camera access and handing the phone over wait for the first shoot.
 
 | Seen in | What it does | For Poser |
 |---|---|---|
@@ -26,7 +26,10 @@ Welcome, pick a pose, camera access, hand the phone over, shoot. The welcome and
 | [Kino](https://mobbin.com/flows/b32a3d13-e52d-48e6-8254-7be1bb85b237) | Offers a skippable tour on top of the camera | Skip the tour, let the instruction line teach |
 | [(Not Boring) Camera](https://mobbin.com/flows/1d328006-8692-4556-a642-f60fab639b3d) | Asks for camera, library and location together at the start | Ask for each one only when it is needed |
 | [Klarna](https://mobbin.com/screens/e79dc9e0-830c-460d-bd79-1e1fc419ab4c) | Gives one reason for the camera, plus an existing photo as a way around it | One reason, and Poses still works without the camera |
-| [Uber Eats](https://mobbin.com/screens/2c417675-e45f-4034-b291-900cef71d6bd) | Picks tastes from cutouts on white, with a skip | Same simple layout, but one pick that gets used right away |
+| [Uber Eats](https://mobbin.com/screens/2c417675-e45f-4034-b291-900cef71d6bd) | Picks tastes from cutouts on white, with a skip | Same simple layout, and the picks go straight into Saved |
+| [Reddit](https://mobbin.com/screens/57c8500a-ccfc-4e71-9a9c-47f8574250a5) | Interests as small 3D objects with a skip, and says the choices decide what comes next | Our place objects as the choices, and the next question is built from them |
+| [Pinterest](https://mobbin.com/screens/acb4ba2c-6b67-4302-b41e-81c9baaebaa3), [Google Arts & Culture](https://mobbin.com/screens/6712a7fc-f950-4ad7-b242-a30530f5a03b) | Picks from real pictures, any number | Real cutouts to tap, no minimum |
+| [Polarsteps](https://mobbin.com/screens/c5dd04e6-b90b-47da-b819-21f8e8652620), [Cal AI](https://mobbin.com/screens/9c2d9ab4-8fd6-481d-a26a-2b0e5434cf8c) | Ends on a summary of your answers | No summary screen, the wall itself is the result |
 
 ## Profile, settings and search
 

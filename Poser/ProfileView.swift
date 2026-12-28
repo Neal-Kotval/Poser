@@ -1374,7 +1374,7 @@ enum DeletionSummary {
         if saved > 0 { parts.append(saved == 1 ? "1 saved pose" : "\(saved) saved poses") }
         if pending > 0 { parts.append(pending == 1 ? "1 photo that needs a look" : "\(pending) photos that need a look") }
         parts.append("your name, picture and stickers")
-        return "This removes \(parts.joined(separator: ", ")), and recent searches. Photos you saved to your library stay there. You can’t undo this."
+        return "This removes \(parts.joined(separator: ", ")), recent searches and favorite places. Photos you saved to your library stay there. You can’t undo this."
     }
 }
 
@@ -1431,7 +1431,7 @@ private struct PoserSettings: View {
                 }
                 NavigationLink {
                     SettingsText(title: "Privacy policy",
-                                 text: "Poser keeps your shots, saved poses, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.")
+                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.")
                 } label: { link("Privacy policy") }
 
                 VStack(spacing: 2) {
@@ -1500,6 +1500,7 @@ private struct PoserSettings: View {
             catch { incomplete = true }
         }
         likes.clearSaved()
+        for key in ["poser.places", "poser.suggested"] { UserDefaults.standard.removeObject(forKey: key) }
         recent = (try? JSONEncoder().encode([String]())) ?? Data()
         failed = incomplete
     }

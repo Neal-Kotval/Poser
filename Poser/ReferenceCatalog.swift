@@ -151,6 +151,23 @@ enum ReferenceCatalog {
         itemsByID[id]
     }
 
+    /// The poses in each place whose bodies look most like the liked ones, closest first. Tags are too loose for this:
+    /// some photos tagged walking show someone sitting.
+    static func similar(to liked: [ReferenceAsset], perPlace: Int = 8) -> [ReferenceAsset] {
+        let targets = liked.compactMap(\.bodyShape)
+        let likedIDs = Set(liked.map(\.id))
+        guard !targets.isEmpty else { return [] }
+        let scored = items.filter { $0.isSharp && !likedIDs.contains($0.id) }.compactMap { asset -> (asset: ReferenceAsset, score: Int)? in
+            guard let shape = asset.bodyShape else { return nil }
+            // Someone cut off at the chest can match the arms of a full pose, but it is not the same shot.
+            let best = targets.filter { $0.showsLegs == shape.showsLegs }.compactMap { PoseMatcher.compare(references: [$0], live: shape)?.score }.max() ?? 0
+            return best >= 40 ? (asset, best) : nil
+        }.sorted { $0.score > $1.score }
+        return placeSettings.values.flatMap { settings in
+            scored.filter { settings.contains($0.asset.setting ?? "") }.prefix(perPlace).map(\.asset)
+        }
+    }
+
     // Mix once per launch, so taps, filtering, and re-rendering never reshuffle
     // the feed beneath the user.
     static let feedItems = diversified(items)

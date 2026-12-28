@@ -678,6 +678,19 @@ final class MatchingTests: XCTestCase {
         }
     }
 
+    @MainActor func testSimilarPosesComeFromEveryPlaceAndSkipTheLikedOnes() throws {
+        let liked = try ["273523377363958838", "1136455287210920131"].map { try XCTUnwrap(ReferenceCatalog.byPin[$0]) }
+        let similar = ReferenceCatalog.similar(to: liked)
+        XCTAssertFalse(similar.isEmpty)
+        XCTAssertTrue(Set(similar.map(\.id)).isDisjoint(with: liked.map(\.id)))
+        XCTAssertEqual(Set(similar.map(\.id)).count, similar.count)
+        for (place, settings) in ReferenceCatalog.placeSettings {
+            let here = similar.filter { settings.contains($0.setting ?? "") }
+            XCTAssertLessThanOrEqual(here.count, 8, place)
+        }
+        XCTAssertTrue(ReferenceCatalog.similar(to: []).isEmpty)
+    }
+
     private func asymmetricImage() -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 120, height: 120)).image { context in
             UIColor.systemRed.setFill()

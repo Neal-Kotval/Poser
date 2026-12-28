@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Metal
 import simd
 
@@ -130,6 +131,8 @@ struct BodyShape {
         return copy
     }
 
+    var showsLegs: Bool { shown.contains(.leftKnee) || shown.contains(.rightKnee) }
+
     func line(_ from: PoseJoint, _ to: PoseJoint) -> SIMD3<Float> { joints[to]! - joints[from]! }
 
     /// From the hips to the shoulders.
@@ -163,6 +166,15 @@ private enum BundledBodies {
 extension ReferenceAsset {
     /// Worked out ahead of time by Tools/ReferenceLibrary/bodies.py, with a model too big for the phone.
     var body: Body3D? { BundledBodies.all[assetName].flatMap(Body3D.init(values:)) }
+
+    var bodyShape: BodyShape? {
+        guard let body, let url = Bundle.main.url(forResource: assetName, withExtension: "jpg", subdirectory: "PinterestLibrary/previews"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = size[kCGImagePropertyPixelWidth] as? Double, let height = size[kCGImagePropertyPixelHeight] as? Double,
+              height > 0 else { return nil }
+        return BodyShape(body, aspect: width / height)
+    }
 }
 
 /// The smooth 3D body drawn over the camera. It lines up with the photo and keeps the real depth of every joint.

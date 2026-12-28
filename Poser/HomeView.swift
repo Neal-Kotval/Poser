@@ -42,7 +42,7 @@ struct HomeView: View {
     }
 
     private enum Intro: String {
-        case welcome, pick, complete
+        case welcome, places, poses, complete
     }
 
     private struct Launch: Identifiable {
@@ -50,7 +50,6 @@ struct HomeView: View {
         var pose: PoseChoice?
         var scanImage: UIImage?
         var source: UUID?
-        var fromIntro = false
         var handsOver = false
         var camera: CameraModel?
     }
@@ -105,9 +104,12 @@ struct HomeView: View {
     @AppStorage("poser.onboarding") private var intro: Intro = .welcome
     @AppStorage("poser.sawWelcome") private var sawWelcome = false
     @AppStorage("poser.didHandOver") private var didHandOver = false
+    @AppStorage("poser.places") private var pickedPlaces = ""
+    @AppStorage("poser.suggested") private var suggested = ""
     @AppStorage("poser.recentSearches") private var recentData = Data()
     @SceneStorage("poser.tab") private var destination: Destination = .poses
-    @SceneStorage("poser.place") private var placeID = "cafe"
+    /// Empty until they switch places, so a new launch opens on the first place they picked.
+    @SceneStorage("poser.place") private var openPlace = ""
     @SceneStorage("poser.isSearching") private var searching = false
     @SceneStorage("poser.searchQuery") private var query = ""
     @SceneStorage("poser.poseAnchor") private var poseAnchor: String?
@@ -148,7 +150,8 @@ struct HomeView: View {
     @State private var pigeonShown = false
     @State private var pigeonLeft = false
     @State private var pigeonLands = false
-    @State private var pickShown = false
+    @State private var stepShown = false
+    @State private var pickedPoses: [String] = []
     @State private var permissionShown = false
     @State private var touchdown = 0
     @State private var handedOver = false
@@ -171,18 +174,34 @@ struct HomeView: View {
     private static let introAssets = ["55169164188410803", "765260161723314754", "607071224804150761",
                                       "1000573242233044334", "1102115340070255580", "15903404931206841"]
         .compactMap { ReferenceCatalog.byPin[$0] }
-    private static let introHeights: [CGFloat] = [248, 260, 260, 238, 224, 212]
     private static let crowd: [(asset: ReferenceAsset, x: CGFloat, y: CGFloat, height: CGFloat)] =
         [("1102115340070255580", -22, 74, 300), ("607071224804150761", 98, 58, 316),
          ("1000573242233044334", 196, 60, 316), ("1092826665843190237", 298, 84, 300),
          ("55169164188410803", -12, 274, 340), ("15903404931206841", 218, 272, 340),
          ("765260161723314754", 131, 240, 372)]
         .compactMap { pin, x, y, height in ReferenceCatalog.byPin[pin].map { ($0, x, y, height) } }
+    /// The first person stands in for the place on the places question, so they need a clean full-body cutout.
+    private static let introPoses: [String: [ReferenceAsset]] = [
+        "cafe": ["1093459984559500609", "5066618330942791", "178877416446704026", "1144899536554421084", "252764597833674037",
+                 "1089167491156741356", "767160117811869461", "445997169373968647", "302022718782183778"],
+        "street": ["1136455287210920131", "1000573242233044334", "84231455526221144", "85357355435278583", "833588212322420450",
+                   "581597739419480950", "875176140112537303", "15903404931206841", "901634787915573394"],
+        "stairs": ["273523377363958838", "870883646694721021", "1102115340070255580", "729301733447692761", "926897167086356988",
+                   "698339486006016115", "1092826665843190237", "1053560906591392948", "312789136645817993"],
+        "grass": ["423901383693688612", "97601516921749386", "654710864624688573", "719379740517506305", "616993217727731548",
+                  "1144477324085027629", "721138959131761269", "958281626986486339", "865183778420689639"],
+        "water": ["425590233563223100", "57772807715464338", "664773595061808059", "717127940715531295", "3588874696970199",
+                  "23151385579452986", "605945324901532378", "658229301781571621", "696861742391807384"]
+    ].mapValues { $0.compactMap { ReferenceCatalog.byPin[$0] } }
     private static let cafeAssets = ["252764597833674037", "91760911153194531",
                                      "55169164188410803", "866450415834600416"]
         .compactMap { ReferenceCatalog.byPin[$0] }
 
     private var isOnboarding: Bool { intro != .complete && !Self.bypassIntro }
+    private var placeID: String {
+        get { openPlace.isEmpty ? favoritePlaces.first ?? "cafe" : openPlace }
+        nonmutating set { openPlace = newValue }
+    }
     private var isSaved: Bool { placeID == "saved" }
     private var recent: [String] { (try? JSONDecoder().decode([String].self, from: recentData)) ?? [] }
     private var columns: [GridItem] {
@@ -193,7 +212,11 @@ struct HomeView: View {
         ZStack {
             Group {
                 if isOnboarding {
-                    if intro == .welcome { welcome } else { pickIntro }
+                    switch intro {
+                    case .places: placesIntro
+                    case .poses: posesIntro
+                    default: welcome
+                    }
                 } else {
                     tabs
                 }
@@ -225,7 +248,6 @@ struct HomeView: View {
                             cameraShown = true
                         } onReady: {
                             didHandOver = true
-                            if next.fromIntro { finishIntro() }
                             handedOver = true
                         } onClose: {
                             withoutSlide { launch = nil }
@@ -453,7 +475,7 @@ struct HomeView: View {
         ScrollViewReader { rail in
             ScrollView(.horizontal) {
                 HStack(spacing: 22) {
-                    ForEach(Self.places, id: \.id) { place in
+                    ForEach(railPlaces, id: \.id) { place in
                         let selected = place.id == placeID
                         Button {
                             guard !selected else { return }
@@ -478,6 +500,7 @@ struct HomeView: View {
                         }
                         .buttonStyle(.poser)
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
+                        .tracked("place-\(place.id)", in: frames)
                         .id(place.id)
                     }
                 }
@@ -492,13 +515,23 @@ struct HomeView: View {
         }
     }
 
+    private var favoritePlaces: [String] { pickedPlaces.split(separator: ",").map(String.init) }
+
+    private var railPlaces: [(id: String, title: String, art: String?)] {
+        let favorites = favoritePlaces.compactMap { id in Self.places.first { $0.id == id } }
+        return Self.places.filter { $0.id == "saved" } + favorites
+            + Self.places.filter { $0.id != "saved" && !favoritePlaces.contains($0.id) }
+    }
+
     private var wallTiles: [PoseTile] {
         if isSaved {
             return inspiration.items.map { PoseTile(entry: .imported($0)) }
                 + ReferenceCatalog.everything.filter { bookmarks.isLiked($0.assetName) }.map { PoseTile(entry: .reference($0)) }
         }
         let tags = Self.places.first(where: { $0.id == placeID }).flatMap { ReferenceCatalog.placeSettings[$0.title] } ?? ["cafe"]
-        let featured = placeID == "cafe" ? Self.cafeAssets : []
+        let similar = suggested.split(separator: ",").compactMap { ReferenceCatalog.byPin[String($0)] }
+            .filter { tags.contains($0.setting ?? "") }
+        let featured = similar + (placeID == "cafe" ? Self.cafeAssets : []).filter { asset in !similar.contains { $0.id == asset.id } }
         let featuredIDs = Set(featured.map(\.id))
         let here = ReferenceCatalog.items.filter { tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
         let rest = here.filter(\.isSharp) + here.filter { !$0.isSharp }
@@ -516,7 +549,7 @@ struct HomeView: View {
                         .multilineTextAlignment(.center)
                     Button("Browse poses") {
                         poseAnchor = nil
-                        placeID = "cafe"
+                        placeID = favoritePlaces.first ?? "cafe"
                     }
                     .font(.poser(17, .semibold))
                     .foregroundStyle(Color.poserLink)
@@ -922,7 +955,7 @@ struct HomeView: View {
             .ignoresSafeArea(edges: .top)
         }
         .safeAreaInset(edge: .bottom) {
-            primary("Pick a pose") { leaveWelcome() }
+            primary("Get started") { leaveWelcome() }
                 .rises(welcomeShown)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 4)
@@ -956,31 +989,35 @@ struct HomeView: View {
     private func leaveWelcome() {
         guard intro == .welcome else { return }
         sawWelcome = true
+        pigeonLeft = pigeonShown && !reduceMotion
+        advance(to: .places, with: Self.crowd.map(\.asset))
+    }
+
+    /// People already on screen fly to their spot on the next one, or off the side when they have none.
+    private func advance(to next: Intro, with people: [ReferenceAsset]) {
+        stepShown = false
         guard !reduceMotion else {
-            withAnimation(.poserFade) { intro = .pick }
+            withAnimation(.poserFade) { intro = next }
             return
         }
         let screen = UIScreen.main.bounds
-        let leaving = Self.crowd.compactMap { person -> Flight? in
-            guard let sticker = person.asset.sticker, let from = frames["crowd-\(person.asset.assetName)"] else { return nil }
-            let side: CGFloat = from.midX < screen.midX ? -1 : 1
-            return Flight(id: person.asset.assetName, image: sticker.image, from: from,
-                          to: from.offsetBy(dx: side * screen.width, dy: -60), fades: true)
-        }
         landed = false
-        flights = leaving
-        pigeonLeft = pigeonShown
-        intro = .pick
+        flights = people.compactMap { asset in
+            guard let sticker = asset.sticker, let from = frames["crowd-\(asset.assetName)"] else { return nil }
+            return Flight(id: asset.assetName, image: sticker.image, from: from,
+                          to: from.offsetBy(dx: (from.midX < screen.midX ? -1 : 1) * screen.width, dy: -60), fades: true)
+        }
+        intro = next
         Task {
             try? await Task.sleep(for: .milliseconds(50))
             for index in flights.indices {
-                guard let spot = frames["pick-\(flights[index].id)"] else { continue }
+                guard next == .poses, let spot = frames["pick-\(flights[index].id)"] else { continue }
                 flights[index].to = spot
                 flights[index].fades = false
             }
             landed = true
             try? await Task.sleep(for: .milliseconds(180))
-            pickShown = true
+            stepShown = true
             try? await Task.sleep(for: .milliseconds(850))
             flights = []
             pigeonLeft = false
@@ -1034,70 +1071,209 @@ struct HomeView: View {
         .accessibilityHidden(true)
     }
 
-    private var pickIntro: some View {
-        GeometryReader { geometry in
-            let scale = min(geometry.size.width / 390, max(0.7, (geometry.size.height - 124) / 572))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        heading("Pick one to try").rises(pickShown)
-                        Spacer()
-                        Button("Skip") { finishIntro() }
-                            .font(.poser(17, .semibold))
-                            .foregroundStyle(Color.poserLink)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .rises(pickShown)
-                    }
-                    Text("Tap a pose. You can swap it later.")
-                        .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-                        .rises(pickShown)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
-                                              count: textSize.isAccessibilitySize ? 2 : 3), spacing: 10) {
-                        ForEach(Array(Self.introAssets.enumerated()), id: \.element.id) { index, asset in
-                            if let sticker = asset.sticker?.image {
-                                let height = Self.introHeights[index % Self.introHeights.count] * scale
-                                Button {
-                                    touchdown += 1
-                                    begin(Launch(pose: PoseChoice(id: asset.id, image: asset.image ?? sticker), fromIntro: true))
-                                } label: {
-                                    Color.clear.frame(height: 276 * scale)
-                                        .overlay {
-                                            Image(uiImage: sticker).resizable().interpolation(.high).stickerShadow()
-                                                .frame(width: height * sticker.size.width / sticker.size.height, height: height)
-                                                .scaleEffect(pickShown ? 1 : 1.16)
-                                                .opacity(pickShown && !isFlying(asset) ? 1 : 0)
-                                                .animation(isFlying(asset) || !pickShown || reduceMotion ? nil : .poserSlap.delay(0.25), value: pickShown)
-                                                .tracked("pick-\(asset.assetName)", in: frames)
-                                        }
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.poser)
-                                .accessibilityLabel(asset.title)
-                            }
-                        }
-                    }
-                    .padding(.top, 16)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
+    private func introHeader(_ title: String, _ text: String, skip: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                heading(title)
+                Spacer()
+                Button("Skip", action: skip)
+                    .font(.poser(17, .semibold))
+                    .foregroundStyle(Color.poserLink)
+                    .frame(minWidth: 44, minHeight: 44)
             }
+            Text(text)
+                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                .contentTransition(.opacity)
         }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                if importBusy { ProgressView("Reading photo…").font(.poser(15)) }
-                PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 1, matching: .images) {
-                    actionLabel("Use my own photo", quiet: true)
-                }
-                .buttonStyle(.poser)
-                .disabled(importBusy)
-                .rises(pickShown)
-            }
+        .rises(stepShown)
+    }
+
+    private func introButton(_ title: String, shown: Bool, action: @escaping () -> Void) -> some View {
+        primary(title, action: action)
+            .rises(shown)
+            .allowsHitTesting(shown)
+            .accessibilityHidden(!shown)
+            .animation(reduceMotion ? .poserFade : .poserRise, value: shown)
             .padding(.horizontal, 20)
             .padding(.bottom, 4)
             .background(Color.poserPage)
+    }
+
+    private var pickMark: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 26, weight: .semibold))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, Color.poserBlue)
+            .background(.white, in: Circle().inset(by: -2))
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
+            .accessibilityHidden(true)
+    }
+
+    private var placesIntro: some View {
+        GeometryReader { geometry in
+            let scale = min(geometry.size.width / 390, max(0.7, geometry.size.height / 660))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    introHeader("Where do you take photos?", "Pick as many as you like.") { leavePlaces(skipping: true) }
+                    placeCrowd(width: geometry.size.width - 40, height: 236 * scale)
+                        .padding(.top, 12)
+                    let art = Self.places.filter { $0.art != nil }
+                    let perRow = textSize.isAccessibilitySize ? 2 : 3
+                    VStack(spacing: 20) {
+                        ForEach(Array(stride(from: 0, to: art.count, by: perRow)), id: \.self) { start in
+                            HStack(spacing: 10) {
+                                ForEach(art[start..<min(start + perRow, art.count)], id: \.id) { place in
+                                    placeButton(place.id, place.title, place.art ?? "", height: 84 * scale)
+                                        .frame(maxWidth: (geometry.size.width - 60) / CGFloat(perRow))
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .padding(.top, 26)
+                    .rises(stepShown)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .animation(reduceMotion ? nil : .poserRise, value: pickShown)
-        .onAppear { if flights.isEmpty { pickShown = true } }
+        .safeAreaInset(edge: .bottom) {
+            introButton("Next", shown: !favoritePlaces.isEmpty) { leavePlaces(skipping: false) }
+        }
+        .animation(reduceMotion ? nil : .poserRise, value: stepShown)
+        .onAppear { if flights.isEmpty { stepShown = true } }
+    }
+
+    private func placeButton(_ id: String, _ title: String, _ art: String, height: CGFloat) -> some View {
+        let picked = favoritePlaces.contains(id)
+        return Button {
+            touchdown += 1
+            withAnimation(reduceMotion ? .poserFade : .poserSlap) {
+                pickedPlaces = (picked ? favoritePlaces.filter { $0 != id } : favoritePlaces + [id]).joined(separator: ",")
+            }
+        } label: {
+            VStack(spacing: 8) {
+                Image(art).resizable().scaledToFit()
+                    .stickerShadow()
+                    .frame(height: height)
+                    .overlay(alignment: .bottomTrailing) { if picked { pickMark } }
+                    .scaleEffect(picked && !reduceMotion ? 1.07 : 1, anchor: .bottom)
+                    .rotationEffect(.degrees(picked && !reduceMotion ? -5 : 0))
+                Text(title)
+                    .font(.poser(17, picked ? .semibold : .medium))
+                    .foregroundStyle(picked ? Color.poserLink : Color.poserSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.poser)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(picked ? [.isSelected] : [])
+    }
+
+    /// Someone from each picked place walks in and the pigeon makes room for them.
+    private func placeCrowd(width: CGFloat, height: CGFloat) -> some View {
+        let people = favoritePlaces.compactMap { Self.introPoses[$0]?.first }.compactMap { asset in
+            asset.sticker.map { sticker -> (asset: ReferenceAsset, image: UIImage, size: CGSize) in
+                let aspect = sticker.image.size.width / sticker.image.size.height
+                let tall = height * (aspect > 0.55 ? 0.84 : 1)
+                return (asset, sticker.image, CGSize(width: tall * aspect, height: tall))
+            }
+        }
+        let pigeon = height * 0.46
+        let total = people.reduce(pigeon * 0.75) { $0 + $1.size.width }
+        let spacing = people.isEmpty ? 0 : min(-6, (width - total) / CGFloat(people.count))
+        return HStack(alignment: .bottom, spacing: spacing) {
+            ForEach(people, id: \.asset.id) { person in
+                Image(uiImage: person.image).resizable().interpolation(.high)
+                    .stickerShadow()
+                    .frame(width: person.size.width, height: person.size.height)
+                    .tracked("crowd-\(person.asset.assetName)", in: frames)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 1.16).combined(with: .opacity))
+            }
+            Group {
+                if stepShown, !pigeonLeft { PigeonView(.land, .look, .idle, height: pigeon) } else { Color.clear.frame(width: pigeon * 0.75, height: pigeon) }
+            }
+            .zIndex(1)
+        }
+        .frame(width: width, height: height, alignment: .bottom)
+        .accessibilityHidden(true)
+    }
+
+    private func leavePlaces(skipping: Bool) {
+        guard intro == .places else { return }
+        let people = favoritePlaces.compactMap { Self.introPoses[$0]?.first }
+        if skipping { pickedPlaces = "" }
+        advance(to: .poses, with: people)
+    }
+
+    /// Takes turns between the picked places, so each one shows up near the top.
+    private var introChoices: [ReferenceAsset] {
+        let places = favoritePlaces.isEmpty ? Self.places.map(\.id) : favoritePlaces
+        let groups = places.compactMap { Self.introPoses[$0] }
+        let turns = (0..<9).flatMap { turn in groups.compactMap { $0.indices.contains(turn) ? $0[turn] : nil } }
+        return Array(turns.prefix(max(12, groups.count * 3)))
+    }
+
+    private var introChoicesText: String {
+        let names = ["cafe": "cafés", "street": "streets", "stairs": "steps", "grass": "grass", "water": "water"]
+        let picked = favoritePlaces.compactMap { names[$0] }
+        return picked.isEmpty ? "A few from all over." : "A few for \(picked.formatted(.list(type: .and)))."
+    }
+
+    private var posesIntro: some View {
+        GeometryReader { geometry in
+            let columns = textSize.isAccessibilitySize ? 2 : 3
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    introHeader("Tap poses you’d try", introChoicesText) { finishIntro([]) }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 22) {
+                        ForEach(introChoices) { poseChoice($0, height: min(190, (geometry.size.height + geometry.safeAreaInsets.bottom) * 0.25)) }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if !pickedPoses.isEmpty {
+                introButton(pickedPoses.count == 1 ? "Save 1 pose" : "Save \(pickedPoses.count) poses", shown: true) {
+                    finishIntro(introChoices.filter { pickedPoses.contains($0.assetName) })
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .poserRise, value: stepShown)
+        .onAppear { if flights.isEmpty { stepShown = true } }
+    }
+
+    private func poseChoice(_ asset: ReferenceAsset, height: CGFloat) -> some View {
+        let picked = pickedPoses.contains(asset.assetName)
+        return Button {
+            touchdown += 1
+            withAnimation(reduceMotion ? .poserFade : .poserSlap) {
+                if picked { pickedPoses.removeAll { $0 == asset.assetName } } else { pickedPoses.append(asset.assetName) }
+            }
+        } label: {
+            Color.clear.frame(height: height)
+                .overlay {
+                    if let sticker = asset.sticker?.image {
+                        Image(uiImage: sticker).resizable().interpolation(.high).scaledToFit()
+                            .stickerShadow()
+                            .tracked("pick-\(asset.assetName)", in: frames)
+                            .overlay(alignment: .bottomTrailing) { if picked { pickMark } }
+                            .scaleEffect(picked && !reduceMotion ? 1.07 : stepShown || reduceMotion ? 1 : 1.16)
+                            .rotationEffect(.degrees(picked && !reduceMotion ? -4 : 0))
+                            .opacity(stepShown && !isFlying(asset) ? 1 : 0)
+                            .animation(isFlying(asset) || !stepShown || reduceMotion ? nil : .poserSlap.delay(0.25), value: stepShown)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.poser)
+        .accessibilityLabel(asset.title)
+        .accessibilityAddTraits(picked ? [.isSelected] : [])
     }
 
     private func permissionRationale(_ next: Launch) -> some View {
@@ -1154,10 +1330,42 @@ struct HomeView: View {
         withAnimation(reduceMotion ? .poserFade : .poserRise.delay(0.12)) { permissionShown = true }
     }
 
-    private func finishIntro() {
-        intro = .complete
+    private func finishIntro(_ picks: [ReferenceAsset]) {
+        guard intro == .poses else { return }
+        for pose in picks { bookmarks.setSaved(pose.assetName, true) }
+        suggested = ReferenceCatalog.similar(to: picks).map { String($0.assetName.dropFirst(4)) }.joined(separator: ",")
+        openPlace = ""
         destination = .poses
         searching = false
+        if !picks.isEmpty {
+            notice = Notice(title: picks.count == 1 ? "1 pose in Saved" : "\(picks.count) poses in Saved", actionTitle: "View") {
+                placeID = "saved"
+            }
+        }
+        guard !reduceMotion else {
+            withAnimation(.poserFade) { intro = .complete }
+            return
+        }
+        let screen = UIScreen.main.bounds
+        landed = false
+        flights = picks.compactMap { asset in
+            guard let sticker = asset.sticker, let from = frames["pick-\(asset.assetName)"], from.intersects(screen) else { return nil }
+            return Flight(id: asset.assetName, image: sticker.image, from: from, to: from, fades: true)
+        }
+        intro = .complete
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            if let saved = frames["place-saved"] {
+                for index in flights.indices {
+                    let size = flights[index].from.size
+                    flights[index].to = CGRect(x: saved.midX - size.width * 0.06, y: saved.midY - size.height * 0.06,
+                                               width: size.width * 0.12, height: size.height * 0.12)
+                }
+            }
+            landed = true
+            try? await Task.sleep(for: .milliseconds(1000))
+            flights = []
+        }
     }
 
     private func retainedReference(_ id: String?) -> PoseChoice? {
@@ -1224,7 +1432,6 @@ struct HomeView: View {
     private func presentCamera(_ requested: Launch) {
         var next = requested
         if let source = next.source, !visibleCards.contains(source) { next.source = nil }
-        if next.fromIntro, !next.handsOver { finishIntro() }
         searchFocused = false
         shootCount = shoots.shots.count
         lastShot = nil
@@ -1351,7 +1558,7 @@ struct HomeView: View {
                 failed += 1
             }
         }
-        if !isOnboarding, !imported.isEmpty {
+        if !imported.isEmpty {
             placeID = "saved"
             poseAnchor = nil
         }
@@ -1428,7 +1635,7 @@ struct HomeView: View {
             Task { _ = await StickerRenderer.sticker(from: image) }
             PoseReadings.read(PoseChoice(id: saved.id, image: image))
             if review.quick {
-                afterReview = Launch(pose: PoseChoice(id: saved.id, image: image), fromIntro: isOnboarding)
+                afterReview = Launch(pose: PoseChoice(id: saved.id, image: image))
                 closeReview()
             } else { openNextReview() }
         } catch { self.error = error.localizedDescription }
@@ -1437,7 +1644,7 @@ struct HomeView: View {
     private func scanPhoto(_ review: Review) {
         resumeScan = review.photo
         retainedScan = review.item.id.uuidString
-        afterReview = Launch(scanImage: review.photo, fromIntro: isOnboarding)
+        afterReview = Launch(scanImage: review.photo)
         closeReview()
     }
 

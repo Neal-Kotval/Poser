@@ -81,12 +81,16 @@ See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `
 - **Inside an outing:** one section per pose, each with the reference, its takes, its own best and "Shoot again". Going back to a pose adds to its section. An outing with one pose opens its takes directly. Deleting the last take of a pose removes its section, and "Undo" brings back the order and picks.
 
 ## First time opening
-See `docs/onboarding-mockup.png`. No account and no tutorial.
-1. **Welcome:** a crowd of cutouts, "Copy a pose you like", one button.
-2. **Pick one to try:** six poses. Tapping one moves on. "Use my own photo" below, "Skip" goes to Poses.
-3. **Camera access:** the chosen pose, one reason, "Continue", then the iOS prompt.
-4. **Hand over:** the photo being copied fills the frame, "Hand your phone to whoever is shooting", then "Ready". Shown once.
-5. **Camera:** the normal camera with the pose loaded.
+`docs/onboarding-mockup.png` shows the older flow with one pose pick. No account and no tutorial.
+1. **Welcome:** a crowd of cutouts, "Copy a pose you like", "Get started".
+2. **Where do you take photos?** The five place objects, pick any number. The pigeon starts alone, and someone from each picked place joins it. "Next" appears after the first pick.
+3. **Tap poses you'd try:** the same people fly into a wall built from the picked places. Tap any number, then "Save 3 poses".
+4. **Poses:** the picks fly into Saved. Picked places come first in the row, in the order they were tapped, and the app opens on the first one. Each place starts with the poses whose 3D bodies are closest to the picks.
+
+Both questions have "Skip". Only ask what visibly changes the app, so no name, age, goals or experience. The first tap on a pose then brings up:
+- **Camera access:** the chosen pose, one reason, "Continue", then the iOS prompt.
+- **Hand over:** the photo being copied fills the frame, "Hand your phone to whoever is shooting", then "Ready". Shown once.
+- **Camera:** the normal camera with the pose loaded.
 
 If camera access is refused: "Camera access is off", "Open Settings", "Browse poses". The chosen pose or scan is kept for when they come back, and Poses and Shots still work.
 
