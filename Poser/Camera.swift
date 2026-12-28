@@ -13,53 +13,100 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private let videoQueue = DispatchQueue(label: "poser.camera.vision")
     private let motion = CMMotionManager()
     private let targetLock = NSLock()
-    private var storedTargetX: CGFloat = 0.5
-    private var storedCoachEnabled = false
-    private let analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
+    private var target: (id: UUID, x: CGFloat)?
+    private var analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
+    private var analyzedTargetID: UUID?
     private var coach: LiveCoach?
-    private var pendingReading: LiveReading?
-    private var missedScores = 0
+    private var pose: PoseSkeleton?
+    private var expiry: Task<Void, Never>?
     private var lastSwing = Date.distantPast
     private var wantsToRun = false
     private var isConfigured = false
+    private var onPhoto: ((UIImage) -> Void)?
+    private var photoID: Int64?
+    private var frameAspect: CGFloat = 0.75
     @Published var isReady = false
     @Published var isDemo = false
     @Published var isCapturing = false
     @Published var isPermissionDenied = false
-    @Published var pitch: Double = 0
-    @Published var roll: Double = 0
     @Published var message: String?
-    @Published var poseScore: Int?
-    @Published var coachInstruction: CoachInstruction?
-    @Published var liveFrameAspect: CGFloat = 3.0 / 4.0
-    private var coachEnabled: Bool {
-        get { targetLock.lock(); defer { targetLock.unlock() }; return storedCoachEnabled }
-        set { targetLock.lock(); storedCoachEnabled = newValue; targetLock.unlock() }
+    @Published var instruction: CoachInstruction = .checkSetup
+    @Published var live: [PoseJoint: CGPoint] = [:]
+    @Published var guide: [PoseJoint: CGPoint] = [:]
+    @Published var aspect: CGFloat = 0.75
+
+    func configure(_ analysis: PhotoAnalysis?) {
+        expiry?.cancel()
+        instruction = .checkSetup
+        live = [:]
+        guide = [:]
+        coach = nil
+        pose = analysis?.poseSkeleton
+        targetLock.withLock { target = nil }
+        guard let analysis, let pose, PoseMatcher.compare(reference: pose, live: pose) != nil else { return }
+        let spec = analysis.shotSpec.withSubjectBox(analysis.subjectBox)
+        let coach = LiveCoach(spec: spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
+        guide = coach.guideJoints(for: pose)
+        guard guide[.leftShoulder] != nil, guide[.rightShoulder] != nil else {
+            guide = [:]
+            return
+        }
+        self.coach = coach
+        instruction = .findSubject
+        targetLock.withLock { target = (UUID(), coach.targetBox?.midX ?? 0.5) }
     }
-    var guidePlacement = PoseGuidePlacement.identity {
-        didSet {
-            coach?.guidePlacement = guidePlacement
-            if let center = coach?.targetBox?.midX { targetX = center }
+
+    private func loseSubject() {
+        guard let coach, !live.isEmpty || instruction.kind != .findSubject else { return }
+        live = [:]
+        instruction = .findSubject
+        self.coach = LiveCoach(spec: coach.spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
+    }
+
+    private func receive(_ reading: LiveReading) {
+        guard let coach, let pose else { return }
+        guard reading.subjectBox != nil, reading.pose != nil else {
+            loseSubject()
+            return
+        }
+        let gravity = motion.deviceMotion?.gravity
+        let roll = gravity.map { atan2($0.x, -$0.y) * 180 / .pi } ?? 0
+        let next = coach.update(reading: reading, pitchDegrees: 0, rollDegrees: roll)
+        if let ratio = reading.frameAspect, ratio != aspect {
+            aspect = ratio
+            guide = coach.guideJoints(for: pose)
+        }
+        var joints = reading.joints
+        for (joint, point) in reading.joints {
+            if let previous = live[joint] {
+                joints[joint] = CGPoint(x: previous.x + (point.x - previous.x) * 0.55,
+                                        y: previous.y + (point.y - previous.y) * 0.55)
+            }
+        }
+        live = joints
+        instruction = next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next
+        guard !isDemo else { return }
+        expiry?.cancel()
+        expiry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            self?.loseSubject()
         }
     }
-    /// Set on the main thread. A measured reference turns on step-by-step coaching.
-    var shotSpec: ShotSpec? {
-        didSet {
-            coach = shotSpec.map { LiveCoach(spec: $0, referencePose: targetPose, liveAspect: liveFrameAspect,
-                                             switchAfter: 6, guidePlacement: guidePlacement) }
-            if let center = coach?.targetBox?.midX { targetX = center }
-            pendingReading = nil
-            coachInstruction = shotSpec.map(CoachInstruction.start(for:))
-            poseScore = nil
-            coachEnabled = coach != nil
-        }
+
+    @MainActor func analyzeSample(_ image: UIImage) async {
+        guard isDemo, coach != nil, let pixels = image.cgImage else { return }
+        let orientation = CGImagePropertyOrientation(image.imageOrientation)
+        let size = image.size
+        let targetX = coach?.targetBox?.midX ?? 0.5
+        let reading = await Task.detached(priority: .userInitiated) {
+            let handler = VNImageRequestHandler(cgImage: pixels, orientation: orientation)
+            return LiveFrameAnalyzer.reading(using: handler, frameSize: size,
+                                             focalPixels: LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM),
+                                             subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targetX: targetX)
+        }.value
+        guard !Task.isCancelled, isReady else { return }
+        receive(reading)
     }
-    var targetX: CGFloat {
-        get { targetLock.lock(); defer { targetLock.unlock() }; return storedTargetX }
-        set { targetLock.lock(); storedTargetX = newValue; targetLock.unlock() }
-    }
-    var targetPose: PoseSkeleton?
-    var onPhoto: ((UIImage) -> Void)?
 
     func start() {
         #if targetEnvironment(simulator)
@@ -108,26 +155,19 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                     self.session.commitConfiguration()
                     self.isConfigured = true
                 }
-                self.session.startRunning()
-                DispatchQueue.main.async { self.isReady = true }
+                if !self.session.isRunning { self.session.startRunning() }
+                let running = self.session.isRunning && !self.session.isInterrupted
+                DispatchQueue.main.async {
+                    self.isReady = running
+                    if !running { self.message = "Couldn’t start the camera. Try again." }
+                }
             }
         }
-        if motion.isDeviceMotionAvailable {
+        if motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive {
             motion.deviceMotionUpdateInterval = 0.12
             motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
-                guard let self, let gravity = data?.gravity else { return }
-                self.pitch = atan2(gravity.z, -gravity.y) * 180 / .pi
-                self.roll = atan2(gravity.x, -gravity.y) * 180 / .pi
-                // Frames taken while the phone swings are too blurry to read.
-                if let spin = data?.rotationRate, hypot(hypot(spin.x, spin.y), spin.z) > 1.5 { self.lastSwing = Date() }
-                if Date().timeIntervalSince(self.lastSwing) < 0.3 { self.pendingReading = nil }
-                if let coach = self.coach {
-                    let isNewReading = self.pendingReading != nil
-                    self.coachInstruction = coach.update(reading: self.pendingReading,
-                                                         pitchDegrees: self.pitch, rollDegrees: self.roll)
-                    self.pendingReading = nil
-                    if isNewReading { self.showScore(coach.poseMatch?.score) }
-                    if !coach.hasFreshReading { self.poseScore = nil }
+                if let spin = data?.rotationRate, hypot(hypot(spin.x, spin.y), spin.z) > 1.5 {
+                    self?.lastSwing = Date()
                 }
             }
         }
@@ -135,6 +175,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func stop() {
+        expiry?.cancel()
+        loseSubject()
         #if targetEnvironment(simulator)
         isReady = false
         #else
@@ -147,689 +189,752 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         #endif
     }
 
-    func capture() {
+    func capture(aspect: CGFloat, sample: UIImage?, completion: @escaping (UIImage) -> Void) {
         guard isReady, !isCapturing else { return }
+        message = nil
         isCapturing = true
+        frameAspect = aspect
+        onPhoto = completion
         #if targetEnvironment(simulator)
-        if isDemo {
-            defer { isCapturing = false }
-            guard let image = UIImage(named: "InspirationPortrait") else {
-                message = "The simulator preview image is missing."
+        finish(sample)
+        #else
+        let settings = AVCapturePhotoSettings()
+        photoID = settings.uniqueID
+        queue.async {
+            guard self.session.isRunning, let connection = self.output.connection(with: .video), connection.isActive else {
+                DispatchQueue.main.async { self.finish(nil) }
                 return
             }
-            onPhoto?(image)
-            return
+            if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
+            self.output.capturePhoto(with: settings, delegate: self)
         }
         #endif
-        queue.async {
-            guard self.session.isRunning,
-                  self.output.connection(with: .video)?.isActive == true else {
-                DispatchQueue.main.async { self.isCapturing = false }
-                return
-            }
-            self.output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
-        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        if let error {
-            DispatchQueue.main.async {
-                self.isCapturing = false
-                self.message = error.localizedDescription
-            }
-            return
-        }
-        guard let data = photo.fileDataRepresentation(), let image = UIImage(data: data) else {
-            DispatchQueue.main.async {
-                self.isCapturing = false
-                self.message = "The camera could not process this photo. Try again."
-            }
-            return
-        }
+        let image = error == nil ? photo.fileDataRepresentation().flatMap(UIImage.init(data:)) : nil
+        let id = photo.resolvedSettings.uniqueID
         DispatchQueue.main.async {
-            self.isCapturing = false
-            self.onPhoto?(image)
+            guard self.photoID == id else { return }
+            self.finish(image)
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        guard error != nil else { return }
+        let id = settings.uniqueID
+        DispatchQueue.main.async {
+            guard self.photoID == id else { return }
+            self.finish(nil)
+        }
+    }
+
+    private func finish(_ image: UIImage?) {
+        let completion = onPhoto
+        onPhoto = nil
+        photoID = nil
+        guard let image else {
+            isCapturing = false
+            message = "Couldn’t take the photo. Try again."
+            return
+        }
+        let ratio = frameAspect
+        queue.async {
+            let cropped = Self.crop(image, aspect: ratio)
+            DispatchQueue.main.async {
+                self.isCapturing = false
+                completion?(cropped)
+            }
+        }
+    }
+
+    static func crop(_ image: UIImage, aspect: CGFloat) -> UIImage {
+        guard aspect.isFinite, aspect > 0 else { return image }
+        let size = image.size
+        let width = min(size.width, size.height * aspect)
+        let height = width / aspect
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
+            image.draw(at: CGPoint(x: (width - size.width) / 2, y: (height - size.height) / 2))
         }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard coachEnabled, let reading = analyzer.analyze(sampleBuffer, targetX: targetX) else { return }
-        DispatchQueue.main.async {
-            self.pendingReading = reading
-            if let aspect = reading.frameAspect { self.liveFrameAspect = aspect }
+        guard let current = targetLock.withLock({ target }) else { return }
+        if analyzedTargetID != current.id {
+            analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
+            analyzedTargetID = current.id
         }
-    }
-
-    private func showScore(_ score: Int?) {
-        if let score {
-            missedScores = 0
-            poseScore = poseScore.map { Int((Double($0) * 0.65 + Double(score) * 0.35).rounded()) } ?? score
-        } else {
-            // Vision drops a frame now and then; only clear the score when it stays missing.
-            missedScores += 1
-            if missedScores > 4 { poseScore = nil }
+        guard let reading = analyzer.analyze(sampleBuffer, targetX: current.x) else { return }
+        DispatchQueue.main.async {
+            guard self.isReady, self.targetLock.withLock({ self.target?.id }) == current.id,
+                  Date().timeIntervalSince(self.lastSwing) >= 0.3 else { return }
+            self.receive(reading)
         }
     }
 }
 
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
+    let isReady: Bool
+
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
         view.layer.videoGravity = .resizeAspectFill
         view.layer.session = session
         return view
     }
-    func updateUIView(_ uiView: PreviewView, context: Context) {}
+    func updateUIView(_ uiView: PreviewView, context: Context) {
+        if isReady { uiView.setNeedsLayout() }
+    }
 }
 
 final class PreviewView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     override var layer: AVCaptureVideoPreviewLayer { super.layer as! AVCaptureVideoPreviewLayer }
-}
 
-struct ThirdsGrid: View {
-    var body: some View {
-        GeometryReader { geometry in
-            Path { path in
-                for fraction in [CGFloat(1.0 / 3.0), CGFloat(2.0 / 3.0)] {
-                    let x = geometry.size.width * fraction
-                    let y = geometry.size.height * fraction
-                    path.move(to: CGPoint(x: x, y: 0))
-                    path.addLine(to: CGPoint(x: x, y: geometry.size.height))
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: geometry.size.width, y: y))
-                }
-            }
-            .stroke(.white.opacity(0.4), lineWidth: 0.7)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let connection = layer.connection, connection.videoRotationAngle != 90,
+           connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
         }
-        .allowsHitTesting(false)
     }
 }
 
-struct CameraScreen: View {
-    let recipe: ShotRecipe?
-    let targetX: CGFloat
-    let targetPose: PoseSkeleton?
-    let shotSpec: ShotSpec?
-    let referenceImage: UIImage?
-    let referenceTitle: String?
-    let queueProgress: (current: Int, total: Int)?
-    let isActive: Bool
-    let onCapture: (UIImage) -> Void
-    let onShotPlan: (() -> Void)?
-    let onStartOver: (() -> Void)?
+struct ShootView: View {
+    @EnvironmentObject private var shoots: ShootStore
+    @EnvironmentObject private var inspiration: InspirationStore
+    @EnvironmentObject private var likes: ReferenceLikeStore
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage("poser.autoSave") private var autoSave = false
     @StateObject private var camera = CameraModel()
-    @State private var showGrid = false
-    @State private var showPose = true
-    @State private var showReferencePreview = false
-    @Binding var guidePlacement: PoseGuidePlacement
 
-    init(recipe: ShotRecipe?, targetX: CGFloat, guidePlacement: Binding<PoseGuidePlacement>, targetPose: PoseSkeleton? = nil, shotSpec: ShotSpec? = nil, referenceImage: UIImage? = nil, referenceTitle: String? = nil, queueProgress: (current: Int, total: Int)? = nil, isActive: Bool = true, onCapture: @escaping (UIImage) -> Void, onShotPlan: (() -> Void)? = nil, onStartOver: (() -> Void)? = nil) {
-        self.recipe = recipe
-        self.targetX = targetX
-        self._guidePlacement = guidePlacement
-        self.targetPose = targetPose
-        self.shotSpec = shotSpec
-        self.referenceImage = referenceImage
-        self.referenceTitle = referenceTitle
-        self.queueProgress = queueProgress
-        self.isActive = isActive
-        self.onCapture = onCapture
-        self.onShotPlan = onShotPlan
-        self.onStartOver = onStartOver
+    @State private var pose: PoseChoice?
+    @State private var scene: UIImage?
+    @State private var matches: [SceneMatch] = []
+    @State private var isScanning = false
+    @State private var showSwap = false
+    @State private var showReference = false
+    @State private var review: CompletedShot?
+    @State private var pile: [CompletedShot] = []
+    @State private var pileSticker: UIImage?
+    @State private var pileAppearance = 0
+    @State private var pending: PendingTake?
+    @State private var saveFailed = false
+    @State private var confirmDiscard = false
+    @State private var photosFailed = false
+    @State private var matchedPoseID: UUID?
+    @State private var savedBanner = false
+    @State private var bannerTask: Task<Void, Never>?
+    @State private var scoring = false
+    @State private var viewfinderSize: CGSize = .zero
+
+    private let onBrowse: () -> Void
+    private let onClose: (UUID?) -> Void
+
+    init(pose: PoseChoice?, scanImage: UIImage?, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+        _pose = State(initialValue: pose)
+        _scene = State(initialValue: scanImage)
+        _isScanning = State(initialValue: scanImage != nil)
+        self.onBrowse = onBrowse
+        self.onClose = onClose
     }
 
-    private var coachBar: some View {
-        HStack(spacing: 10) {
-            if let instruction, instruction.kind.arrowCaption != nil {
-                EmptyView()
-            } else if let instruction {
-                Image(systemName: instruction.symbol)
-                    .font(.system(size: 19, weight: .semibold))
-                Text(instruction.text)
-                    .font(.system(size: 15, weight: .semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if instruction?.kind.arrowCaption == nil { Spacer(minLength: 0) }
-            if targetPose != nil || (shotSpec?.silhouette.count ?? 0) >= 3 {
-                VStack(spacing: 1) {
-                    Text("POSE")
-                        .font(.system(size: 8, weight: .bold))
-                        .tracking(0.5)
-                    Text(camera.poseScore.map { "\($0)%" } ?? "—")
-                        .font(.system(size: 15, weight: .bold))
-                        .monospacedDigit()
+    private struct PendingTake {
+        let image: UIImage
+        let reference: PoseChoice
+        let date: Date
+        let matched: Bool
+    }
+
+    private struct PoseOption: Identifiable {
+        let id: UUID
+        let title: String
+        let preview: () -> UIImage?
+        let fullImage: () -> UIImage?
+    }
+
+    private var showsScene: Bool { pose == nil && scene != nil }
+    private var showsViewfinder: Bool { !showsScene && review == nil }
+    private var matched: Bool { camera.instruction.kind == .hold }
+    private var sample: UIImage? { UIImage(named: "InspirationPortrait") }
+    private var latestTake: CompletedShot? {
+        pile.first { take in shoots.shots.contains { $0.id == take.id } }
+    }
+
+    var body: some View {
+        GeometryReader { screen in
+            Group {
+                if showsScene, let scene {
+                    results(scene, top: screen.safeAreaInsets.top)
+                } else if camera.isPermissionDenied {
+                    accessOff(top: screen.safeAreaInsets.top)
+                } else {
+                    viewfinder(top: screen.safeAreaInsets.top)
                 }
-                .accessibilityLabel(camera.poseScore.map { "Pose match \($0) percent" }
-                    ?? "Looking for pose match")
             }
-            Button { showPose.toggle() } label: {
-                Image(systemName: showPose ? "eye.slash" : "eye")
-                    .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel(showPose ? "Hide pose" : "Show pose")
+            .ignoresSafeArea(edges: .top)
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 4)
-        .poserGlass()
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.horizontal, 18)
-    }
-
-    private var arrowLayer: some View {
-        let kind = instruction?.kind
-        return ZStack {
-            if let instruction {
-                CoachArrow(instruction: instruction, roll: camera.roll)
-                    .id(instruction.kind)
-                    .transition(.opacity)
-            }
+        .background(Color.poserPage.ignoresSafeArea())
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+        .environment(\.colorScheme, .dark)
+        .task(id: pose?.id) {
+            camera.configure(nil)
+            guard let pose else { return }
+            let result = try? await AnalysisService.analyze(pose.image)
+            guard !Task.isCancelled else { return }
+            camera.configure(result)
+            if let sample { await camera.analyzeSample(sample) }
         }
-        .animation(.easeOut(duration: 0.2), value: kind)
-        // Feel the match without looking away from the subject.
-        .sensoryFeedback(.success, trigger: kind) { old, new in old != new && new == .hold }
-    }
-
-    private var instruction: CoachInstruction? {
-        #if DEBUG
-        // Launch with `-PoserCoachArrow stepBack` to see an arrow without a live camera.
-        if let kind = UserDefaults.standard.string(forKey: "PoserCoachArrow").flatMap(CoachInstruction.Kind.init(rawValue:)) {
-            return CoachInstruction(kind, kind.arrowCaption ?? kind.rawValue, symbol: "arrow.up")
+        .task(id: scene) {
+            guard let scene else { return }
+            await scan(scene)
+        }
+        .task(id: latestTake?.id) {
+            pileSticker = nil
+            guard let latestTake, let photo = shoots.photoThumbnail(for: latestTake) else { return }
+            let sticker = await StickerRenderer.sticker(from: photo)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.18)) { pileSticker = sticker }
+        }
+        .onAppear { updateCamera() }
+        .onDisappear { camera.stop() }
+        #if !targetEnvironment(simulator)
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.runtimeErrorNotification, object: camera.session).receive(on: RunLoop.main)) { _ in
+            guard showsViewfinder, scenePhase == .active else { return }
+            camera.isReady = false
+            camera.message = "Couldn’t start the camera. Try again."
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.wasInterruptedNotification, object: camera.session).receive(on: RunLoop.main)) { _ in
+            guard showsViewfinder, scenePhase == .active else { return }
+            camera.isReady = false
+            camera.message = "The camera was interrupted."
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.interruptionEndedNotification, object: camera.session).receive(on: RunLoop.main)) { _ in
+            updateCamera()
         }
         #endif
-        return camera.coachInstruction
+        .onChange(of: showsViewfinder) { _, _ in updateCamera() }
+        .onChange(of: scenePhase) { _, _ in updateCamera() }
+        .onChange(of: camera.instruction.kind) { _, kind in
+            if kind != .hold { matchedPoseID = nil }
+            if kind == .findSubject { savedBanner = false }
+        }
+        .onChange(of: instruction) { _, text in
+            if pose != nil, showsViewfinder, UIAccessibility.isVoiceOverRunning {
+                AccessibilityNotification.Announcement(text).post()
+            }
+        }
+        .sheet(isPresented: $showSwap) { swapSheet }
+        .fullScreenCover(isPresented: $showReference) {
+            if let pose { referencePreview(pose.image) }
+        }
+        .fullScreenCover(item: $review) { take in
+            ShotReviewView(shotID: take.id, fromCamera: true, onShoot: { choice in
+                select(choice)
+                review = nil
+            }, onClose: { review = nil })
+            .preferredColorScheme(.dark)
+        }
+        .alert("Couldn’t save to Photos", isPresented: $photosFailed) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Your shot is still in Poser.")
+        }
+        .alert("Discard this unsaved take?", isPresented: $confirmDiscard) {
+            Button("Keep take", role: .cancel) { }
+            Button("Discard", role: .destructive) {
+                pending = nil
+                saveFailed = false
+                close()
+            }
+        } message: {
+            Text("You can keep it here and try saving again.")
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: pileAppearance)
     }
 
-    var body: some View {
-        ZStack {
-            Palette.background.ignoresSafeArea()
-            if camera.isReady {
-                if camera.isDemo {
-                    GeometryReader { geometry in
-                        Image("InspirationPortrait")
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geometry.size.width, height: geometry.size.height)
-                            .clipped()
+    private func viewfinder(top: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            GeometryReader { frame in
+                ZStack(alignment: .bottom) {
+                    ZStack {
+                        if saveFailed, let pending {
+                            fill(pending.image, size: frame.size)
+                        } else if camera.isDemo, let sample {
+                            fill(sample, size: frame.size)
+                        } else {
+                            CameraPreview(session: camera.session, isReady: camera.isReady)
+                        }
+                        if pose != nil, !saveFailed, !camera.guide.isEmpty {
+                            PoseFigure(target: camera.guide, live: camera.live, aspect: camera.aspect,
+                                       correction: camera.instruction.correction, framing: camera.instruction.kind)
+                                .opacity(matched ? 0 : 1)
+                                .animation(.easeOut(duration: 0.16), value: matched)
+                        }
                     }
-                    .ignoresSafeArea()
-                } else {
-                    CameraPreview(session: camera.session)
-                        .ignoresSafeArea()
+                    if camera.isDemo && !saveFailed {
+                        Text("Sample preview")
+                            .font(.poser(13, .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(reduceTransparency ? 1 : 0.65), in: .capsule)
+                            .padding(.bottom, 10)
+                    }
                 }
-                if showGrid { ThirdsGrid().ignoresSafeArea() }
-                if showPose,
-                   (shotSpec?.silhouette.count ?? 0) > 2 || targetPose != nil {
-                    AdjustableCameraGuide(spec: shotSpec, pose: targetPose, targetX: targetX,
-                                          frameAspect: camera.liveFrameAspect,
-                                          aligned: camera.coachInstruction?.kind == .hold,
-                                          placement: $guidePlacement)
-                        .ignoresSafeArea()
+                .frame(width: frame.size.width, height: frame.size.height)
+                .background(.black)
+                .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
+                .overlay(alignment: .top) { frameControls(top: top) }
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewfinderSize = $0 }
+            }
+            footer
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 12) {
+            Text(instruction)
+                .font(.poser(22, .semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .accessibilityIdentifier("shootInstruction")
+            if saveFailed {
+                mainButton("Retry save") { savePending() }
+            } else if camera.message != nil, !camera.isReady, !camera.isPermissionDenied {
+                mainButton("Try again") { camera.start() }
+            } else if let pose {
+                HStack(spacing: 0) {
+                    takesButton.frame(maxWidth: .infinity)
+                    shutter
+                    swapButton(pose).frame(maxWidth: .infinity)
                 }
-                if recipe != nil { arrowLayer }
             } else {
-                VStack(spacing: 12) {
-                    Image(systemName: "camera")
-                        .font(.system(size: 33, weight: .ultraLight))
-                    Text(camera.message ?? "Opening camera…")
-                        .font(.system(size: 15))
-                        .multilineTextAlignment(.center)
-                    if camera.isPermissionDenied {
-                        Button("Open Settings") {
-                            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                            UIApplication.shared.open(url)
-                        }
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(minWidth: 140, minHeight: 44)
-                        .background(Palette.elevated, in: RoundedRectangle(cornerRadius: PoserRadius.control))
-                    }
-                }
-                .foregroundStyle(Palette.primaryText)
-                .padding(30)
-            }
-            VStack {
-                HStack {
-                    Text("poser")
-                        .font(PoserType.wordmark)
-                        .tracking(-1.5)
-                    Spacer()
-                    Button { showGrid.toggle() } label: {
-                        Image(systemName: "square.grid.3x3")
-                            .font(.system(size: 15, weight: .regular))
-                            .foregroundStyle(showGrid ? Palette.primaryText : Palette.secondaryText)
-                            .frame(width: 32, height: 32)
-                            .poserGlass(cornerRadius: 16, interactive: true)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Grid")
-                    .accessibilityValue(showGrid ? "On" : "Off")
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 10)
-
-                if recipe != nil, let referenceImage {
-                    HStack(alignment: .center, spacing: 8) {
-                        if let onStartOver {
-                            Button(action: onStartOver) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 18, weight: .medium))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Back to camera")
-                        }
-                        Button { showReferencePreview = true } label: {
-                            Image(uiImage: referenceImage)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 60, height: 60)
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: PoserRadius.image))
-                                .contentShape(RoundedRectangle(cornerRadius: PoserRadius.image))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Expand reference photo")
-                        if let queueProgress {
-                            Text("SHOT \(queueProgress.current) OF \(queueProgress.total)")
-                                .font(.system(size: 10, weight: .bold))
-                                .tracking(1)
-                        }
-                        Spacer(minLength: 0)
-                        Button { onShotPlan?() } label: {
-                            Image(systemName: "list.bullet")
-                                .font(.system(size: 19, weight: .medium))
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
-                                .poserGlass(interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open shot plan")
-                    }
-                    .padding(.horizontal, 18)
-                }
-                Spacer()
-                if recipe != nil, camera.isReady {
-                    coachBar
-                } else if recipe == nil {
-                    Text("Scan this place to find a shot")
-                    .font(.system(size: 14, weight: .medium))
-                    .padding(14)
-                    .poserGlass()
-                }
-                Button { camera.capture() } label: {
-                    Circle()
-                        .stroke(.white, lineWidth: 2)
-                        .frame(width: 72, height: 72)
-                        .overlay {
-                            if camera.isCapturing {
-                                ProgressView()
-                                    .tint(.black)
-                                    .frame(width: 60, height: 60)
-                                    .background(.white, in: Circle())
-                            } else {
-                                Circle().fill(.white).frame(width: 60, height: 60)
-                            }
-                        }
-                }
-                .disabled(!camera.isReady || camera.isCapturing)
-                .accessibilityLabel(recipe == nil ? "Scan this scene" : "Take photo")
-                .accessibilityHint(camera.isCapturing ? "Processing photo" : "Double tap to capture")
-                .padding(.top, 17)
-                .padding(.bottom, 140)
-            }
-            .foregroundStyle(.white)
-        }
-        .sheet(isPresented: $showReferencePreview) {
-            if let referenceImage {
-                CameraReferencePreview(image: referenceImage)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(.black)
-                    .presentationCornerRadius(28)
+                mainButton("Scan this place", disabled: !camera.isReady || camera.isCapturing) { takePhoto() }
             }
         }
-        .onAppear {
-            camera.onPhoto = onCapture
-            camera.targetX = targetX
-            camera.targetPose = targetPose
-            camera.guidePlacement = guidePlacement
-            camera.shotSpec = shotSpec
-            if isActive { camera.start() }
-        }
-        .onChange(of: isActive) { _, active in
-            if active { camera.start() }
-            else {
-                showReferencePreview = false
-                camera.stop()
-            }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, isActive {
-                camera.start()
-            } else if phase != .active {
-                camera.stop()
-            }
-        }
-        .onChange(of: queueProgress?.current) { _, _ in
-            guidePlacement = .identity
-            camera.targetPose = targetPose
-            camera.targetX = targetX
-            camera.shotSpec = shotSpec
-            camera.poseScore = nil
-        }
-        .onChange(of: targetPose?.points) { _, _ in
-            camera.targetPose = targetPose
-            camera.shotSpec = shotSpec
-            camera.poseScore = nil
-        }
-        .onChange(of: shotSpec) { _, newValue in
-            guidePlacement = .identity
-            camera.guidePlacement = .identity
-            camera.shotSpec = newValue
-        }
-        .onChange(of: guidePlacement) { _, placement in camera.guidePlacement = placement }
-        .onChange(of: referenceImage) { _, _ in
-            guidePlacement = .identity
-            camera.guidePlacement = .identity
-            showReferencePreview = false
-        }
-        .onChange(of: targetX) { _, newValue in camera.targetX = newValue }
-        .onDisappear { camera.stop() }
-        .alert("Camera issue", isPresented: Binding(
-            get: { camera.isReady && camera.message != nil },
-            set: { if !$0 { camera.message = nil } }
-        )) {
-            Button("OK", role: .cancel) { camera.message = nil }
-        } message: { Text(camera.message ?? "") }
-    }
-}
-
-/// Moves in the direction to go, so the photographer can follow it while watching the subject.
-private struct CoachArrow: View {
-    let instruction: CoachInstruction
-    let roll: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if let caption = instruction.kind.arrowCaption {
-            GeometryReader { geometry in
-                VStack(spacing: 10) {
-                    arrow
-                    Text(caption).font(.system(size: 14, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.55), radius: 5)
-                .position(x: geometry.size.width * anchor.x, y: geometry.size.height * anchor.y)
-            }
-            .allowsHitTesting(false)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(instruction.text)
-        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 
-    private var anchor: UnitPoint {
-        switch instruction.kind {
-        case .panLeft: UnitPoint(x: 0.17, y: 0.42)
-        case .panRight: UnitPoint(x: 0.83, y: 0.42)
-        // Beside the subject, never over their face.
-        case .tiltUp, .tiltDown, .raisePhone, .lowerPhone: UnitPoint(x: 0.82, y: 0.42)
-        case .level: UnitPoint(x: 0.5, y: 0.42)
-        default: UnitPoint(x: 0.5, y: 0.6)
-        }
+    private var instruction: String {
+        if saveFailed { return "Couldn’t save this take" }
+        if let message = camera.message { return message }
+        if pose == nil { return "Point at where you want to shoot" }
+        if matched, matchedPoseID == pose?.id { return "Saved. Take a few more" }
+        if savedBanner { return "Saved in Shots" }
+        return camera.instruction.shootText
     }
 
-    @ViewBuilder private var arrow: some View {
-        switch instruction.kind {
-        case .panLeft: chevrons("chevron.left", vertical: false, forward: false)
-        case .panRight: chevrons("chevron.right", vertical: false, forward: true)
-        case .tiltUp: chevrons("chevron.up", vertical: true, forward: false)
-        case .tiltDown: chevrons("chevron.down", vertical: true, forward: true)
-        case .stepCloser: onGround(chevrons("chevron.up", vertical: true, forward: false, size: 62))
-        case .stepBack: onGround(chevrons("chevron.down", vertical: true, forward: true, size: 62))
-        case .raisePhone: phone(up: true)
-        case .lowerPhone: phone(up: false)
-        case .subjectTurnRight: onGround(turn("arrow.clockwise", degrees: 180))
-        case .subjectTurnLeft: onGround(turn("arrow.counterclockwise", degrees: -180))
-        case .level: horizon
-        case .findSubject, .adjustPose, .faceShadow, .sceneLight, .checkSetup, .hold: EmptyView()
-        }
-    }
-
-    /// Three chevrons that light up one after another toward the target.
-    private func chevrons(_ symbol: String, vertical: Bool, forward: Bool, size: CGFloat = 38) -> some View {
-        let layout = vertical ? AnyLayout(VStackLayout(spacing: -size * 0.1)) : AnyLayout(HStackLayout(spacing: 0))
-        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
-            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) / 1.1
-            layout {
-                ForEach(0..<3, id: \.self) { index in
-                    let order = Double(forward ? index : 2 - index) / 3
-                    let age = (phase - order + 1).truncatingRemainder(dividingBy: 1)
-                    Image(systemName: symbol)
-                        .font(.system(size: size, weight: .bold))
-                        .opacity(reduceMotion ? 1 : 1 - 0.75 * age)
+    private func frameControls(top: CGFloat) -> some View {
+        HStack(alignment: .top) {
+            roundButton("xmark", label: showsScene ? "Close scan" : "Close camera", action: close)
+                .disabled(camera.isCapturing)
+            Spacer()
+            if let pose {
+                Button { showReference = true } label: {
+                    StickerView(image: pose.image).id(pose.id)
+                        .frame(width: 74, height: 119)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("See reference photo")
+            } else if showsScene, !isScanning {
+                roundButton("arrow.clockwise", label: "Scan again") {
+                    scene = nil
+                    matches = []
                 }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, top + 6)
     }
 
-    private func onGround(_ content: some View) -> some View {
-        content.rotation3DEffect(.degrees(55), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
-    }
-
-    private func turn(_ symbol: String, degrees: Double) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 96, weight: .semibold))
-            .phaseAnimator(reduceMotion ? [0.0] : [0.0, 1.0]) { view, phase in
-                view.rotationEffect(.degrees(phase * degrees)).opacity(phase == 0 ? 1 : 0.35)
-            } animation: { $0 == 0 ? nil : .easeInOut(duration: 1.1) }
-    }
-
-    private func phone(up: Bool) -> some View {
-        VStack(spacing: 6) {
-            if up { Image(systemName: "chevron.up").font(.system(size: 26, weight: .bold)) }
-            Image(systemName: "iphone.gen3").font(.system(size: 46, weight: .medium))
-            if !up { Image(systemName: "chevron.down").font(.system(size: 26, weight: .bold)) }
-        }
-        .phaseAnimator(reduceMotion ? [0.0] : [0.0, 1.0]) { view, phase in
-            view.offset(y: (up ? -1 : 1) * (phase * 44 - 22) * (reduceMotion ? 0 : 1)).opacity(phase == 0 ? 1 : 0.35)
-        } animation: { $0 == 0 ? nil : .easeInOut(duration: 0.9) }
-    }
-
-    /// The solid line stays level with the world; straighten until it covers the dashed one.
-    private var horizon: some View {
-        ZStack {
-            Capsule().stroke(style: StrokeStyle(lineWidth: 2, dash: [6, 6])).frame(width: 170, height: 2)
-            Capsule().frame(width: 170, height: 4).rotationEffect(.degrees(-roll))
-        }
-        .frame(height: 60)
-    }
-}
-
-struct CameraGuideInteractionFrameKey: PreferenceKey {
-    static var defaultValue: CGRect = .null
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if !next.isNull { value = next }
-    }
-}
-
-private struct AdjustableCameraGuide: View {
-    let spec: ShotSpec?
-    let pose: PoseSkeleton?
-    let targetX: CGFloat
-    let frameAspect: CGFloat
-    let aligned: Bool
-    @Binding var placement: PoseGuidePlacement
-    @GestureState private var translation: CGSize = .zero
-    @GestureState private var magnification: CGFloat = 1
-    @State private var snapLines = PoseGuideSnapping.Lines()
-
-    private func basePoints(in size: CGSize) -> [CGPoint] {
-        if let spec, spec.silhouette.count > 2 {
-            let ratio: CGFloat
-            if case .exif(let mm) = spec.focalSource, mm > 0 {
-                ratio = CGFloat(LensModel.phoneMainEquivalentMM / mm)
-            } else { ratio = 1 }
-            return FrameMapping.mapOutline(spec.silhouette, fromAspect: spec.imageAspect,
-                                            intoAspect: frameAspect, focalRatio: ratio)
-        }
-        let center = CGPoint(x: size.width * min(max(targetX, 0.25), 0.75), y: size.height * 0.53)
-        return [CGPoint(x: center.x - 85, y: center.y - 155),
-                CGPoint(x: center.x + 85, y: center.y - 155),
-                CGPoint(x: center.x + 85, y: center.y + 155),
-                CGPoint(x: center.x - 85, y: center.y + 155)].map {
-            FrameMapping.framePoint($0, frameAspect: frameAspect, viewSize: size)
-        }
-    }
-
-    private func adjusted(drag: CGSize, zoom: CGFloat, base: CGRect, visible: CGRect, size: CGSize) -> PoseGuidePlacement {
-        let delta = FrameMapping.frameTranslation(drag, frameAspect: frameAspect, viewSize: size)
-        return PoseGuidePlacement(scale: placement.scale * zoom,
-                                  offset: CGSize(width: placement.offset.width + delta.width,
-                                                 height: placement.offset.height + delta.height))
-            .constrained(baseBounds: base, visibleBounds: visible)
-    }
-
-    private func snapped(drag: CGSize, zoom: CGFloat, base: CGRect, visible: CGRect, size: CGSize) -> PoseGuideSnapping.Result {
-        let raw = adjusted(drag: drag, zoom: zoom, base: base, visible: visible, size: size)
-        guard drag != .zero else { return .init(placement: raw, lines: .init()) }
-        let threshold = FrameMapping.frameTranslation(CGSize(width: 12, height: 12), frameAspect: frameAspect, viewSize: size)
-        return PoseGuideSnapping.snap(raw, base: base, viewport: visible,
-                                      threshold: threshold, retaining: snapLines)
-    }
-
-    var body: some View {
-        GeometryReader { geometry in
-            let points = basePoints(in: geometry.size)
-            let base = FrameMapping.boundingBox(of: points) ?? .zero
-            let topLeft = FrameMapping.framePoint(CGPoint(x: 16, y: 16), frameAspect: frameAspect, viewSize: geometry.size)
-            let bottomRight = FrameMapping.framePoint(CGPoint(x: geometry.size.width - 16, y: geometry.size.height - 16),
-                                                      frameAspect: frameAspect, viewSize: geometry.size)
-            let visible = CGRect(x: topLeft.x, y: topLeft.y, width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y)
-            let snap = snapped(drag: translation, zoom: magnification, base: base, visible: visible, size: geometry.size)
-            let current = snap.placement
-            let screenPoints = current.applying(to: points).map {
-                FrameMapping.viewPoint($0, frameAspect: frameAspect, viewSize: geometry.size)
-            }
-            let bounds = FrameMapping.boundingBox(of: screenPoints) ?? .zero
-            let committedPoints = placement.applying(to: points).map {
-                FrameMapping.viewPoint($0, frameAspect: frameAspect, viewSize: geometry.size)
-            }
-            let committedBounds = (FrameMapping.boundingBox(of: committedPoints) ?? .zero).insetBy(dx: -24, dy: -24)
-            let container = geometry.frame(in: .named("homePager"))
-            let isAligned = aligned && translation == .zero && magnification == 1
-
+    private var shutter: some View {
+        Button(action: takePhoto) {
             ZStack {
-                Path { path in
-                    if let x = snap.lines.vertical {
-                        let point = FrameMapping.viewPoint(CGPoint(x: x, y: 0), frameAspect: frameAspect, viewSize: geometry.size)
-                        path.move(to: CGPoint(x: point.x, y: 0))
-                        path.addLine(to: CGPoint(x: point.x, y: geometry.size.height))
-                    }
-                    if let y = snap.lines.horizontal {
-                        let point = FrameMapping.viewPoint(CGPoint(x: 0, y: y), frameAspect: frameAspect, viewSize: geometry.size)
-                        path.move(to: CGPoint(x: 0, y: point.y))
-                        path.addLine(to: CGPoint(x: geometry.size.width, y: point.y))
-                    }
-                }
-                .stroke(.cyan.opacity(0.75), lineWidth: 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                if (spec?.silhouette.count ?? 0) > 2 {
-                    Path { path in
-                        path.addLines(screenPoints)
-                        path.closeSubpath()
-                    }
-                    .stroke(.white.opacity(isAligned ? 0.95 : 0.7),
-                            style: StrokeStyle(lineWidth: isAligned ? 3 : 2,
-                                               lineJoin: .round, dash: isAligned ? [] : [8, 6]))
-                    .allowsHitTesting(false)
-                } else if let pose {
-                    BubblePoseFigure(target: pose, progress: 1)
-                        .opacity(0.3)
-                        .frame(width: bounds.width, height: bounds.height)
-                        .position(x: bounds.midX, y: bounds.midY)
-                        .allowsHitTesting(false)
-                }
-                Color.clear
-                    .frame(width: bounds.width + 48, height: bounds.height + 48)
-                    .contentShape(Rectangle())
-                    .position(x: bounds.midX, y: bounds.midY)
-                    .gesture(
-                        DragGesture(minimumDistance: 2, coordinateSpace: .named("cameraGuideCanvas"))
-                            .simultaneously(with: MagnificationGesture())
-                            .updating($translation) { value, state, _ in state = value.first?.translation ?? .zero }
-                            .updating($magnification) { value, state, _ in state = value.second ?? 1 }
-                            .onEnded { value in
-                                placement = snapped(drag: value.first?.translation ?? .zero, zoom: value.second ?? 1,
-                                                    base: base, visible: visible, size: geometry.size).placement
-                                snapLines = .init()
-                            }
-                    )
-                    .simultaneousGesture(TapGesture(count: 2).onEnded { placement = .identity })
-                    .accessibilityElement()
-                    .accessibilityLabel("Adjust pose outline")
-                    .accessibilityHint("Drag to move. Pinch to resize. Double tap to reset.")
-                    .accessibilityValue("\(Int(current.scale * 100)) percent size")
-                    .accessibilityAdjustableAction { direction in
-                        var next = placement
-                        switch direction {
-                        case .increment: next.scale += 0.1
-                        case .decrement: next.scale -= 0.1
-                        @unknown default: break
-                        }
-                        placement = next.constrained(baseBounds: base, visibleBounds: visible)
-                    }
-                    .accessibilityAction { placement = .identity }
-                    .accessibilityAction(named: Text("Reset pose outline")) { placement = .identity }
+                Circle().fill(.white).padding(9)
+                Circle().strokeBorder(matched ? Color.poserBlue : .white, lineWidth: 4).padding(2)
+                if matched { Circle().strokeBorder(.white, lineWidth: 1.5) }
             }
-            .onChange(of: snap.lines) { old, new in
-                if (new.vertical != nil && old.vertical != new.vertical)
-                    || (new.horizontal != nil && old.horizontal != new.horizontal) {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                }
-                snapLines = new
-            }
-            .preference(key: CameraGuideInteractionFrameKey.self,
-                        value: committedBounds.offsetBy(dx: container.minX, dy: container.minY))
+            .frame(width: 76, height: 76)
+            .opacity(camera.isCapturing ? 0.68 : 1)
         }
-        .coordinateSpace(name: "cameraGuideCanvas")
+        .buttonStyle(.plain)
+        .disabled(!camera.isReady || camera.isCapturing)
+        .accessibilityLabel("Take photo")
+        .accessibilityIdentifier("takePhoto")
     }
-}
 
-private struct CameraReferencePreview: View {
-    let image: UIImage
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
-            .accessibilityLabel("Reference photo")
-            .safeAreaInset(edge: .top) {
-                HStack {
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .poserGlass(cornerRadius: 22, interactive: true)
+    @ViewBuilder private var takesButton: some View {
+        if let latestTake, let thumbnail = shoots.photoThumbnail(for: latestTake) {
+            Button { review = latestTake } label: {
+                ZStack {
+                    if let pileSticker {
+                        Image(uiImage: pileSticker).resizable().scaledToFit()
+                            .frame(width: 58, height: 67)
+                            .rotationEffect(.degrees(-6))
+                    } else {
+                        if pile.count > 1 {
+                            RoundedRectangle(cornerRadius: 7).fill(.white.opacity(0.55))
+                                .frame(width: 42, height: 56).rotationEffect(.degrees(8)).offset(x: 4)
+                        }
+                        Image(uiImage: thumbnail).resizable().scaledToFill()
+                            .frame(width: 42, height: 56)
+                            .clipShape(.rect(cornerRadius: 7))
+                            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.white, lineWidth: 3) }
+                            .rotationEffect(.degrees(-5))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close reference photo")
                 }
-                .padding(16)
+                .id(latestTake.id)
+                .transition(reduceMotion ? .opacity : .offset(y: -18).combined(with: .opacity))
+                .frame(width: 76, height: 76)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .disabled(camera.isCapturing)
+            .accessibilityLabel("Review takes")
+        } else {
+            Color.clear.frame(width: 76, height: 76).accessibilityHidden(true)
+        }
+    }
+
+    private func swapButton(_ pose: PoseChoice) -> some View {
+        Button { showSwap = true } label: {
+            VStack(spacing: 2) {
+                StickerView(image: pose.image).id(pose.id).frame(width: 54, height: 51)
+                Text("Swap pose").font(.poser(13, .medium)).multilineTextAlignment(.center)
+            }
+            .frame(minWidth: 46, minHeight: 76)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(camera.isCapturing)
+        .accessibilityLabel("Swap pose")
+    }
+
+    private var swapSheet: some View {
+        VStack(spacing: 12) {
+            Text("Swap pose")
+                .font(.poser(20, .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 24)
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 15) {
+                    ForEach(swapOptions) { option in
+                        poseButton(option, width: nil, height: 151, showsTitle: false)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 20)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            roundButton("xmark", label: "Close swap pose") { showSwap = false }
+                .padding(.top, 12).padding(.trailing, 14)
+        }
+        .presentationDragIndicator(.visible)
+        .presentationDetents([.fraction(0.7), .large])
+        .presentationBackground(Color.poserTile)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func referencePreview(_ image: UIImage) -> some View {
+        Image(uiImage: image).resizable().scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Reference photo")
+            .background(.black)
+            .overlay(alignment: .topLeading) {
+                roundButton("xmark", label: "Close reference photo") { showReference = false }
+                    .padding(16)
+            }
+            .preferredColorScheme(.dark)
+    }
+
+    private func results(_ image: UIImage, top: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            GeometryReader { frame in
+                fill(image, size: frame.size)
+                    .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
+                    .overlay(alignment: .top) { frameControls(top: top) }
+                    .overlay(alignment: .top) {
+                        if !isScanning, !matches.isEmpty {
+                            Text(placeTitle)
+                                .font(.poser(20, .semibold))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(.black.opacity(reduceTransparency ? 1 : 0.60), in: .capsule)
+                                .padding(.horizontal, 62).padding(.top, top + 9)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                    }
+            }
+            if isScanning {
+                Image("tourist").resizable().scaledToFit().frame(height: 104)
+                    .padding(.top, -40).accessibilityHidden(true)
+                    .phaseAnimator([-8.0, 7.0], content: { picture, angle in
+                        picture.rotationEffect(.degrees(reduceMotion ? 0 : angle))
+                    }, animation: { _ in .easeInOut(duration: 0.72) })
+                ProgressView("Finding poses for this place")
+                    .font(.poser(17, .medium))
+                    .padding(.vertical, 12)
+            } else if matches.isEmpty {
+                Image("peck").resizable().scaledToFit().frame(height: 104)
+                    .padding(.top, -40).accessibilityHidden(true)
+                Text("No poses found here")
+                    .font(.poser(22, .semibold))
+                    .padding(.vertical, 12)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 10) {
+                        ForEach(matches.compactMap { option(for: $0.id) }) { option in
+                            poseButton(option, width: 108, height: 151, showsTitle: true)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 20)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
+                }
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.hidden)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, -55)
+            }
+            mainButton("Browse poses", action: onBrowse)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+        }
+    }
+
+    private func accessOff(top: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Color.black
+                .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
+                .overlay(alignment: .top) { frameControls(top: top) }
+            Image("nap").resizable().scaledToFit().frame(height: 138)
+                .padding(.top, -117).accessibilityHidden(true)
+            Text("Camera access is off")
+                .font(.poser(22, .semibold)).accessibilityAddTraits(.isHeader)
+                .padding(.top, 16)
+            Text("Turn it on in Settings to take shots here.")
+                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.top, 5).padding(.bottom, 22).padding(.horizontal, 20)
+            mainButton("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            .padding(.horizontal, 20)
+            Button("Browse poses", action: onBrowse)
+                .font(.poser(17, .semibold)).buttonStyle(.plain).frame(minHeight: 46)
+        }
+    }
+
+    private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 46, height: 46)
+                .background(.black.opacity(reduceTransparency ? 1 : 0.50), in: .circle)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func mainButton(_ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.poser(17, .semibold))
+                .multilineTextAlignment(.center)
+                .padding(.vertical, 12).padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(Color.poserBlue, in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .opacity(disabled ? 0.52 : 1)
+        .disabled(disabled)
+    }
+
+    private func fill(_ image: UIImage, size: CGSize) -> some View {
+        Image(uiImage: image).resizable().scaledToFill()
+            .frame(width: size.width, height: size.height).clipped()
+            .accessibilityHidden(true)
+    }
+
+    private var placeTitle: String {
+        for match in matches.prefix(3) {
+            if let tag = ReferenceCatalog.asset(id: match.id)?.tags.first(where: { $0.kind == .setting }) {
+                return switch tag.value {
+                case "cafe": "Poses for a café"
+                case "street", "wall", "window": "Poses for the street"
+                case "stairs": "Poses for steps"
+                case "park", "garden", "landscape": "Poses for outdoors"
+                case "water", "beach": "Poses by the water"
+                default: "Poses for this place"
+                }
+            }
+        }
+        return "Poses for this place"
+    }
+
+    private func option(for id: UUID) -> PoseOption? {
+        if let asset = ReferenceCatalog.asset(id: id) {
+            return PoseOption(id: id, title: asset.pose?.capitalized ?? "Reference pose",
+                              preview: { asset.preview }, fullImage: { asset.image ?? asset.preview })
+        }
+        guard let item = inspiration.items.first(where: { $0.id == id }) else { return nil }
+        return PoseOption(id: id, title: item.title, preview: { inspiration.image(for: item) },
+                          fullImage: { inspiration.poseImage(for: item) })
+    }
+
+    private var swapOptions: [PoseOption] {
+        guard let pose else { return [] }
+        let current = PoseOption(id: pose.id, title: option(for: pose.id)?.title ?? "Current pose",
+                                 preview: { pose.image }, fullImage: { pose.image })
+        let catalog = ReferenceCatalog.feedItems
+        let place = ReferenceCatalog.asset(id: pose.id)?.setting
+        let matching = place.map { value in catalog.filter { $0.setting == value } } ?? []
+        let saved = catalog.filter { likes.isLiked($0.assetName) }
+        let ids = matches.map(\.id) + matching.map(\.id) + inspiration.items.map(\.id) + saved.map(\.id) + catalog.map(\.id)
+        var visited: Set<UUID> = [pose.id]
+        return [current] + ids.compactMap { visited.insert($0).inserted ? option(for: $0) : nil }
+    }
+
+    private func poseButton(_ option: PoseOption, width: CGFloat?, height: CGFloat, showsTitle: Bool) -> some View {
+        Button {
+            guard let image = option.fullImage() else { return }
+            select(PoseChoice(id: option.id, image: image))
+        } label: {
+            VStack(spacing: 6) {
+                Group {
+                    if let preview = option.preview() { StickerView(image: preview) }
+                    else { Image(systemName: "photo").foregroundStyle(Color.poserSecondary) }
+                }
+                .frame(maxWidth: .infinity).frame(height: height)
+                if showsTitle {
+                    Text(option.title).font(.poser(15, .medium)).multilineTextAlignment(.center)
+                }
+            }
+            .frame(width: width)
+            .contentShape(.rect)
+            .overlay(alignment: .topTrailing) {
+                if pose?.id == option.id {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 27, height: 27)
+                        .background(Color.poserBlue, in: .circle)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option.title)
+        .accessibilityAddTraits(pose?.id == option.id ? .isSelected : [])
+    }
+
+    private func updateCamera() {
+        if scenePhase == .active, showsViewfinder { camera.start() }
+        else { camera.stop() }
+    }
+
+    private func select(_ choice: PoseChoice) {
+        showSwap = false
+        guard pose?.id != choice.id else { return }
+        camera.configure(nil)
+        matchedPoseID = nil
+        savedBanner = false
+        pose = choice
+    }
+
+    private func close() {
+        guard !camera.isCapturing else { return }
+        if pending != nil { confirmDiscard = true }
+        else if pose != nil, scene != nil {
+            pose = nil
+            matchedPoseID = nil
+        } else {
+            onClose(latestTake?.id)
+        }
+    }
+
+    private func takePhoto() {
+        guard viewfinderSize.width > 0, viewfinderSize.height > 0 else { return }
+        let selected = pose
+        let date = Date()
+        let wasMatched = matched
+        camera.capture(aspect: viewfinderSize.width / viewfinderSize.height, sample: sample) { image in
+            if let selected {
+                pending = PendingTake(image: image, reference: selected, date: date, matched: wasMatched)
+                savePending()
+            } else {
+                isScanning = true
+                scene = image
+            }
+        }
+    }
+
+    private func savePending() {
+        guard let take = pending else { return }
+        do {
+            let shot = try shoots.add(photo: take.image, reference: take.reference.image,
+                                      referenceID: take.reference.id, createdAt: take.date)
+            pending = nil
+            saveFailed = false
+            let motion: Animation = reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0.16)
+            withAnimation(motion) { pile.insert(shot, at: 0) }
+            pileAppearance += 1
+            matchedPoseID = take.matched ? take.reference.id : nil
+            savedBanner = true
+            bannerTask?.cancel()
+            bannerTask = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(1.15)) } catch { return }
+                savedBanner = false
+            }
+            if !scoring {
+                scoring = true
+                Task {
+                    var latestID: UUID?
+                    repeat {
+                        latestID = pile.first?.id
+                        await shoots.scoreMissingMatches()
+                    } while latestID != pile.first?.id
+                    scoring = false
+                }
+            }
+            if autoSave {
+                PhotoLibrarySaver.save(take.image) { success in photosFailed = !success }
+            }
+        } catch {
+            saveFailed = true
+        }
+    }
+
+    private func scan(_ image: UIImage) async {
+        isScanning = true
+        var candidates: [SceneCandidate] = []
+        for (index, item) in inspiration.items.enumerated() {
+            guard !Task.isCancelled else { return }
+            autoreleasepool {
+                if let photo = inspiration.image(for: item) {
+                    candidates.append(SceneCandidate(id: item.id, image: photo.resized(maxDimension: 320)))
+                }
+            }
+            if index % 16 == 15 { await Task.yield() }
+        }
+        let result = await ReferenceSearch.sceneMatches(for: image, inspiration: candidates)
+        guard !Task.isCancelled else { return }
+        matches = result.filter { $0.score >= 0.22 }
+        isScanning = false
     }
 }
 

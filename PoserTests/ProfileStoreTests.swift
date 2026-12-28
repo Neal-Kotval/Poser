@@ -36,6 +36,88 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(reopened.profile.avatarFilename, "avatar.jpg")
     }
 
+    func testStickerAvatarAndNameSurviveReopeningAndCanBeCleared() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = UserProfileStore(folder: folder)
+
+        try store.edit(name: "  Sam\nLee  ", avatar: sampleImage(), sticker: true)
+        let reopened = UserProfileStore(folder: folder)
+        XCTAssertEqual(reopened.profile.displayName, "Sam Lee")
+        XCTAssertEqual(reopened.profile.avatarFilename, "avatar.png")
+        XCTAssertNotNil(reopened.avatarImage)
+
+        try reopened.clearProfile()
+        XCTAssertEqual(UserProfileStore(folder: folder).profile, .default)
+        XCTAssertNil(reopened.avatarImage)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testOutingsGroupConsecutiveTakesAndUseFirstPoseForCover() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ShootStore(folder: folder)
+        let image = sampleImage()
+        let firstPose = UUID()
+        let secondPose = UUID()
+        let start = Date(timeIntervalSince1970: 100_000)
+
+        let first = try store.add(photo: image, reference: image, matchScore: 41, referenceID: firstPose, createdAt: start)
+        let second = try store.add(photo: image, reference: image, matchScore: 99, referenceID: secondPose, createdAt: start.addingTimeInterval(3599))
+        let returnTake = try store.add(photo: image, reference: image, matchScore: 83, referenceID: firstPose, createdAt: start.addingTimeInterval(7100))
+        let later = try store.add(photo: image, reference: image, referenceID: firstPose, createdAt: start.addingTimeInterval(10700))
+
+        let outings = store.outings
+        XCTAssertEqual(outings.map(\.id), [later.id, first.id])
+        let outing = try XCTUnwrap(outings.last)
+        XCTAssertEqual(outing.poses.map(\.id), [firstPose, secondPose])
+        XCTAssertEqual(outing.poses[0].takes.map(\.id), [first.id, returnTake.id])
+        XCTAssertEqual(outing.cover.id, returnTake.id)
+        XCTAssertEqual(outing.poses[1].best.id, second.id)
+    }
+
+    func testBestPickAndUndoRestoreOrderAndFilesAcrossReopening() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ShootStore(folder: folder)
+        let image = sampleImage()
+        let pose = UUID()
+        let start = Date(timeIntervalSince1970: 100_000)
+        let first = try store.add(photo: image, reference: image, matchScore: 41, referenceID: pose, createdAt: start)
+        let second = try store.add(photo: image, reference: image, matchScore: 90, referenceID: pose, createdAt: start.addingTimeInterval(10))
+        let otherOuting = try store.add(photo: image, reference: image, matchScore: 30, referenceID: pose, createdAt: start.addingTimeInterval(4000))
+        try store.pickBest(otherOuting)
+        try store.pickBest(first)
+
+        let reopened = ShootStore(folder: folder)
+        XCTAssertEqual(reopened.outings.map(\.cover.id), [otherOuting.id, first.id])
+        XCTAssertEqual(reopened.outings.last?.poses.first?.closest?.id, second.id)
+        try reopened.delete([first.id])
+        XCTAssertEqual(reopened.outings.last?.cover.id, second.id)
+        XCTAssertNotNil(reopened.photo(for: first))
+        try reopened.pickBest(second)
+
+        try reopened.undoDeletion()
+        let restored = ShootStore(folder: folder)
+        XCTAssertEqual(restored.shots.map(\.id), [otherOuting.id, second.id, first.id])
+        XCTAssertEqual(restored.outings.map(\.cover.id), [otherOuting.id, first.id])
+        XCTAssertEqual(restored.outings.last?.poses.first?.takes.filter { $0.isBest == true }.map(\.id), [first.id])
+        XCTAssertNotNil(restored.reference(for: first))
+
+        try restored.delete([first.id, second.id])
+        let committed = ShootStore(folder: folder)
+        XCTAssertEqual(committed.shots.map(\.id), [otherOuting.id])
+        XCTAssertNil(committed.photo(for: first))
+        XCTAssertNil(committed.reference(for: second))
+    }
+
+    private func sampleImage() -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 24, height: 32)).image { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 32))
+        }
+    }
+
     func testCorruptJSONBackedUpOnStoreInit() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

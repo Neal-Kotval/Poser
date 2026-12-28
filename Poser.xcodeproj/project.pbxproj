@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		113D6761988EB0B77F608C21 /* Fonts in Resources */ = {isa = PBXBuildFile; fileRef = 113D6761988EB0B77F608C22 /* Fonts */; };
 		107A817D5BC1B6E99DBB3EC5 /* MatchingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDFC842150A09ED8B7AECD16 /* MatchingTests.swift */; };
 		2EEC321518B836FE4F1F9201 /* PoseTutorial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CFBB70FB62CEEB43C5F311C /* PoseTutorial.swift */; };
 		350C719386422C12520F1ED4 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00E9C851F5E46FCB3464F117 /* Camera.swift */; };
@@ -46,6 +47,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		113D6761988EB0B77F608C22 /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fonts; sourceTree = "<group>"; };
+		113D6761988EB0B77F608C23 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		00E9C851F5E46FCB3464F117 /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
 		27A4ED2C0016F1A86C4B3C25 /* ShootStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShootStore.swift; sourceTree = "<group>"; };
 		2F796CF4EF566BF4C674566A /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design.swift; sourceTree = "<group>"; };
@@ -121,6 +124,8 @@
 			isa = PBXGroup;
 			children = (
 				76BBB6E7618692362776FC5B /* Assets.xcassets */,
+				113D6761988EB0B77F608C22 /* Fonts */,
+				113D6761988EB0B77F608C23 /* Info.plist */,
 				B28EA2C3D4E5F60718293A4B /* PinterestLibrary */,
 				00E9C851F5E46FCB3464F117 /* Camera.swift */,
 				2F796CF4EF566BF4C674566A /* Design.swift */,
@@ -226,6 +231,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				97E9A3BF780BAF0A78277ECA /* Assets.xcassets in Resources */,
+				113D6761988EB0B77F608C21 /* Fonts in Resources */,
 				A17D91B2C3D4E5F60718293A /* PinterestLibrary in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -286,6 +292,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = Poser/Info.plist;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -468,6 +475,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = Poser/Info.plist;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

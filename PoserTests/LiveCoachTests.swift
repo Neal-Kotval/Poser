@@ -1,7 +1,37 @@
 import XCTest
+import UIKit
 @testable import Poser
 
 final class LiveCoachTests: XCTestCase {
+    func testCaptureKeepsViewfinderAspectForRotatedPhotos() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let landscape = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 80), format: format).image { context in
+            context.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        }
+        let portrait = UIImage(cgImage: try XCTUnwrap(landscape.cgImage), scale: 1, orientation: .right)
+        let capture = CameraModel.crop(portrait, aspect: 0.5)
+        XCTAssertEqual(capture.size, CGSize(width: 60, height: 120))
+        XCTAssertEqual(capture.imageOrientation, .up)
+    }
+
+    func testLimbCorrectionIdentifiesThePersonAndTheHighlightedJoint() throws {
+        let pose = PoseSkeleton.example(for: ShotRecipe.presets[1])
+        let elbow = try XCTUnwrap(pose[.leftElbow])
+        var points = pose.points
+        points[.leftWrist] = CGPoint(x: elbow.x, y: elbow.y - 0.24)
+        let target = ShotSpec(source: .pose2D, subjectBox: box)
+        let coach = LiveCoach(spec: target, referencePose: pose, switchAfter: 2)
+        var live = reading()
+        live.pose = pose
+        XCTAssertEqual(coach.update(reading: live, pitchDegrees: 0, rollDegrees: 0).kind, .hold)
+        live.pose = PoseSkeleton(points: points)
+        XCTAssertEqual(coach.update(reading: live, pitchDegrees: 0, rollDegrees: 0).kind, .hold)
+        let correction = coach.update(reading: live, pitchDegrees: 0, rollDegrees: 0)
+        XCTAssertEqual(correction.correction, .leftWrist)
+        XCTAssertEqual(correction.shootText, "Ask them to lower their left arm")
+    }
+
     func testGuideSnapsToCenterAndKeepsItsScale() {
         let base = CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.4)
         let result = PoseGuideSnapping.snap(.init(scale: 1.2, offset: CGSize(width: 0.19, height: 0.09)),

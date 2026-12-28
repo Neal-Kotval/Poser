@@ -14,93 +14,134 @@ struct ReferenceStartingSetup {
 
 }
 
-struct BubblePoseFigure: View, Animatable {
-    let target: PoseSkeleton
-    var illustrativeFallback: PoseSkeleton? = nil
-    var completesMissingJoints = true
-    var progress: CGFloat
+extension LiveCoach {
+    func guideJoints(for pose: PoseSkeleton) -> [PoseJoint: CGPoint] {
+        guard let targetBox, let box = FrameMapping.boundingBox(of: spec.silhouette) ?? spec.subjectBox,
+              box.width > 0, box.height > 0 else { return [:] }
 
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
+        // Undo the matcher's uniform normalization using the measured torso in photo coordinates.
+        var anchor: (CGPoint, CGPoint)?
+        var longest: CGFloat = 0
+        var scale: CGFloat = 0
+        for (key, origin) in spec.torsoJoints {
+            guard let a = pose[key] else { continue }
+            for (other, point) in spec.torsoJoints {
+                guard let b = pose[other] else { continue }
+                let span = hypot(b.x - a.x, b.y - a.y)
+                if span > longest {
+                    longest = span
+                    scale = hypot((point.x - origin.x) * spec.imageAspect, point.y - origin.y) / span
+                    anchor = (a, origin)
+                }
+            }
+        }
+        guard let (a, origin) = anchor, scale > 0 else { return [:] }
+        return pose.points.mapValues {
+            let x = origin.x + ($0.x - a.x) * scale / spec.imageAspect
+            let y = origin.y + ($0.y - a.y) * scale
+            return CGPoint(x: targetBox.minX + (x - box.minX) / box.width * targetBox.width,
+                           y: targetBox.minY + (y - box.minY) / box.height * targetBox.height)
+        }
     }
+}
+
+struct PoseFigure: View {
+    let target: [PoseJoint: CGPoint]
+    let live: [PoseJoint: CGPoint]
+    let aspect: CGFloat
+    let correction: PoseJoint?
+    let framing: CoachInstruction.Kind
+
+    private static let limbs: [[PoseJoint]] = [
+        [.leftShoulder, .leftElbow, .leftWrist], [.rightShoulder, .rightElbow, .rightWrist],
+        [.leftHip, .leftKnee, .leftAnkle], [.rightHip, .rightKnee, .rightAnkle]
+    ]
 
     var body: some View {
         Canvas { context, size in
-            let neutral = PoseSkeleton.example(for: ShotRecipe.presets[1])
-            let completeTarget = completesMissingJoints
-                ? target.displayingMissingJoints(fallback: illustrativeFallback) : target
-            func point(_ joint: PoseJoint) -> CGPoint? {
-                guard let end = completeTarget[joint] else { return nil }
-                let rest = neutral[joint] ?? end
-                let start = CGPoint(x: end.x + (rest.x - end.x) * 0.22,
-                                    y: end.y + (rest.y - end.y) * 0.22)
-                let x = start.x + (end.x - start.x) * progress
-                let y = start.y + (end.y - start.y) * progress
-                let drawingY = (0.95 + (y - 0.95) * 0.9) * size.height
-                // Keep the entire round foot inside the canvas at every figure size.
-                let footInset = max(4, size.width * 0.115) * 0.5 + 1
-                let isAnkle = joint == .leftAnkle || joint == .rightAnkle
-                return CGPoint(x: (0.5 + (x - 0.5) * 1.3) * size.width,
-                               y: isAnkle ? min(drawingY, size.height - footInset) : drawingY)
+            func project(_ point: CGPoint) -> CGPoint {
+                FrameMapping.viewPoint(point, frameAspect: aspect, viewSize: size)
             }
-            let white = GraphicsContext.Shading.color(.white)
-            func limb(_ start: PoseJoint, _ bend: PoseJoint, _ end: PoseJoint, width: CGFloat) {
-                guard let a = point(start), let b = point(bend), let c = point(end) else { return }
-                var path = Path()
-                path.move(to: a)
-                path.addLine(to: b)
-                path.addLine(to: c)
-                let observed = target[start] != nil && target[bend] != nil && target[end] != nil
-                context.stroke(path, with: .color(.white.opacity(observed ? 1 : 0.35)),
-                               style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
-            }
+            let points = target.mapValues(project)
+            guard let left = points[.leftShoulder], let right = points[.rightShoulder] else { return }
+            let top = CGPoint(x: (left.x + right.x) / 2, y: (left.y + right.y) / 2)
+            let hips = [points[.leftHip], points[.rightHip]].compactMap { $0 }
+            let base = hips.isEmpty ? nil : CGPoint(x: hips.map(\.x).reduce(0,+) / CGFloat(hips.count),
+                                                    y: hips.map(\.y).reduce(0,+) / CGFloat(hips.count))
+            let span = hypot(left.x - right.x, left.y - right.y)
+            let length = base.map { hypot(top.x - $0.x, top.y - $0.y) } ?? span * 1.5
+            let width = min(size.width * 0.48, max(span, length * 0.56, 26))
+            let focus = Self.limbs.first { limb in correction.map(limb.contains) ?? false }
+            let color: Color = focus == nil ? .poserBlue : .white
 
-            // Keep limbs distinct when a detected pose turns or folds across the body.
-            let armThickness = max(4, size.width * 0.085)
-            let legThickness = max(4, size.width * 0.10)
-            limb(.leftHip, .leftKnee, .leftAnkle, width: legThickness)
-            limb(.rightHip, .rightKnee, .rightAnkle, width: legThickness)
-            limb(.leftShoulder, .leftElbow, .leftWrist, width: armThickness)
-            limb(.rightShoulder, .rightElbow, .rightWrist, width: armThickness)
-            if let ls = point(.leftShoulder), let rs = point(.rightShoulder),
-               let lh = point(.leftHip), let rh = point(.rightHip) {
-                // Follow the body's lean, but bound the chest and waist widths so
-                // skewed or crossed joints cannot stretch the silhouette.
-                let shoulders = CGPoint(x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2)
-                let hips = CGPoint(x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2)
-                let axis = CGVector(dx: hips.x - shoulders.x, dy: hips.y - shoulders.y)
-                let axisLength = max(1, hypot(axis.dx, axis.dy))
-                let side = CGVector(dx: -axis.dy / axisLength, dy: axis.dx / axisLength)
-                func offset(_ point: CGPoint, by width: CGFloat) -> CGPoint {
-                    CGPoint(x: point.x + side.dx * width, y: point.y + side.dy * width)
+            func tube(_ path: [CGPoint], _ radius: CGFloat, _ tint: Color, in layer: inout GraphicsContext) {
+                guard let first = path.first, path.count > 1 else { return }
+                var line = Path()
+                line.move(to: first)
+                for p in path.dropFirst() { line.addLine(to: p) }
+                layer.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: radius * 2, lineCap: .round, lineJoin: .round))
+            }
+            var body = context
+            body.opacity = focus == nil ? 0.48 : 0.24
+            body.drawLayer { layer in
+                tube([left, right], width * 0.18, color, in: &layer)
+                if let base {
+                    let angle = atan2(base.y - top.y, base.x - top.x)
+                    func edge(_ p: CGPoint, _ offset: CGFloat) -> CGPoint {
+                        CGPoint(x: p.x - sin(angle) * width * offset, y: p.y + cos(angle) * width * offset)
+                    }
+                    let corners = [edge(top, -0.43), edge(top, 0.43), edge(base, 0.31), edge(base, -0.31)]
+                    var trunk = Path()
+                    trunk.addLines(corners)
+                    trunk.closeSubpath()
+                    layer.fill(trunk, with: .color(color))
+                    layer.stroke(trunk, with: .color(color), style: StrokeStyle(lineWidth: width * 0.27, lineJoin: .round))
                 }
-                let chestHalfWidth = size.width * 0.17
-                let waistHalfWidth = size.width * 0.12
-                var torso = Path()
-                torso.move(to: offset(shoulders, by: chestHalfWidth))
-                torso.addLine(to: offset(shoulders, by: -chestHalfWidth))
-                torso.addLine(to: offset(hips, by: -waistHalfWidth))
-                torso.addLine(to: offset(hips, by: waistHalfWidth))
-                torso.closeSubpath()
-                let observedTorso = [.leftShoulder, .rightShoulder, .leftHip, .rightHip]
-                    .allSatisfy { target[$0] != nil }
-                context.drawLayer { body in
-                    body.opacity = observedTorso ? 1 : 0.35
-                    body.fill(torso, with: white)
-                    body.stroke(torso, with: white,
-                                style: StrokeStyle(lineWidth: max(3, size.width * 0.035),
-                                                   lineCap: .round, lineJoin: .round))
+                for (index, limb) in Self.limbs.enumerated() {
+                    tube(limb.compactMap { points[$0] }, width * (index < 2 ? 0.17 : 0.21), color, in: &layer)
+                }
+                if let head = points[.nose] {
+                    tube([top, head], width * 0.16, color, in: &layer)
+                    let radius = width * 0.37
+                    layer.fill(Path(ellipseIn: CGRect(x: head.x - radius, y: head.y - radius,
+                                                      width: radius * 2, height: radius * 2)), with: .color(color))
                 }
             }
-
-            if let head = point(.nose) {
-                let radius = max(6, size.width * 0.135)
-                let center = head
-                context.fill(Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                                    width: radius * 2, height: radius * 2)),
-                             with: target[.nose] == nil ? .color(.white.opacity(0.35)) : white)
+            if framing == .panLeft || framing == .panRight {
+                let direction: CGFloat = framing == .panLeft ? -1 : 1
+                let tracked = [live[.leftHip], live[.rightHip], live[.leftShoulder], live[.rightShoulder]]
+                    .compactMap { $0 }.map(project)
+                let center = tracked.isEmpty ? top.x : tracked.map(\.x).reduce(0, +) / CGFloat(tracked.count)
+                let x = min(max(center, 50), size.width - 50)
+                let y = base?.y ?? top.y + length
+                let start = CGPoint(x: x - direction * 22, y: y)
+                let end = CGPoint(x: x + direction * 22, y: y)
+                context.addFilter(.shadow(color: .black.opacity(0.5), radius: 3, y: 2))
+                tube([start, end], 3, .white, in: &context)
+                tube([CGPoint(x: end.x - direction * 13, y: y - 12), end,
+                      CGPoint(x: end.x - direction * 13, y: y + 12)], 3, .white, in: &context)
+            }
+            guard let focus else { return }
+            let arm = focus[0] == .leftShoulder || focus[0] == .rightShoulder
+            tube(focus.compactMap { points[$0] }, width * (arm ? 0.17 : 0.21),
+                 Color(red: 31/255, green: 182/255, blue: 1), in: &context)
+            for joint in focus.reversed().prefix(2) {
+                guard let raw = live[joint], let end = points[joint] else { continue }
+                let start = project(raw)
+                let distance = hypot(end.x - start.x, end.y - start.y)
+                guard distance > 14 else { continue }
+                let angle = atan2(end.y - start.y, end.x - start.x)
+                func wing(_ offset: CGFloat) -> CGPoint {
+                    let reach = min(16, distance * 0.45)
+                    return CGPoint(x: end.x - reach * cos(angle + offset), y: end.y - reach * sin(angle + offset))
+                }
+                context.addFilter(.shadow(color: .black.opacity(0.5), radius: 3, y: 2))
+                tube([start, end], 3, .white, in: &context)
+                tube([wing(-0.7), end, wing(0.7)], 3, .white, in: &context)
+                break
             }
         }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

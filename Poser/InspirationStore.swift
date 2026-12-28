@@ -7,6 +7,8 @@ struct InspirationItem: Codable, Identifiable, Equatable {
     let source: String
     let createdAt: Date
     let filename: String
+    var needsReview: Bool? = nil
+    var subjectIsolated: Bool? = nil
 }
 
 enum InspirationSource: Equatable {
@@ -33,7 +35,9 @@ extension UIImage {
     func resized(maxDimension: CGFloat) -> UIImage {
         let ratio = min(1, maxDimension / max(size.width, size.height, 1))
         let renderSize = CGSize(width: max(1, size.width * ratio), height: max(1, size.height * ratio))
-        return UIGraphicsImageRenderer(size: renderSize).image { _ in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in
             draw(in: CGRect(origin: .zero, size: renderSize))
         }
     }
@@ -45,11 +49,14 @@ extension UIImage {
 
 @MainActor
 final class InspirationStore: ObservableObject {
-    @Published private(set) var items: [InspirationItem] = []
+    @Published private var library: [InspirationItem] = []
+    var items: [InspirationItem] { library.filter { $0.needsReview != true } }
+    var pending: [InspirationItem] { library.filter { $0.needsReview == true } }
 
     private let folder: URL
     private let indexURL: URL
     private let fileManager: FileManager
+    private(set) var clearGeneration = 0
     private let imageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 24
@@ -63,12 +70,14 @@ final class InspirationStore: ObservableObject {
         folder = customFolder ?? documents.appendingPathComponent("Inspiration", isDirectory: true)
         indexURL = folder.appendingPathComponent("library.json")
         if let decoded = StorePersistence.decodeOrBackup([InspirationItem].self, from: indexURL, fileManager: fileManager) {
-            items = decoded
+            library = decoded
         }
     }
 
     @discardableResult
-    func add(_ image: UIImage, source: InspirationSource, originalData: Data? = nil) throws -> InspirationItem {
+    func add(_ image: UIImage, source: InspirationSource, originalData: Data? = nil,
+             needsReview: Bool = false, replacing: InspirationItem? = nil,
+             subjectIsolated: Bool = false) throws -> InspirationItem {
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: nil)
         let id = UUID()
         let filename = "\(id.uuidString).jpg"
@@ -79,17 +88,18 @@ final class InspirationStore: ObservableObject {
         let originalURL = folder.appendingPathComponent("\(id.uuidString).original")
         let item = InspirationItem(
             id: id,
-            title: "Reference \(items.count + 1)",
+            title: replacing?.title ?? "Reference \(library.count + 1)",
             source: source.label,
             createdAt: Date(),
-            filename: filename
+            filename: filename, needsReview: needsReview, subjectIsolated: subjectIsolated ? true : nil
         )
-        let updated = [item] + items
+        let updated = [item] + library.filter { $0.id != replacing?.id }
         do {
             try data.write(to: imageURL, options: .atomic)
             if let originalData { try originalData.write(to: originalURL, options: .atomic) }
             try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
-            items = updated
+            library = updated
+            if let replacing { deleteFiles([replacing]) }
         } catch {
             try? fileManager.removeItem(at: imageURL)
             try? fileManager.removeItem(at: originalURL)
@@ -112,17 +122,69 @@ final class InspirationStore: ObservableObject {
         try? Data(contentsOf: folder.appendingPathComponent("\(item.id.uuidString).original"))
     }
 
+    func poseImage(for item: InspirationItem) -> UIImage? {
+        if item.subjectIsolated != true, let original = originalData(for: item), let image = UIImage(data: original) {
+            return image
+        }
+        return image(for: item)
+    }
+
     func remove(_ item: InspirationItem) throws {
         try remove(ids: [item.id])
     }
 
+    func clearSaved() throws {
+        if fileManager.fileExists(atPath: folder.path) { try fileManager.removeItem(at: folder) }
+        clearGeneration += 1
+        imageCache.removeAllObjects()
+        library = []
+    }
+
+    func removeForUndo(_ item: InspirationItem) throws -> () throws -> Void {
+        let imageURL = folder.appendingPathComponent(item.filename)
+        let originalURL = folder.appendingPathComponent("\(item.id.uuidString).original")
+        let data = try Data(contentsOf: imageURL)
+        let original = fileManager.fileExists(atPath: originalURL.path) ? try Data(contentsOf: originalURL) : nil
+        let generation = clearGeneration
+        try remove(item)
+        return { [weak self] in
+            guard let self, generation == self.clearGeneration,
+                  !self.library.contains(where: { $0.id == item.id }) else { return }
+            let updated = (self.library + [item]).sorted { $0.createdAt > $1.createdAt }
+            do {
+                try data.write(to: imageURL, options: .atomic)
+                try original?.write(to: originalURL, options: .atomic)
+                try self.persist(updated)
+            } catch {
+                self.deleteFiles([item])
+                throw error
+            }
+        }
+    }
+
+    func accept(_ item: InspirationItem) throws -> InspirationItem? {
+        guard let index = library.firstIndex(where: { $0.id == item.id }) else { return nil }
+        var updated = library
+        updated[index].needsReview = false
+        try persist(updated)
+        return updated[index]
+    }
+
     func remove(ids: Set<UUID>) throws {
-        let removed = items.filter { ids.contains($0.id) }
+        let removed = library.filter { ids.contains($0.id) }
         guard !removed.isEmpty else { return }
-        let updated = items.filter { !ids.contains($0.id) }
+        let updated = library.filter { !ids.contains($0.id) }
         // Commit the index once for the whole selection before deleting files.
+        try persist(updated)
+        deleteFiles(removed)
+    }
+
+    private func persist(_ updated: [InspirationItem]) throws {
         try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
-        items = updated
+        library = updated
+    }
+
+    private func deleteFiles(_ removed: [InspirationItem]) {
         for item in removed { imageCache.removeObject(forKey: item.filename as NSString) }
         for item in removed {
             let imageURL = folder.appendingPathComponent(item.filename)

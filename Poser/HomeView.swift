@@ -1,20 +1,6 @@
-import SwiftUI
+import AVFoundation
 import PhotosUI
-
-private struct FeedScrollSample: Equatable {
-    var contentHeight: CGFloat
-    var viewportHeight: CGFloat
-    var remaining: CGFloat
-}
-
-private struct ReferenceTagFrameKey: PreferenceKey {
-    static var defaultValue: CGRect = .null
-    // Pages without this view report .null; never let them erase a real frame.
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if !next.isNull { value = next }
-    }
-}
+import SwiftUI
 
 enum HomePaging {
     static func allowsSwipe(start: CGPoint, translation: CGSize, excluding frame: CGRect,
@@ -50,2098 +36,1413 @@ enum HomeFeedPaging {
     }
 }
 
-private enum PageMotion {
-    static func animation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .interpolatingSpring(stiffness: 300, damping: 34)
-    }
-}
-
 struct HomeView: View {
-    private enum Tab: Int, CaseIterable { case home, camera, profile }
-    private enum HomeFeedMode: String, CaseIterable { case forYou = "For you", saved = "Saved" }
-
-    @State private var activeTab: Tab = .camera
-    @State private var homeFeedMode: HomeFeedMode = .forYou
-    @Namespace private var homeFeedModeNamespace
-    @State private var homePageID = UUID()
-    @State private var cameraPageID = UUID()
-    @State private var profilePageID = UUID()
-    @StateObject private var inspirationStore = InspirationStore()
-    @StateObject private var shootStore = ShootStore()
-    @StateObject private var profileStore = UserProfileStore()
-    @StateObject private var referenceLikes = ReferenceLikeStore()
-    @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var importReviewBatch: ImportReviewBatch?
-    @State private var confirmedImports: [PendingImport] = []
-    @State private var importLoadID = UUID()
-    @State private var isLoadingImports = false
-    @State private var isSavingImports = false
-    @State private var failedImportCount = 0
-    @State private var importStartsShoot = true
-    @State private var shotAddedToProfile: UIImage?
-    @State private var pendingReferenceDeletion: Set<UUID> = []
-    @State private var isEditingInspiration = false
-    @State private var selectedInspiration: Set<UUID> = []
-    @State private var cameraGuideInteractionFrame: CGRect = .null
-    @State private var liveGuidePlacement = PoseGuidePlacement.identity
-    @State private var referenceImage: UIImage?
-    @State private var analysis: PhotoAnalysis?
-    @State private var selectedRecipe: ShotRecipe?
-    @State private var capturedImage: UIImage?
-    @State private var isAnalyzing = false
-    @State private var errorMessage: String?
-    @State private var savedMessage: String?
-    @State private var isSceneScan = false
-    @State private var comparisonNote: String?
-    @State private var poseScore: Int?
-    /// The running pose comparison for the captured shot; saving waits on it so the score is never dropped.
-    @State private var comparisonTask: Task<Void, Never>?
-    @State private var referenceDetails: Task<PhotoDetails?, Never>?
-    @State private var scannedScene: UIImage?
-    @State private var sceneMatches: [SceneMatch] = []
-    @State private var selectedMatches: Set<UUID> = []
-    @State private var shootQueue: [UUID] = []
-    @State private var currentShotIndex = 0
-    @State private var isPreparingReference = false
-    @State private var isSavingShot = false
-    @State private var selectedCompletedShot: CompletedShot?
-    @State private var flowID = UUID()
-    @State private var showLiveCamera = true
-    @AppStorage("poser.darkLook") private var isDark = true
-    @State private var showShotDetails = false
-    private static let catalogByID: [UUID: ReferenceAsset] = Dictionary(
-        ReferenceCatalog.items.map { ($0.id, $0) },
-        uniquingKeysWith: { first, _ in first }
-    )
-
-    @State private var selectedReferenceTags: Set<ReferenceTag> = []
-    @State private var referenceQuery = ""
-    @State private var filteredReferences: [ReferenceAsset] = ReferenceCatalog.feedItems
-    @State private var visibleFeedCount = HomeFeedPaging.pageSize
-    @State private var lastPagedContentHeight: CGFloat = 0
-    @State private var isLoadingMoreFeed = false
-    @State private var feedPageTask: Task<Void, Never>?
-    @State private var isReferenceSearchExpanded = false
-    @State private var isSearchKeyboardVisible = false
-    @FocusState private var isReferenceSearchFocused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var referenceTagFrame: CGRect = .null
-    @State private var previewedTab: Tab?
-    @State private var isCameraTransitioning = false
-    @State private var pageTransitionID = UUID()
-
-    private var isBottomNavigationVisible: Bool {
-        !isReferenceSearchFocused && !isSearchKeyboardVisible
+    private enum Destination: String {
+        case poses, shots
     }
-    @State private var startingSetup = ReferenceStartingSetup()
+
+    private enum Intro: String {
+        case welcome, pick, complete
+    }
+
+    private struct Launch: Identifiable {
+        let id = UUID()
+        var pose: PoseChoice?
+        var scanImage: UIImage?
+        var source: UUID?
+        var fromIntro = false
+    }
+
+    private struct PoseTile: Identifiable {
+        enum Entry {
+            case reference(ReferenceAsset)
+            case imported(InspirationItem)
+        }
+
+        let entry: Entry
+
+        var id: UUID {
+            switch entry {
+            case .reference(let asset): asset.id
+            case .imported(let item): item.id
+            }
+        }
+
+        var title: String {
+            switch entry {
+            case .reference(let asset): asset.title
+            case .imported(let item): item.title
+            }
+        }
+    }
+
+    private struct Review: Identifiable {
+        var id = UUID()
+        let item: InspirationItem
+        let inspect: ImportInspection?
+        let photo: UIImage
+        let quick: Bool
+    }
+
+    private struct Notice: Identifiable {
+        let id = UUID()
+        let title: String
+        let actionTitle: String
+        let action: () throws -> Void
+    }
+
+    private struct ShotLink: Identifiable {
+        let id: UUID
+    }
+
+    @StateObject private var shoots = ShootStore()
+    @StateObject private var inspiration = InspirationStore()
+    @StateObject private var profile = UserProfileStore()
+    @StateObject private var bookmarks = ReferenceLikeStore()
+
+    @AppStorage("poser.onboarding") private var intro: Intro = .welcome
+    @AppStorage("poser.didHandOver") private var didHandOver = false
+    @AppStorage("poser.recentSearches") private var recentData = Data()
+    @SceneStorage("poser.tab") private var destination: Destination = .poses
+    @SceneStorage("poser.place") private var placeID = "cafe"
+    @SceneStorage("poser.isSearching") private var searching = false
+    @SceneStorage("poser.searchQuery") private var query = ""
+    @SceneStorage("poser.poseAnchor") private var poseAnchor: String?
+    @SceneStorage("poser.searchAnchor") private var searchAnchor: String?
+    @SceneStorage("poser.retainedPose") private var retainedPose: String?
+    @SceneStorage("poser.retainedScan") private var retainedScan: String?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Namespace private var cameraTransition
+    @FocusState private var searchFocused: Bool
+    @State private var visibleCards: Set<UUID> = []
+    @State private var launch: Launch?
+    @State private var permission: Launch?
+    @State private var handover: Launch?
+    @State private var resumeScan: UIImage?
+    @State private var shootCount = 0
+    @State private var lastShot: UUID?
+    @State private var openedShot: ShotLink?
+    @State private var peeledShot: CompletedShot?
+    @State private var showingProfile = false
+    @State private var notice: Notice?
+    @State private var error: String?
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var replacementPhotos: [PhotosPickerItem] = []
+    @State private var importBusy = false
+    @State private var showingReview = false
+    @State private var review: Review?
+    @State private var afterReview: Launch?
+    @State private var demoConfigured = false
+
+    private static let arguments = ProcessInfo.processInfo.arguments
+    private static let bypassIntro = ["-PoserDemoProfile", "-PoserTab", "-PoserOpenHome", "-PoserTryPose"]
+        .contains { arguments.contains($0) }
+    private static let places: [(id: String, title: String, art: String?, settings: Set<String>)] = [
+        ("saved", "Saved", nil, []),
+        ("cafe", "Café", "cup", ["cafe"]),
+        ("street", "Street", "taxi", ["street", "wall", "window"]),
+        ("stairs", "Steps", "steps", ["stairs"]),
+        ("grass", "Grass", "flower", ["park", "garden", "landscape"]),
+        ("water", "Water", "boat", ["beach", "waterfront"])
+    ]
+    private static let introAssets = ["1128222144176516756", "15129348744793566", "423901383693688612",
+                                      "1057712662502407347", "953918764893936185", "867717053234267492"]
+        .compactMap { ReferenceCatalog.byPin[$0] }
+    private static let cafeAssets = ["1128222144176516756", "1051731319256218806",
+                                     "22095854416207081", "1120833426002425867"]
+        .compactMap { ReferenceCatalog.byPin[$0] }
+
+    private var isOnboarding: Bool { intro != .complete && !Self.bypassIntro }
+    private var isSaved: Bool { placeID == "saved" }
+    private var recent: [String] { (try? JSONDecoder().decode([String].self, from: recentData)) ?? [] }
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 14, alignment: .top), count: textSize.isAccessibilitySize ? 1 : 2)
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                // Extend the pages themselves, not just their background, below
-                // the home indicator. Navigation keeps the normal safe area.
-                pagePager
-                    .ignoresSafeArea(.container, edges: .bottom)
-                // Keep the glass surface mounted so its material is ready
-                // before it fades back in after keyboard dismissal.
-                bottomBar
-                    .opacity(isBottomNavigationVisible ? 1 : 0)
-                    .offset(y: !reduceMotion && !isBottomNavigationVisible ? 12 : 0)
-                    .scaleEffect(!reduceMotion && !isBottomNavigationVisible ? 0.98 : 1, anchor: .bottom)
-                    .allowsHitTesting(isBottomNavigationVisible)
-                    .accessibilityHidden(!isBottomNavigationVisible)
-                    .animation(reduceMotion ? .easeOut(duration: 0.18)
-                               : .spring(response: 0.42, dampingFraction: 1),
-                               value: isBottomNavigationVisible)
-            }
-            .background(Palette.background.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-        }
-        .tint(Palette.primaryText)
-        .fontDesign(.rounded)
-        // The live camera is always dark.
-        .preferredColorScheme(isDark || (activeTab == .camera && showLiveCamera) ? .dark : .light)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            if isReferenceSearchFocused { isSearchKeyboardVisible = true }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            // Wait until dismissal completes so navigation never rises above
-            // a keyboard that is still moving off screen.
-            isSearchKeyboardVisible = false
-        }
-        .onAppear {
-            #if DEBUG
-            seedDemoProfileIfRequested()
-            #endif
-        }
-        .onChange(of: selectedPhotos) { _, items in
-            guard !items.isEmpty else { return }
-            selectedPhotos = []
-            loadPicked(items, startsShoot: true)
-        }
-        .sheet(item: $importReviewBatch, onDismiss: {
-            let chosen = confirmedImports
-            confirmedImports = []
-            guard !chosen.isEmpty else { return }
-            Task { await addInspiration(chosen) }
-        }) { batch in
-            ImportReviewView(imports: batch.imports, failedCount: batch.failedCount) { chosen in
-                confirmedImports = chosen
-                importReviewBatch = nil
-            } onCancel: {
-                importReviewBatch = nil
-            }
-            .preferredColorScheme(isDark ? .dark : .light)
-        }
-        .overlay {
-            if isLoadingImports || isSavingImports {
-                ZStack {
-                    Color.black.opacity(0.4).ignoresSafeArea()
-                    VStack(spacing: 16) {
-                        ProgressView()
-                        Text(isLoadingImports ? "Preparing photos…" : "Adding photos…")
-                            .font(PoserType.supporting)
-                        if isLoadingImports {
-                            Button("Cancel") {
-                                importLoadID = UUID()
-                                isLoadingImports = false
-                            }
-                            .frame(minHeight: 44)
-                        }
-                    }
-                    .padding(24)
-                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: PoserRadius.surface))
-                }
-            }
-        }
-        .sheet(item: $selectedCompletedShot) { shot in
-            completedShotDetail(shot)
-                .preferredColorScheme(isDark ? .dark : .light)
-        }
-        .alert("Could not continue", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { errorMessage = nil }
-        } message: { Text(errorMessage ?? "") }
-        .alert("Photo saved", isPresented: Binding(
-            get: { savedMessage != nil },
-            set: { if !$0 { savedMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { savedMessage = nil }
-        } message: { Text(savedMessage ?? "") }
-        .confirmationDialog(pendingReferenceDeletion.count == 1 ? "Delete this reference photo?"
-                            : "Delete \(pendingReferenceDeletion.count) reference photos?", isPresented: Binding(
-            get: { !pendingReferenceDeletion.isEmpty },
-            set: { if !$0 { pendingReferenceDeletion = [] } }
-        ), titleVisibility: .visible, presenting: pendingReferenceDeletion) { ids in
-            Button(ids.count == 1 ? "Delete reference" : "Delete \(ids.count) references",
-                   role: .destructive) {
-                deleteReferences(ids)
-            }
-            Button("Cancel", role: .cancel) { pendingReferenceDeletion = [] }
-        } message: { _ in
-            Text("This removes saved photos from Poser. Your photo library is unchanged.")
-        }
-    }
-
-    private var pagePager: some View {
-        SmoothPagePager(selection: activeTab.rawValue, pageCount: Tab.allCases.count,
-                        canBegin: { start, translation, width in
-            guard !isReferenceSearchFocused && !isSearchKeyboardVisible else { return false }
-            guard activeTab != .camera || cameraGuideInteractionFrame.isNull
-                || !cameraGuideInteractionFrame.contains(start) else { return false }
-            return HomePaging.allowsSwipe(start: start, translation: translation,
-                                         excluding: activeTab == .home ? referenceTagFrame : .null,
-                                         viewportWidth: width)
-        }, onPreview: { index in
-            if let index, let tab = Tab(rawValue: index) {
-                preparePage(tab)
-                previewedTab = tab
-            } else {
-                previewedTab = nil
-            }
-        }, onNavigate: { index in
-            if let tab = Tab(rawValue: index) { navigate(to: tab, prepare: false) }
-        }) {
-            HStack(spacing: 0) {
-                homePage.id(homePageID).containerRelativeFrame(.horizontal)
-                cameraPage.id(cameraPageID).containerRelativeFrame(.horizontal)
-                profilePage.id(profilePageID).containerRelativeFrame(.horizontal)
-            }
-        }
-        .coordinateSpace(name: "homePager")
-        .onPreferenceChange(ReferenceTagFrameKey.self) { referenceTagFrame = $0 }
-        .onPreferenceChange(CameraGuideInteractionFrameKey.self) { cameraGuideInteractionFrame = $0 }
-    }
-
-    @ViewBuilder
-    private var cameraPage: some View {
-        if showLiveCamera {
-            CameraScreen(
-            recipe: selectedRecipe,
-            targetX: analysis?.subjectPoint?.x ?? 0.5,
-            guidePlacement: $liveGuidePlacement,
-            targetPose: analysis?.poseSkeleton,
-            shotSpec: analysis.map { $0.shotSpec.withSubjectBox($0.subjectBox) },
-            referenceImage: selectedRecipe == nil ? nil : referenceImage,
-            referenceTitle: shootQueue.isEmpty ? nil : matchingTitle(for: shootQueue[currentShotIndex]),
-            queueProgress: shootQueue.isEmpty ? nil : (currentShotIndex + 1, shootQueue.count),
-            isActive: activeTab == .camera || previewedTab == .camera || isCameraTransitioning
-        ) { image in
-            if !shootQueue.isEmpty || (selectedRecipe != nil && referenceImage != nil) {
-                handleCapturedShot(image)
-            } else {
-                Task { await scanScene(image) }
-            }
-        } onShotPlan: {
-            withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = false }
-        } onStartOver: {
-            reset()
-        }
-        .environment(\.colorScheme, .dark)
-        } else {
-            shootPage
-        }
-    }
-
-    private var homePage: some View {
-        ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                switch homeFeedMode {
-                case .forYou:
-                    forYouFeed
-                case .saved:
-                    savedFeed
-                }
-            }
-            .frame(maxWidth: 620)
-            .padding(.bottom, 104)
-            .frame(maxWidth: .infinity)
-        }
-        .onScrollGeometryChange(for: FeedScrollSample.self) { geometry in
-            FeedScrollSample(
-                contentHeight: geometry.contentSize.height,
-                viewportHeight: geometry.containerSize.height,
-                remaining: geometry.contentSize.height - geometry.visibleRect.maxY
-            )
-        } action: { _, sample in
-            loadMoreFeedIfNeeded(sample)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                homeTopBar
-                if homeFeedMode == .forYou, isReferenceSearchExpanded {
-                    referenceSearchBubble
-                        .padding(.horizontal, PoserSpace.regular)
-                        .padding(.top, PoserSpace.xSmall)
-                        .padding(.bottom, PoserSpace.small)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-            }
-            .background(
-                LinearGradient(
-                    colors: [
-                        Palette.background.opacity(0.94),
-                        Palette.background.opacity(0.76),
-                        Palette.background.opacity(0.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea(edges: .top)
-            )
-        }
-        .background(Palette.background)
-        .onChange(of: referenceQuery) { _, _ in updateFilteredReferences() }
-        .onChange(of: selectedReferenceTags) { _, _ in updateFilteredReferences() }
-        .onChange(of: homeFeedMode) { _, mode in
-            if mode == .saved {
-                closeReferenceSearch()
-            } else {
-                isEditingInspiration = false
-                selectedInspiration = []
-            }
-        }
-    }
-
-    private var shootPage: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 32) {
-                header
-                if let capturedImage {
-                    comparison(capturedImage)
-                } else if isAnalyzing || isPreparingReference {
-                    analyzingView
-                } else if !sceneMatches.isEmpty && shootQueue.isEmpty {
-                    sceneMatchResults
-                } else if let selectedRecipe {
-                    recipeDetail(selectedRecipe)
+        ZStack {
+            Group {
+                if isOnboarding {
+                    if intro == .welcome { welcome } else { pickIntro }
                 } else {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Couldn’t prepare this shot")
-                            .font(.system(size: 24, weight: .semibold))
-                        Text("Choose another idea from Home or start a new scan.")
-                            .font(.system(size: 15))
-                            .foregroundStyle(Palette.secondaryText)
-                        Button("Browse Home") {
-                            withAnimation(.easeOut(duration: 0.32)) { activeTab = .home }
-                        }
-                        .font(.system(size: 15, weight: .semibold))
-                        .padding(.top, 8)
-                    }
-                    .foregroundStyle(Palette.primaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 70)
+                    tabs
                 }
             }
-            .frame(maxWidth: 620)
-            .padding(.horizontal, PoserSpace.large)
-            .padding(.top, PoserSpace.large)
-            .padding(.bottom, 148)
-            .frame(maxWidth: .infinity)
+            .accessibilityHidden(permission != nil)
+            .allowsHitTesting(permission == nil)
+            if let permission { permissionRationale(permission) }
         }
-        .id(capturedImage == nil ? "shot-plan" : "shot-review")
-        .background(Palette.background)
-    }
-
-    #if DEBUG
-    /// Launch with `-PoserDemoProfile` to fill an empty profile with sample shots and open it;
-    /// add `-PoserOpenFirstShot` to also open the newest post.
-    /// Launch with `-PoserOpenHome` (optionally with `-PoserOpenSaved`) to open the Home feed directly.
-    private func seedDemoProfileIfRequested() {
-        let args = ProcessInfo.processInfo.arguments
-        if args.contains("-PoserOpenHome") {
-            activeTab = .home
-            if args.contains("-PoserOpenSaved") {
-                homeFeedMode = .saved
-                if inspirationStore.items.isEmpty {
-                    let samples = ReferenceCatalog.items.prefix(6).compactMap(\.image)
-                    for sample in samples {
-                        try? inspirationStore.add(sample, source: .photoLibrary)
-                    }
+        .foregroundStyle(Color.poserInk)
+        .background(Color.poserPage.ignoresSafeArea())
+        .fullScreenCover(item: $handover, onDismiss: openQueuedLaunch) { next in
+            handoverScreen(next)
+                .preferredColorScheme(.dark)
+        }
+        .fullScreenCover(item: $launch, onDismiss: didCloseCamera) { next in
+            if let source = next.source, !reduceMotion {
+                camera(next).navigationTransition(.zoom(sourceID: source, in: cameraTransition))
+            } else {
+                camera(next)
+            }
+        }
+        .fullScreenCover(item: $openedShot, onDismiss: openQueuedLaunch) { link in
+            ShotReviewView(shotID: link.id, fromCamera: false, onShoot: { pose in
+                openedShot = nil
+                afterReview = Launch(pose: pose)
+            }, onClose: { openedShot = nil })
+        }
+        .sheet(isPresented: $showingProfile) { ProfileSheet() }
+        .sheet(item: $peeledShot) { shot in
+            if let photo = shoots.photo(for: shot) { ShotSharePreview(photo: photo, peel: true) }
+        }
+        .fullScreenCover(isPresented: $showingReview, onDismiss: openQueuedLaunch) {
+            reviewScreen
+                .alert("Couldn’t finish", isPresented: errorIsPresented) { Button("OK") { error = nil } } message: {
+                    Text(error ?? "")
                 }
-            }
-            return
         }
-        if args.contains("-PoserTryPose") {
-            openReferenceShoot(ReferenceCatalog.items[0])
-            return
+        .alert("Couldn’t finish", isPresented: errorIsPresented) { Button("OK") { error = nil } } message: {
+            Text(error ?? "")
         }
-        guard args.contains("-PoserDemoProfile") else { return }
-        activeTab = .profile
-        if !shootStore.shots.isEmpty {
-            if ProcessInfo.processInfo.arguments.contains("-PoserOpenFirstShot") {
-                selectedCompletedShot = shootStore.shots.first
-            }
-            return
+        .onChange(of: pickedPhotos) { _, photos in
+            guard !photos.isEmpty else { return }
+            pickedPhotos = []
+            Task { await importPhotos(photos) }
         }
-        let references = ReferenceCatalog.items.prefix(16).compactMap { item in item.image.map { (item.id, $0) } }
-        guard references.count >= 9 else { return }
-        let scores = [61, 68, 64, 73, 79, 76, 84, 88, 91]
-        for (index, score) in scores.enumerated() {
-            let (id, image) = references[index]
-            let photo = references[index + 1].1
-            let day = Calendar.current.date(byAdding: .day, value: -(scores.count - 1 - index) / 2, to: Date())!
-            try? shootStore.add(photo: photo, reference: image, matchScore: score, referenceID: id,
-                                createdAt: day.addingTimeInterval(Double(index) * 60))
+        .onChange(of: replacementPhotos) { _, photos in
+            guard let photo = photos.first, let review else { return }
+            replacementPhotos = []
+            Task { await replacePhoto(photo, in: review) }
         }
-        for (_, image) in references.suffix(5) {
-            try? inspirationStore.add(image, source: .photoLibrary)
-        }
-        profileStore.updateDisplayName("Nathan")
-        profileStore.updateBio("Golden hour enjoyer. Recreating Pinterest shots one pose at a time.")
-        if ProcessInfo.processInfo.arguments.contains("-PoserOpenFirstShot") {
-            selectedCompletedShot = shootStore.shots.first
-        }
-    }
-    #endif
-
-    private var profilePage: some View {
-        ProfileView(
-            profileStore: profileStore,
-            shootStore: shootStore,
-            inspirationStore: inspirationStore,
-            onOpenReference: { openSavedReference($0) },
-            onAddPoses: { loadPicked($0, startsShoot: false) },
-            onDeleteReference: { pendingReferenceDeletion = [$0] },
-            onOpenCamera: {
-                withAnimation(.easeOut(duration: 0.32)) { activeTab = .camera }
-            },
-            onSelectShot: { selectedCompletedShot = $0 }
-        )
+        .environmentObject(shoots)
+        .environmentObject(inspiration)
+        .environmentObject(profile)
+        .environmentObject(bookmarks)
+        .task(configureDemo)
     }
 
-    private var bottomBar: some View {
+    private var errorIsPresented: Binding<Bool> {
+        Binding(get: { error != nil }, set: { if !$0 { error = nil } })
+    }
+
+    private var tabs: some View {
         VStack(spacing: 0) {
-            if activeTab == .camera, !showLiveCamera, !sceneMatches.isEmpty, shootQueue.isEmpty, capturedImage == nil {
-                Button { Task { await startSelectedShoot() } } label: {
-                    Text(isPreparingReference ? "Preparing your shots…" : "Continue with \(selectedMatches.count) \(selectedMatches.count == 1 ? "shot" : "shots")")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Palette.background)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
+            ZStack {
+                poses
+                    .opacity(destination == .poses ? 1 : 0)
+                    .allowsHitTesting(destination == .poses)
+                    .accessibilityHidden(destination != .poses)
+                if destination == .shots {
+                    ShotsView(onOpen: { openedShot = ShotLink(id: $0.id) }, onPeel: { peeledShot = $0 },
+                              onProfile: { showingProfile = true }, onBrowse: showPoses)
                 }
-                .buttonStyle(.plain)
-                .disabled(selectedMatches.isEmpty || isPreparingReference)
-                .opacity(selectedMatches.isEmpty ? 0.4 : 1)
-                .padding(.horizontal, PoserSpace.large)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
             }
-            HStack(spacing: 4) {
-                navigationItem(.home, title: "Home", symbol: "house", selectedSymbol: "house.fill")
-                navigationItem(.camera, title: "Camera", symbol: "camera", selectedSymbol: "camera.fill")
-                navigationItem(.profile, title: "Profile", symbol: "person.crop.circle", selectedSymbol: "person.crop.circle.fill")
+            if destination != .poses || !searchFocused {
+                VStack(spacing: 6) {
+                    if let notice { noticeBar(notice) }
+                    if destination != .poses || !searching { tabBar }
+                }
+                .background(Color.poserPage)
             }
-            .padding(6)
-            .poserGlass(cornerRadius: 36)
-            .frame(maxWidth: 420)
-            .padding(.horizontal, PoserSpace.large)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
         }
     }
 
-    private func navigationItem(_ tab: Tab, title: String, symbol: String, selectedSymbol: String) -> some View {
-        let selected = activeTab == tab
-        return Button {
-            navigate(to: tab)
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: selected ? selectedSymbol : symbol)
-                    .font(.system(size: 21, weight: .medium))
-                    .symbolRenderingMode(.hierarchical)
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            tabButton("Poses", icon: "square.grid.2x2", selected: destination == .poses, action: showPoses)
+            tabButton("Scan", icon: "viewfinder", selected: false) {
+                let denied = AVCaptureDevice.authorizationStatus(for: .video) == .denied
+                let previous = denied ? resumeScan ?? retainedReference(retainedScan)?.image : nil
+                begin(Launch(scanImage: previous))
             }
-            .foregroundStyle(Palette.primaryText.opacity(selected ? 1 : 0.75))
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .background(Palette.primaryText.opacity(selected ? 0.16 : 0), in: Capsule())
-            .contentShape(Capsule())
+            tabButton("Shots", icon: "tray", selected: destination == .shots) {
+                searchFocused = false
+                if notice?.actionTitle == "Undo" { notice = nil }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { destination = .shots }
+            }
+        }
+        .padding(.horizontal, 26)
+        .padding(.top, 4)
+    }
+
+    private func tabButton(_ title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 18, weight: .medium))
+                Text(title).font(.poser(11, .medium))
+            }
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(selected ? Color.poserLink : Color.poserSecondary)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
-    private func navigate(to tab: Tab, prepare: Bool = true) {
-        guard activeTab != tab else { return }
-        let transitionID = UUID()
-        pageTransitionID = transitionID
-        if activeTab == .camera { isCameraTransitioning = true }
-        if prepare { preparePage(tab) }
-        if activeTab == .camera { flowID = UUID() }
-        withAnimation(PageMotion.animation(reduceMotion: reduceMotion), completionCriteria: .logicallyComplete) {
-            activeTab = tab
-            previewedTab = nil
-        } completion: {
-            // Keep the outgoing live preview running until it is off screen.
-            if transitionID == pageTransitionID { isCameraTransitioning = false }
-        }
-        errorMessage = nil
-        savedMessage = nil
+    private func showPoses() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { destination = .poses }
     }
 
-    private func preparePage(_ tab: Tab) {
-        // Reset before the incoming page is dragged into view, rather than
-        // replacing its hierarchy when the finger lifts.
-        if tab == .camera {
-            reset(returnToCamera: false)
-            cameraPageID = UUID()
-        }
-        if tab == .home {
-            homeFeedMode = .forYou
-            closeReferenceSearch()
-            selectedReferenceTags = []
-            referenceQuery = ""
-            filteredReferences = ReferenceCatalog.feedItems
-            visibleFeedCount = HomeFeedPaging.pageSize
-            lastPagedContentHeight = 0
-            feedPageTask?.cancel()
-            isLoadingMoreFeed = false
-            isEditingInspiration = false
-            selectedInspiration = []
-            pendingReferenceDeletion = []
-            selectedPhotos = []
-            importLoadID = UUID()
-            isLoadingImports = false
-            importReviewBatch = nil
-            confirmedImports = []
-            homePageID = UUID()
-        }
-        if tab == .profile {
-            selectedCompletedShot = nil
-            profilePageID = UUID()
-        }
-    }
-
-    private var header: some View {
-        ZStack {
-            Text("poser")
-                .font(PoserType.wordmark)
-                .tracking(-1.5)
-                .foregroundStyle(Palette.primaryText)
-            HStack {
-                if activeTab == .camera, !showLiveCamera {
-                    Button { reset() } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(Palette.primaryText)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Back to camera")
-                }
-                Spacer()
-            }
-        }
-        .frame(height: 40)
-    }
-
-    private var homeTopBar: some View {
-        HStack(spacing: PoserSpace.medium) {
-            Text("poser")
-                .font(PoserType.wordmark)
-                .tracking(-1.4)
-                .foregroundStyle(Palette.primaryText)
-
-            Spacer(minLength: PoserSpace.small)
-
-            HStack(spacing: 2) {
-                ForEach(HomeFeedMode.allCases, id: \.self) { mode in
-                    let isSelected = homeFeedMode == mode
-                    Button {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
-                            homeFeedMode = mode
-                        }
-                    } label: {
-                        Text(mode.rawValue)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Palette.background : Palette.secondaryText)
-                            .padding(.horizontal, 14)
-                            .frame(height: 36)
-                            .background {
-                                if isSelected {
-                                    Capsule()
-                                        .fill(Palette.primaryText)
-                                        .matchedGeometryEffect(id: "homeFeedMode", in: homeFeedModeNamespace)
-                                }
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                }
-            }
-            .padding(.horizontal, 4)
-            .frame(height: 44)
-            .poserGlass(cornerRadius: 22)
-            .sensoryFeedback(.selection, trigger: homeFeedMode)
-
-            Spacer(minLength: PoserSpace.small)
-
-            if homeFeedMode == .forYou {
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
-                        if isReferenceSearchExpanded {
-                            closeReferenceSearch()
-                        } else {
-                            isReferenceSearchExpanded = true
-                            isReferenceSearchFocused = true
-                        }
-                    }
-                } label: {
-                    Image(systemName: isReferenceSearchExpanded ? "xmark" : "magnifyingglass")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Palette.primaryText)
-                        .frame(width: 44, height: 44)
-                        .poserGlass(cornerRadius: 22, interactive: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isReferenceSearchExpanded ? "Close search" : "Search references")
+    private var poses: some View {
+        VStack(spacing: 0) {
+            if searching {
+                searchScreen
+                    .transition(.opacity)
             } else {
-                PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10,
-                             selectionBehavior: .ordered, matching: .images) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Palette.primaryText)
-                        .frame(width: 44, height: 44)
-                        .poserGlass(cornerRadius: 22, interactive: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add reference photos")
+                posesHeader
+                placeRail
+                poseWall
             }
         }
-        .padding(.horizontal, PoserSpace.regular)
-        .padding(.top, PoserSpace.small)
-        .padding(.bottom, PoserSpace.small)
-        .frame(maxWidth: 620)
-        .frame(maxWidth: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isSaved, !searching, !inspiration.pending.isEmpty {
+                pendingBar
+            } else if !searching, let pose = retainedReference(retainedPose) {
+                secondary("Try the pose you picked") { begin(Launch(pose: pose)) }
+                    .background(Color.poserPage)
+            }
+        }
     }
 
-    private var forYouFeed: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
-            if !isReferenceSearchExpanded {
-                homeFilterStrip
+    private var posesHeader: some View {
+        HStack(spacing: 6) {
+            Text("Poses")
+                .font(.poser(34, .bold))
+                .tracking(-0.7)
+                .accessibilityAddTraits(.isHeader)
+            if let art = Self.places.first(where: { $0.id == placeID })?.art {
+                Image(art)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 66, height: 58)
+                    .accessibilityHidden(true)
             }
+            Spacer(minLength: 4)
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { searching = true }
+            } label: {
+                circle("magnifyingglass")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search poses")
+            PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 10,
+                         selectionBehavior: .ordered, matching: .images) {
+                circle("plus")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Import photos")
+            .disabled(importBusy)
+        }
+        .padding(.horizontal, 20)
+        .frame(minHeight: 62)
+    }
 
-            if !referenceQuery.isEmpty && !isReferenceSearchExpanded {
-                HStack(spacing: PoserSpace.small) {
-                    Text("Results for “\(referenceQuery)”")
-                        .font(PoserType.caption)
-                        .foregroundStyle(Palette.secondaryText)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Clear") {
-                        referenceQuery = ""
+    private var placeRail: some View {
+        ScrollViewReader { rail in
+            ScrollView(.horizontal) {
+                HStack(spacing: 22) {
+                    ForEach(Self.places, id: \.id) { place in
+                        let selected = place.id == placeID
+                        Button {
+                            guard !selected else { return }
+                            poseAnchor = nil
+                            placeID = place.id
+                        } label: {
+                            Text(place.title)
+                                .font(.poser(17, .medium))
+                                .fixedSize()
+                                .foregroundStyle(selected ? Color.poserLink : Color.poserSecondary)
+                                .padding(.vertical, 4)
+                                .overlay(alignment: .bottom) {
+                                    if selected {
+                                        Capsule().fill(Color.poserLink).frame(height: 2)
+                                            .padding(.horizontal, 2)
+                                    }
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
+                        .id(place.id)
                     }
-                    .font(PoserType.caption.weight(.semibold))
-                    .foregroundStyle(Palette.primaryText)
+                }
+                .padding(.horizontal, 20)
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .defaultScrollAnchor(.leading)
+            .onChange(of: placeID, initial: true) { _, place in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { rail.scrollTo(place, anchor: .center) }
+            }
+        }
+    }
+
+    private var wallTiles: [PoseTile] {
+        if isSaved {
+            return inspiration.items.map { PoseTile(entry: .imported($0)) }
+                + ReferenceCatalog.items.filter { bookmarks.isLiked($0.assetName) }.map { PoseTile(entry: .reference($0)) }
+        }
+        let tags = Self.places.first(where: { $0.id == placeID })?.settings ?? ["cafe"]
+        let featured = placeID == "cafe" ? Self.cafeAssets : []
+        let featuredIDs = Set(featured.map(\.id))
+        let rest = ReferenceCatalog.items.filter { tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
+        return (featured + rest).map { PoseTile(entry: .reference($0)) }
+    }
+
+    private var poseWall: some View {
+        ScrollView {
+            if wallTiles.isEmpty {
+                VStack(spacing: 9) {
+                    Text("No saved poses yet").font(.poser(22, .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Bookmark a pose or add a photo to find it here.")
+                        .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                        .multilineTextAlignment(.center)
+                    Button("Browse poses") {
+                        poseAnchor = nil
+                        placeID = "cafe"
+                    }
+                    .font(.poser(17, .semibold))
+                    .foregroundStyle(Color.poserLink)
                     .frame(minHeight: 44)
                 }
-                .padding(.horizontal, PoserSpace.regular)
-            }
-
-            let references = filteredReferences
-            let visibleReferences = Array(references.prefix(visibleFeedCount))
-            if references.isEmpty {
-                ContentUnavailableView {
-                    Label("No references found", systemImage: "magnifyingglass")
-                } description: {
-                    Text("Try another search or category.")
-                } actions: {
-                    Button("Clear search and filters") {
-                        referenceQuery = ""
-                        selectedReferenceTags = []
-                    }
-                }
-                .padding(.top, PoserSpace.xLarge)
+                .frame(maxWidth: .infinity)
+                .padding(32)
             } else {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    ForEach(Array(visibleReferences.enumerated()), id: \.element.id) { index, asset in
-                        if let image = asset.preview {
-                            feedCard(asset, image: image, totalCount: index == 0 ? references.count : nil)
-                        }
-                    }
-                    if isLoadingMoreFeed {
-                        FeedLoadIndicator()
+                wall(wallTiles)
+            }
+        }
+        .scrollPosition(id: $poseAnchor, anchor: .top)
+        .id(placeID)
+        .overlay(alignment: .top) {
+            if importBusy, !showingReview {
+                ProgressView("Reading photos…")
+                    .font(.poser(15, .medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+            }
+        }
+    }
+
+    private func wall(_ tiles: [PoseTile]) -> some View {
+        let singleColumn = textSize.isAccessibilitySize
+        let step = singleColumn ? 1 : 4
+        let starts = Array(stride(from: 0, to: tiles.count, by: step))
+        return LazyVStack(spacing: 14) {
+            ForEach(starts, id: \.self) { start in
+                if singleColumn {
+                    poseCard(tiles[start], offset: start).id(tiles[start].id.uuidString)
+                } else {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(0..<2, id: \.self) { column in
+                            VStack(spacing: 14) {
+                                ForEach([start + column, start + column + 2], id: \.self) { index in
+                                    if index < tiles.count { poseCard(tiles[index], offset: index) }
+                                }
+                            }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 20)
+                        }
                     }
-                }
-                .padding(.top, PoserSpace.xSmall)
-            }
-        }
-        .onChange(of: filteredReferences.map(\.id)) { _, ids in
-            feedPageTask?.cancel()
-            isLoadingMoreFeed = false
-            visibleFeedCount = min(HomeFeedPaging.pageSize, ids.count)
-            lastPagedContentHeight = 0
-        }
-    }
-
-    private func loadMoreFeedIfNeeded(_ sample: FeedScrollSample) {
-        guard homeFeedMode == .forYou,
-              !isLoadingMoreFeed,
-              sample.contentHeight > lastPagedContentHeight,
-              HomeFeedPaging.shouldLoadMore(contentHeight: sample.contentHeight,
-                                            viewportHeight: sample.viewportHeight,
-                                            remaining: sample.remaining,
-                                            visibleCount: visibleFeedCount,
-                                            total: filteredReferences.count) else { return }
-        lastPagedContentHeight = sample.contentHeight
-        isLoadingMoreFeed = true
-        let page = Array(filteredReferences.dropFirst(visibleFeedCount).prefix(HomeFeedPaging.pageSize))
-        let total = filteredReferences.count
-        feedPageTask?.cancel()
-        feedPageTask = Task {
-            async let loaded: Void = Task.detached(priority: .userInitiated) {
-                for asset in page { _ = asset.feedImage }
-            }.value
-            try? await Task.sleep(for: HomeFeedPaging.loadDelay)
-            await loaded
-            guard !Task.isCancelled else { return }
-            visibleFeedCount = HomeFeedPaging.nextCount(current: visibleFeedCount, total: total)
-            isLoadingMoreFeed = false
-        }
-    }
-
-    private var homeFilterStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: PoserSpace.small) {
-                quickFilterChip(nil)
-                ForEach(ReferenceCatalog.tags) { tag in
-                    quickFilterChip(tag)
+                    .id(tiles[start].id.uuidString)
                 }
             }
-            .padding(.horizontal, PoserSpace.regular)
-            .padding(.vertical, 6)
         }
-        .background {
-            GeometryReader { geometry in
-                Color.clear.preference(key: ReferenceTagFrameKey.self,
-                                       value: geometry.frame(in: .named("homePager")))
-            }
-        }
+        .scrollTargetLayout()
+        .padding(.horizontal, 20)
+        .padding(.top, 30)
+        .padding(.bottom, 16)
     }
 
-    private func quickFilterChip(_ tag: ReferenceTag?) -> some View {
-        let isSelected = isReferenceTagSelected(tag)
-        return Button {
-            toggleReferenceTag(tag)
-        } label: {
-            Text(tag?.title ?? "All")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(isSelected ? Palette.background : Palette.secondaryText)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 34)
-                .background(isSelected ? Palette.primaryText : Palette.primaryText.opacity(0.08), in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityHint(referenceTagHint(tag, isSelected: isSelected))
-    }
-
-    private func isReferenceTagSelected(_ tag: ReferenceTag?) -> Bool {
-        tag.map { selectedReferenceTags.contains($0) } ?? selectedReferenceTags.isEmpty
-    }
-
-    private func toggleReferenceTag(_ tag: ReferenceTag?) {
-        if let tag {
-            if selectedReferenceTags.contains(tag) { selectedReferenceTags.remove(tag) }
-            else { selectedReferenceTags.insert(tag) }
-        } else {
-            selectedReferenceTags = []
+    private func tileImage(_ tile: PoseTile, full: Bool = false) -> UIImage? {
+        switch tile.entry {
+        case .reference(let asset): full ? asset.image ?? asset.preview : asset.preview ?? asset.image
+        case .imported(let item): full ? inspiration.poseImage(for: item) : inspiration.image(for: item)
         }
     }
 
-    private func referenceTagHint(_ tag: ReferenceTag?, isSelected: Bool) -> String {
-        tag.map { "\(isSelected ? "Remove" : "Add") \($0.title) filter" } ?? "Clear all category filters"
-    }
-
-    private func updateFilteredReferences() {
-        filteredReferences = ReferenceCatalog.feed(matching: selectedReferenceTags, query: referenceQuery)
-    }
-
-    private var referenceSearchBubble: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(Palette.secondaryText)
-                    .frame(width: 24, height: 48)
-                    .contentShape(Rectangle())
-                    .onTapGesture { isReferenceSearchFocused = true }
-                TextField("Search references", text: $referenceQuery)
-                    .font(PoserType.body)
-                    .frame(minHeight: 48)
-                    .focused($isReferenceSearchFocused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .accessibilityIdentifier("referenceSearchField")
-                    .onSubmit { closeReferenceSearch() }
-                if !referenceQuery.isEmpty {
+    private func poseCard(_ tile: PoseTile, offset: Int) -> some View {
+        let aspect: CGFloat = [0.75, 0.87, 0.79, 0.71][offset % 4]
+        return Color.clear
+            .aspectRatio(aspect, contentMode: .fit)
+            .overlay {
+                if let image = tileImage(tile) {
                     Button {
-                        referenceQuery = ""
+                        guard let full = tileImage(tile, full: true) else { return }
+                        if isSaved { notice = nil }
+                        addRecent(query)
+                        searchFocused = false
+                        begin(Launch(pose: PoseChoice(id: tile.id, image: full), source: tile.id))
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(Palette.secondaryText)
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .frame(minHeight: 48)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Divider().overlay(Palette.border)
-                Text("Explore categories")
-                    .font(PoserType.caption)
-                    .foregroundStyle(Palette.secondaryText)
-                ScrollView(.vertical) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8)], spacing: 8) {
-                        referenceTagButton(nil)
-                        ForEach(ReferenceCatalog.tags) { tag in
-                            referenceTagButton(tag)
-                        }
-                    }
-                    .padding(.bottom, 4)
-                }
-                .frame(height: 164)
-                .scrollIndicators(.hidden)
-                .accessibilityIdentifier("referenceCategorySuggestions")
-            }
-            .padding(.bottom, 14)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .foregroundStyle(Palette.primaryText)
-        .poserGlass(cornerRadius: 26)
-        .onChange(of: activeTab) { _, tab in
-            if tab != .home { closeReferenceSearch() }
-        }
-        .accessibilityIdentifier("referenceSearchBubble")
-        .background {
-            GeometryReader { geometry in
-                Color.clear.preference(key: ReferenceTagFrameKey.self,
-                                       value: geometry.frame(in: .named("homePager")))
-            }
-        }
-    }
-
-    private func closeReferenceSearch() {
-        isReferenceSearchFocused = false
-        isReferenceSearchExpanded = false
-    }
-
-    private func referenceTagButton(_ tag: ReferenceTag?) -> some View {
-        let isSelected = isReferenceTagSelected(tag)
-        return Button {
-            toggleReferenceTag(tag)
-            isReferenceSearchFocused = false
-        } label: {
-            Text(tag?.title ?? "All")
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(isSelected ? Palette.background : Palette.primaryText)
-                .background(isSelected ? Palette.primaryText : Palette.primaryText.opacity(0.08), in: Capsule())
-                .contentShape(Capsule())
-        }
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityHint(referenceTagHint(tag, isSelected: isSelected))
-    }
-
-    private func openReferenceShoot(_ asset: ReferenceAsset) {
-        if let data = asset.imageData, let fullImage = UIImage(data: data) {
-            Task { await analyze(fullImage, scene: false, imageData: data) }
-        }
-    }
-
-    private func feedCard(_ asset: ReferenceAsset, image: UIImage, totalCount: Int?) -> some View {
-        let isLiked = referenceLikes.isLiked(asset.assetName)
-        return ReferenceFeedCard(
-            asset: asset,
-            placeholder: image,
-            isLiked: isLiked,
-            totalCount: totalCount,
-            onOpen: { openReferenceShoot(asset) },
-            onToggleLike: { referenceLikes.toggle(asset.assetName) },
-            onDoubleTapLike: {
-                if !referenceLikes.isLiked(asset.assetName) {
-                    referenceLikes.toggle(asset.assetName)
-                }
-            }
-        )
-    }
-
-    private var savedFeed: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
-        return VStack(alignment: .leading, spacing: PoserSpace.small) {
-            if !inspirationStore.items.isEmpty {
-                HStack(spacing: PoserSpace.small) {
-                    Text(isEditingInspiration ? "\(selectedInspiration.count) selected"
-                         : "\(inspirationStore.items.count) saved")
-                        .font(PoserType.caption)
-                        .foregroundStyle(Palette.secondaryText)
-                        .monospacedDigit()
-                    Spacer(minLength: 0)
-                    if isEditingInspiration {
-                        Button(selectedInspiration.count == inspirationStore.items.count ? "Deselect all" : "Select all") {
-                            selectedInspiration = selectedInspiration.count == inspirationStore.items.count
-                                ? [] : Set(inspirationStore.items.map(\.id))
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Palette.primaryText)
-                        .frame(minHeight: 44)
-                        Button("Delete (\(selectedInspiration.count))", role: .destructive) {
-                            pendingReferenceDeletion = selectedInspiration
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .frame(minHeight: 44)
-                        .disabled(selectedInspiration.isEmpty)
-                    }
-                    Button(isEditingInspiration ? "Done" : "Edit") {
-                        isEditingInspiration.toggle()
-                        selectedInspiration = []
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Palette.primaryText)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityLabel(isEditingInspiration ? "Finish editing inspiration" : "Edit saved inspiration")
-                }
-                .padding(.horizontal, PoserSpace.regular)
-            }
-
-            if inspirationStore.items.isEmpty {
-                VStack(spacing: PoserSpace.regular) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 36, weight: .light))
-                        .foregroundStyle(Palette.secondaryText)
-                        .accessibilityHidden(true)
-                    VStack(spacing: 6) {
-                        Text("No saved poses yet")
-                            .font(PoserType.title)
-                            .foregroundStyle(Palette.primaryText)
-                        Text("Import reference photos from your library to build your shoot list.")
-                            .font(PoserType.supporting)
-                            .foregroundStyle(Palette.secondaryText)
-                            .multilineTextAlignment(.center)
-                    }
-                    PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10,
-                                 selectionBehavior: .ordered, matching: .images) {
-                        Label("Add reference photos", systemImage: "plus")
-                            .font(PoserType.action)
-                            .foregroundStyle(Palette.background)
-                            .padding(.horizontal, 20)
-                            .frame(minHeight: 48)
-                            .background(Palette.primaryText, in: Capsule())
+                        PopoutCard(image: image)
+                            .contentShape(RoundedRectangle(cornerRadius: 20))
                     }
                     .buttonStyle(.plain)
-                    .padding(.top, 4)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, PoserSpace.xLarge)
-                .padding(.top, 72)
-            } else {
-                LazyVGrid(columns: columns, spacing: 2) {
-                    ForEach(inspirationStore.items) { item in
-                        if let image = inspirationStore.image(for: item) {
-                            savedGridTile(item, image: image)
-                        }
+                    .accessibilityLabel("Try \(tile.title)")
+                    .matchedTransitionSource(id: tile.id, in: cameraTransition) { $0.clipShape(RoundedRectangle(cornerRadius: 20)) }
+                    .overlay(alignment: .topTrailing) { bookmark(tile) }
+                    .onScrollVisibilityChange(threshold: 0.25) { visible in
+                        if visible { visibleCards.insert(tile.id) } else { visibleCards.remove(tile.id) }
                     }
                 }
             }
-        }
+            .padding(.top, 24)
     }
 
-    private func savedGridTile(_ item: InspirationItem, image: UIImage) -> some View {
-        let selected = selectedInspiration.contains(item.id)
+    private func bookmark(_ tile: PoseTile) -> some View {
+        let saved: Bool
+        switch tile.entry {
+        case .reference(let asset): saved = bookmarks.isLiked(asset.assetName)
+        case .imported: saved = true
+        }
         return Button {
-            if isEditingInspiration {
-                if selected { selectedInspiration.remove(item.id) }
-                else { selectedInspiration.insert(item.id) }
-            } else {
-                Task {
-                    let original = inspirationStore.originalData(for: item)
-                    await analyze(original.flatMap(UIImage.init(data:)) ?? image,
-                                  scene: false, imageData: original)
+            switch tile.entry {
+            case .reference(let asset):
+                bookmarks.toggle(asset.assetName)
+                if isSaved && saved {
+                    notice = Notice(title: "Removed from Saved", actionTitle: "Undo") {
+                        bookmarks.setSaved(asset.assetName, true)
+                    }
+                } else {
+                    notice = nil
                 }
+            case .imported(let item):
+                do {
+                    let undo = try inspiration.removeForUndo(item)
+                    notice = Notice(title: "Removed from Saved", actionTitle: "Undo", action: undo)
+                } catch { self.error = error.localizedDescription }
             }
         } label: {
-            GeometryReader { tile in
+            Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(.black.opacity(0.5), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(saved ? "Remove \(tile.title) from Saved" : "Save \(tile.title)")
+    }
+
+    private var pendingBar: some View {
+        let count = inspiration.pending.count
+        return HStack(spacing: 10) {
+            if let first = inspiration.pending.last, let image = inspiration.image(for: first) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: tile.size.width, height: tile.size.height)
-                    .clipped()
+                    .frame(width: 38, height: 38)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
             }
-            .aspectRatio(3 / 4, contentMode: .fit)
-            .contentShape(Rectangle())
-            .overlay {
-                if isEditingInspiration && selected {
-                    Rectangle().stroke(Palette.primaryText, lineWidth: 3)
-                }
+            Text(count == 1 ? "1 photo needs a look" : "\(count) photos need a look")
+                .font(.poser(15, .semibold))
+            Spacer(minLength: 4)
+            Button("Review") {
+                openNextReview()
             }
-            .overlay(alignment: .topTrailing) {
-                if isEditingInspiration {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(.black.opacity(0.6), in: Circle())
-                        .padding(8)
-                }
-            }
+            .font(.poser(15, .semibold))
+            .foregroundStyle(Color.poserLink)
+            .frame(minWidth: 44, minHeight: 44)
+            .disabled(importBusy)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isEditingInspiration ? "Select saved reference" : "Open saved reference")
-        .accessibilityAddTraits(selected && isEditingInspiration ? [.isSelected] : [])
-        .contextMenu {
-            if !isEditingInspiration {
-                Button("Delete reference", systemImage: "trash", role: .destructive) {
-                    pendingReferenceDeletion = [item.id]
-                }
+        .padding(.leading, 8)
+        .padding(.trailing, 14)
+        .padding(.vertical, 5)
+        .background(Color.poserPage, in: RoundedRectangle(cornerRadius: 18))
+        .shadow(color: .black.opacity(0.17), radius: 9, y: 3)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+    }
+
+    private func noticeBar(_ item: Notice) -> some View {
+        HStack {
+            Text(item.title).font(.poser(15, .semibold))
+            Spacer(minLength: 12)
+            Button(item.actionTitle) {
+                notice = nil
+                do { try item.action() } catch { self.error = error.localizedDescription }
             }
+            .font(.poser(15, .bold))
+            .frame(minWidth: 44, minHeight: 44)
+        }
+        .padding(.horizontal, 16)
+        .foregroundStyle(Color.poserPage)
+        .background(Color.poserInk, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 20)
+        .accessibilityElement(children: .contain)
+        .task(id: item.id) {
+            if item.actionTitle == "Undo" { return }
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled, notice?.id == item.id { notice = nil }
         }
     }
 
-    private func deleteReferences(_ ids: Set<UUID>) {
-        pendingReferenceDeletion = []
-        let previousIDs = Set(inspirationStore.items.map(\.id))
-        do {
-            try inspirationStore.remove(ids: ids)
-        } catch {
-            errorMessage = "Could not delete reference photos. \(error.localizedDescription)"
-        }
-        let removed = previousIDs.subtracting(inspirationStore.items.map(\.id))
-        if !removed.isDisjoint(with: shootQueue) {
-            let tab = activeTab
-            reset()
-            activeTab = tab
-        }
-        selectedMatches.subtract(removed)
-        sceneMatches.removeAll { removed.contains($0.id) }
-        selectedInspiration.subtract(removed)
-        if inspirationStore.items.isEmpty { isEditingInspiration = false }
-    }
-
-    private var sceneMatchResults: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Choose your shots")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(Palette.primaryText)
-                Spacer()
-                Text("\(selectedMatches.count) selected")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Palette.secondaryText)
-            }
-            if let scannedScene {
-                HStack(alignment: .top, spacing: 14) {
-                    Image(uiImage: scannedScene)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 112, height: 112)
-                        .clipped()
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("YOUR SCENE")
-                            .font(.system(size: 11, weight: .bold))
-                            .tracking(1)
-                            .foregroundStyle(Palette.secondaryText)
-                    }
-                    .padding(.top, 4)
-                    Spacer(minLength: 0)
-                }
-            }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 18) {
-                ForEach(sceneMatches) { match in
-                    if let image = matchingImage(for: match.id) {
+    private var searchScreen: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(Color.poserSecondary)
+                        .accessibilityHidden(true)
+                    TextField("Search poses", text: $query)
+                        .font(.poser(17))
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                        .onSubmit { submitSearch(query) }
+                    if !query.isEmpty {
                         Button {
-                            if selectedMatches.contains(match.id) { selectedMatches.remove(match.id) }
-                            else { selectedMatches.insert(match.id) }
+                            query = ""
+                            searchAnchor = nil
                         } label: {
-                            GeometryReader { tile in
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: tile.size.width, height: tile.size.height)
-                                    .clipped()
-                            }
-                            .aspectRatio(1, contentMode: .fit)
-                            .overlay(alignment: .bottomLeading) {
-                                PhotoTagPills(tags: matchingTags(for: match.id))
-                                    .padding(8)
-                            }
-                            .overlay(alignment: .topTrailing) {
-                                Image(systemName: selectedMatches.contains(match.id) ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 24, weight: .medium))
-                                    .shadow(radius: 3)
-                                    .padding(10)
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: PoserRadius.image, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: PoserRadius.image, style: .continuous))
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Color.poserSecondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(matchingTitle(for: match.id)), \(Int(match.score * 100)) percent match, \(selectedMatches.contains(match.id) ? "selected" : "not selected")")
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, query.isEmpty ? 16 : 0)
+                .frame(minHeight: 46)
+                .background(Color.poserTile, in: Capsule())
+                Button("Cancel") {
+                    searchFocused = false
+                    searching = false
+                    query = ""
+                    searchAnchor = nil
+                }
+                .font(.poser(17, .semibold))
+                .foregroundStyle(Color.poserLink)
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+
+            ScrollView {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchBrowse
+                } else {
+                    let results = ReferenceSearch.poses(matching: query)
+                    if results.isEmpty {
+                        VStack(spacing: 8) {
+                            Text("No poses found").font(.poser(22, .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Text("Try a different search.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(32)
+                    } else {
+                        wall(results.map { PoseTile(entry: .reference($0)) })
                     }
                 }
             }
+            .scrollPosition(id: $searchAnchor, anchor: .top)
+            .onChange(of: query) { searchAnchor = nil }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
-    private var rowDivider: some View {
-        Palette.primaryText.opacity(0.16)
-            .frame(height: 1)
-            .padding(.leading, 40)
-    }
-
-    private var analyzingView: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ProgressView().tint(Palette.primaryText)
-            Text(isPreparingReference ? "Preparing your shot" : "Reading your photo")
-                .font(.system(size: 23, weight: .semibold, design: .rounded))
-                .foregroundStyle(Palette.primaryText)
-            Text(isPreparingReference ? "Finding the setup for your reference." : "Finding the subject, framing, and light.")
-                .font(.system(size: 15))
-                .foregroundStyle(Palette.primaryText.opacity(0.55))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 70)
-    }
-
-    private func recipeDetail(_ recipe: ShotRecipe) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if let referenceImage {
-                Image(uiImage: referenceImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(Palette.surface)
-                    .overlay(alignment: .topLeading) {
-                        imageLabel(isSceneScan ? "YOUR SCENE" : "REFERENCE")
-                    }
-            }
-            if let analysis {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(analysis.summary)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Palette.primaryText)
-                    Text("Based on on-device analysis; the camera guides you from here.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.secondaryText)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            VStack(spacing: 0) {
-                instruction(symbol: "arrow.left.and.right", title: "Distance", body: analysis.map {
-                    $0.shotSpec.distanceMeters != nil ? $0.geometry.distanceLabel :
-                    "Start \(ShotSpec.formatDistance(startingSetup.distanceMeters)) away" +
-                    ($0.faceDistanceMeters != nil ? " (face estimate)" : "")
-                } ?? recipe.camera)
-                rowDivider
-                instruction(symbol: "iphone", title: "Phone height", body: analysis.map {
-                    $0.shotSpec.cameraHeightRatio != nil ? $0.geometry.adjustmentLabel :
-                    "Start \(CameraHeightBucket(ratio: startingSetup.heightMeters / $0.shotSpec.subjectHeightMeters).position)"
-                } ?? "Analyzing reference")
-                rowDivider
-                instruction(symbol: "angle", title: "Camera tilt", body: analysis.map {
-                    $0.shotSpec.pitchDegrees != nil ? $0.geometry.angleLabel :
-                    ShotGeometry.tiltLabel(degrees: startingSetup.tiltDegrees)
-                } ?? "Analyzing reference")
-                rowDivider
-                instruction(symbol: "figure.stand", title: "Pose", body: analysis?.poseSkeleton?.shortCue
-                            ?? "Pose not measured; use the photo as your guide.")
-            }
-            if let analysis, analysis.shotSpec.source != .pose3D {
-                Text("These are starting points. Height and tilt are not measured from this photo.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Palette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Button {
-                openCamera()
-            } label: {
-                Text("Open camera")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Palette.background)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 17)
-                    .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
-            }
-            .buttonStyle(.plain)
-            DisclosureGroup("More setup details", isExpanded: $showShotDetails) {
-                VStack(spacing: 0) {
-                    instruction(symbol: "sun.max", title: "Light", body: analysis == nil ? recipe.light : "Match the light direction in the reference.")
-                    rowDivider
-                    instruction(symbol: "square.dashed", title: "Frame", body: analysis == nil ? recipe.framing : "Place the subject where they appear in the reference.")
-                }
-            }
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(Palette.secondaryText)
-        }
-    }
-
-    private func instruction(symbol: String, title: String, body: String) -> some View {
-        HStack(alignment: .top, spacing: 15) {
-            Image(systemName: symbol)
-                .font(.system(size: 18))
-                .foregroundStyle(Palette.primaryText.opacity(0.75))
-                .frame(width: 25)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.primaryText)
-                Text(body).font(.system(size: 14)).foregroundStyle(Palette.primaryText.opacity(0.58))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 17)
-    }
-
-    private func comparison(_ image: UIImage) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if !shootQueue.isEmpty {
-                Text("Shot \(currentShotIndex + 1) of \(shootQueue.count)")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Palette.secondaryText)
-            }
-            Text(shootQueue.isEmpty ? "Your shot" : "Review your shot")
-                .font(.system(size: 28, weight: .bold, design: .rounded))
-                .foregroundStyle(Palette.primaryText)
-            if let comparisonNote {
-                Text(comparisonNote)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Palette.primaryText.opacity(0.58))
-            }
-            if let poseScore {
+    private var searchBrowse: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !recent.isEmpty {
                 HStack {
-                    Text("Pose match")
-                        .font(.system(size: 14, weight: .medium))
+                    Text("Recent").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Text("\(poseScore)%")
-                        .font(.system(size: 20, weight: .semibold))
+                    Button("Clear") { recentData = Data() }
+                        .font(.poser(15, .medium))
+                        .foregroundStyle(Color.poserSecondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("Clear recent searches")
                 }
-                .foregroundStyle(Palette.primaryText)
-                .padding(14)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: PoserRadius.control))
-            }
-            if let referenceImage {
-                GeometryReader { geometry in
-                    let tileWidth = max(1, (geometry.size.width - 8) / 2)
-                    HStack(spacing: 8) {
-                        compareImage(referenceImage, label: isSceneScan ? "SCENE" : "REFERENCE",
-                                     width: tileWidth, height: tileWidth)
-                        compareImage(image, label: "YOUR SHOT", width: tileWidth, height: tileWidth)
+                VStack(spacing: 0) {
+                    ForEach(recent, id: \.self) { entry in
+                        Button { submitSearch(entry) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "clock").foregroundStyle(Color.poserSecondary)
+                                Text(entry).font(.poser(17, .medium))
+                                Spacer()
+                            }
+                            .frame(minHeight: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Divider()
                     }
                 }
-                .aspectRatio(2, contentMode: .fit)
-            } else {
-                GeometryReader { geometry in
-                    let side = min(geometry.size.width, 260)
-                    compareImage(image, label: "YOUR SHOT", width: side, height: side)
-                        .frame(maxWidth: .infinity)
-                }
-                .frame(height: 260)
+                .padding(.bottom, 13)
             }
-            if !shootQueue.isEmpty {
-                Button {
-                    Task { await completeCurrentShot(image) }
-                } label: {
-                    Text(isSavingShot ? "Saving shot…" : currentShotIndex + 1 < shootQueue.count ? "Use shot and continue" : "Use shot and finish")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Palette.background)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 17)
-                        .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
-                }
-                .buttonStyle(.plain)
-                .disabled(isSavingShot)
-                Button("Retake") {
-                    comparisonTask?.cancel()
-                    capturedImage = nil
-                    comparisonNote = nil
-                    poseScore = nil
-                    withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = true; activeTab = .camera }
-                }
-                .disabled(isSavingShot)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Palette.primaryText)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-            } else {
-                if let referenceImage {
-                    let added = shotAddedToProfile === image
-                    Button {
-                        Task {
-                            await comparisonTask?.value
-                            guard capturedImage === image, shotAddedToProfile !== image else { return }
-                            do {
-                                try shootStore.add(photo: image, reference: referenceImage, matchScore: poseScore)
-                                shotAddedToProfile = image
-                            } catch {
-                                errorMessage = "The shot could not be added to your profile. Try again."
+            Text("Browse by pose").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(ReferenceSearch.poseCategories) { category in
+                    Button { submitSearch(category.title) } label: {
+                        GeometryReader { geometry in
+                            ZStack(alignment: .topLeading) {
+                                if let image = category.references.first?.preview {
+                                    StickerView(image: image)
+                                        .frame(width: geometry.size.width * 0.62, height: geometry.size.height * 1.07)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                                        .offset(x: 3, y: 20)
+                                }
+                                Text(category.title)
+                                    .font(.poser(17, .semibold))
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: geometry.size.width * (textSize.isAccessibilitySize ? 0.74 : 0.55), alignment: .leading)
+                                    .padding(14)
                             }
                         }
-                    } label: {
-                        Label(added ? "Added to profile" : "Add to profile",
-                              systemImage: added ? "checkmark" : "person.crop.square")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Palette.background)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 17)
-                            .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
-                            .opacity(added ? 0.6 : 1)
+                        .frame(minHeight: textSize.isAccessibilitySize ? 160 : 140)
+                        .background(Color.poserTile)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .contentShape(RoundedRectangle(cornerRadius: 20))
                     }
                     .buttonStyle(.plain)
-                    .disabled(added)
                 }
-                Button {
-                    PhotoLibrarySaver.save(image) { success in
-                        savedMessage = success ? "Your shot is in Photos." : "Allow Photos access in Settings to save this shot."
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+    }
+
+    private func submitSearch(_ value: String) {
+        query = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchFocused = false
+        searchAnchor = nil
+        addRecent(query)
+    }
+
+    private func addRecent(_ value: String) {
+        let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let updated = [cleaned] + recent.filter { $0.compare(cleaned, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame }
+        if let encoded = try? JSONEncoder().encode(Array(updated.prefix(8))) { recentData = encoded }
+    }
+
+    private func circle(_ symbol: String, onPhoto: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 18, weight: .medium))
+            .foregroundStyle(onPhoto ? .white : Color.poserInk)
+            .frame(width: 46, height: 46)
+            .background(onPhoto ? .black.opacity(0.5) : Color.poserTile, in: Circle())
+            .contentShape(Circle())
+    }
+
+    private func actionLabel(_ title: String, quiet: Bool = false) -> some View {
+        Text(title)
+            .font(.poser(17, .semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(quiet ? Color.poserInk : Color.white)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 3)
+            .background(quiet ? Color.poserTile : Color.poserBlue, in: Capsule())
+            .contentShape(Capsule())
+    }
+
+    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { actionLabel(title) }.buttonStyle(.plain)
+    }
+
+    private func secondary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.poser(17, .semibold))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Color.poserLink)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func heading(_ title: String, size: CGFloat = 34) -> some View {
+        Text(title)
+            .font(.poser(size, .bold))
+            .tracking(-size * 0.02)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var welcome: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 10) {
+                    welcomeCollage(height: min(geometry.size.height * 0.80, 560))
+                    heading("Copy a pose you like")
+                    Text("Pick one, and Poser helps you line up the same shot.")
+                        .font(.poser(17))
+                        .foregroundStyle(Color.poserSecondary)
+                        .frame(maxWidth: 245)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            primary("Pick a pose") {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { intro = .pick }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+            .background(Color.poserPage)
+        }
+    }
+
+    private func welcomeCollage(height: CGFloat) -> some View {
+        GeometryReader { geometry in
+            let width = min(geometry.size.width, 540)
+            let offsets: [(x: CGFloat, y: CGFloat)] = [(0.18, 0.69), (0.78, 0.3), (0.21, 0.29),
+                                                        (0.78, 0.69), (0.51, 0.7), (0.47, 0.27)]
+            ZStack {
+                ForEach([2, 5, 1, 3, 0, 4], id: \.self) { index in
+                    if Self.introAssets.indices.contains(index), let image = Self.introAssets[index].preview {
+                        StickerView(image: image)
+                            .frame(width: width * 0.43, height: height * (index.isMultiple(of: 2) ? 0.61 : 0.55))
+                            .position(x: (geometry.size.width - width) / 2 + width * offsets[index].x,
+                                      y: height * offsets[index].y)
                     }
-                } label: {
-                    Text("Save to Photos")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(referenceImage == nil ? Palette.background : Palette.primaryText)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 17)
-                        .background(referenceImage == nil ? Palette.primaryText : Palette.elevated,
-                                    in: RoundedRectangle(cornerRadius: PoserRadius.control))
+                }
+                Image("tourist")
+                    .resizable().scaledToFit()
+                    .frame(width: width * 0.23)
+                    .position(x: (geometry.size.width + width) / 2 - 42, y: height - 42)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(height: height)
+        .clipped()
+    }
+
+    private var pickIntro: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        heading("Pick one to try")
+                        Spacer()
+                        Button("Skip") { finishIntro() }
+                            .font(.poser(17, .semibold))
+                            .foregroundStyle(Color.poserLink)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    Text("Tap a pose. You can swap it later.")
+                        .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
+                                              count: textSize.isAccessibilitySize ? 2 : 3), spacing: 14) {
+                        ForEach(Self.introAssets) { asset in
+                            if let image = asset.preview {
+                                Button {
+                                    begin(Launch(pose: PoseChoice(id: asset.id, image: asset.image ?? image), fromIntro: true))
+                                } label: {
+                                    StickerView(image: image)
+                                        .frame(height: max(136, min(260, geometry.size.height * 0.33)))
+                                        .frame(maxWidth: .infinity)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(asset.title)
+                            }
+                        }
+                    }
+                    .padding(.top, 18)
+                }
+                .padding(20)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                if importBusy { ProgressView("Reading photo…").font(.poser(15)) }
+                PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 1, matching: .images) {
+                    actionLabel("Use my own photo", quiet: true)
                 }
                 .buttonStyle(.plain)
-                Button("Take another shot") {
-                    withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = true; activeTab = .camera }
-                }
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Palette.primaryText)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                .disabled(importBusy)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+            .background(Color.poserPage)
         }
     }
 
-    private func compareImage(_ image: UIImage, label: String, width: CGFloat, height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(label)
-                .font(.system(size: 10, weight: .bold))
-                .tracking(1)
-                .foregroundStyle(Palette.primaryText)
-                .padding(.horizontal, 8)
-                .frame(height: 27)
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(width: width, height: max(1, height - 27))
-        }
-        .frame(width: width, height: height)
-        .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: PoserRadius.image))
-    }
-
-    private func imageLabel(_ label: String) -> some View {
-        Text(label)
-            .font(.system(size: 10, weight: .bold))
-            .tracking(1)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: PoserRadius.control))
-            .padding(12)
-    }
-
-    private func handleCapturedShot(_ image: UIImage) {
-        comparisonTask?.cancel()
-        capturedImage = image
-        comparisonNote = nil
-        poseScore = nil
-        withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = false }
-        comparisonTask = Task { await compare(image) }
-        Task { await addFinishingTip(for: image) }
-    }
-
-    private func applyAnalyzedReference(_ image: UIImage, imageData: Data?, requestID: UUID) async throws -> Bool {
-        let result = try await AnalysisService.analyze(image, imageData: imageData)
-        guard requestID == flowID else { return false }
-        referenceImage = image
-        liveGuidePlacement = .identity
-        analysis = result
-        startingSetup = ReferenceStartingSetup(spec: result.shotSpec,
-                                               faceDistanceMeters: result.faceDistanceMeters)
-        selectedRecipe = result.recipe
-        referenceDetails?.cancel()
-        referenceDetails = Task { await PhotoDetails.read(image) }
-        return true
-    }
-
-    private func analyze(_ image: UIImage, scene: Bool, imageData: Data? = nil) async {
-        let requestID = UUID()
-        flowID = requestID
-        showLiveCamera = false
-        activeTab = .camera
-        shootQueue = []
-        selectedMatches = []
-        referenceImage = image
-        liveGuidePlacement = .identity
-        isSceneScan = scene
-        scannedScene = nil
-        sceneMatches = []
-        capturedImage = nil
-        comparisonNote = nil
-        poseScore = nil
-        selectedRecipe = nil
-        isAnalyzing = true
-        do {
-            if try await applyAnalyzedReference(image, imageData: imageData, requestID: requestID), !scene {
-                openCamera()
-            }
-        } catch {
-            guard requestID == flowID else { return }
-            errorMessage = error.localizedDescription
-        }
-        guard requestID == flowID else { return }
-        isAnalyzing = false
-    }
-
-    private func openCamera() {
-        withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = true; activeTab = .camera }
-    }
-
-    private func importInspiration(_ image: UIImage, source: InspirationSource, imageData: Data? = nil) async {
-        do {
-            try inspirationStore.add(image, source: source, originalData: imageData)
-        } catch {
-            errorMessage = error.localizedDescription
-            return
-        }
-        await analyze(image, scene: false, imageData: imageData)
-    }
-
-    private func loadPicked(_ items: [PhotosPickerItem], startsShoot: Bool) {
-        guard !items.isEmpty else { return }
-        importStartsShoot = startsShoot
-        let requestID = UUID()
-        importLoadID = requestID
-        isLoadingImports = true
-        Task {
-            var loaded: [PendingImport] = []
-            for item in items.prefix(10) {
-                guard requestID == importLoadID else { return }
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    loaded.append(PendingImport(image: image, data: data))
-                }
-            }
-            guard requestID == importLoadID else { return }
-            isLoadingImports = false
-            failedImportCount = min(items.count, 10) - loaded.count
-            if loaded.isEmpty {
-                errorMessage = "These photos could not be loaded. Try selecting them again."
-            } else {
-                importReviewBatch = ImportReviewBatch(imports: loaded, failedCount: failedImportCount)
-            }
-        }
-    }
-
-    private func openSavedReference(_ item: InspirationItem) {
-        guard let preview = inspirationStore.image(for: item) else { return }
-        Task {
-            let original = inspirationStore.originalData(for: item)
-            await analyze(original.flatMap(UIImage.init(data:)) ?? preview, scene: false, imageData: original)
-        }
-    }
-
-    /// Only called after the review sheet has confirmed and dismissed.
-    private func addInspiration(_ chosen: [PendingImport]) async {
-        guard !chosen.isEmpty, !isSavingImports else { return }
-        if importStartsShoot, chosen.count == 1, let only = chosen.first {
-            await importInspiration(only.image, source: .photoLibrary, imageData: only.data)
-            return
-        }
-        isSavingImports = true
-        defer { isSavingImports = false }
-        var savedCount = 0
-        for item in chosen.reversed() {
-            do {
-                try inspirationStore.add(item.image, source: .photoLibrary, originalData: item.data)
-                savedCount += 1
-                await Task.yield()
-            } catch {
-                errorMessage = "Saved \(savedCount) of \(chosen.count) photos. \(error.localizedDescription)"
-                return
-            }
-        }
-    }
-
-    private func scanScene(_ image: UIImage) async {
-        let requestID = UUID()
-        flowID = requestID
-        showLiveCamera = false
-        activeTab = .camera
-        isSceneScan = false
-        scannedScene = image
-        sceneMatches = []
-        selectedMatches = []
-        shootQueue = []
-        capturedImage = nil
-        selectedRecipe = nil
-        referenceImage = nil
-        liveGuidePlacement = .identity
-        analysis = nil
-        isAnalyzing = true
-
-        var inspirationCandidates: [SceneCandidate] = []
-        inspirationCandidates.reserveCapacity(inspirationStore.items.count)
-        for (index, item) in inspirationStore.items.enumerated() {
-            autoreleasepool {
-                guard let full = inspirationStore.image(for: item) else { return }
-                let longest = max(full.size.width, full.size.height, 1)
-                let scale = min(1, 320 / longest)
-                let thumbSize = CGSize(width: max(1, (full.size.width * scale).rounded()),
-                                       height: max(1, (full.size.height * scale).rounded()))
-                let candidateImage = full.preparingThumbnail(of: thumbSize) ?? full
-                inspirationCandidates.append(SceneCandidate(id: item.id, image: candidateImage))
-            }
-            if index % 16 == 15 { await Task.yield() }
-            guard requestID == flowID else { return }
-        }
-        let matches = await ReferenceSearch.sceneMatches(for: image, inspiration: inspirationCandidates)
-        guard requestID == flowID else { return }
-        if matches.isEmpty {
-            await analyze(image, scene: true)
-        } else {
-            sceneMatches = matches
-            isAnalyzing = false
-        }
-    }
-
-    private func matchingImage(for id: UUID) -> UIImage? {
-        if let reference = Self.catalogByID[id] {
-            return reference.preview
-        }
-        guard let item = inspirationStore.items.first(where: { $0.id == id }) else { return nil }
-        return inspirationStore.image(for: item)
-    }
-
-    private func matchingFullImage(for id: UUID) -> UIImage? {
-        if let reference = Self.catalogByID[id] {
-            return reference.image
-        }
-        guard let item = inspirationStore.items.first(where: { $0.id == id }) else { return nil }
-        return inspirationStore.originalData(for: item).flatMap(UIImage.init(data:))
-            ?? inspirationStore.image(for: item)
-    }
-
-    private func matchingImageData(for id: UUID) -> Data? {
-        if let reference = Self.catalogByID[id] {
-            return reference.imageData
-        }
-        guard let item = inspirationStore.items.first(where: { $0.id == id }) else { return nil }
-        return inspirationStore.originalData(for: item)
-    }
-
-    private func matchingTags(for id: UUID) -> [ReferenceTag] {
-        Self.catalogByID[id]?.tags ?? []
-    }
-
-    private func matchingTitle(for id: UUID) -> String {
-        if let reference = Self.catalogByID[id] {
-            return reference.title
-        }
-        return inspirationStore.items.first(where: { $0.id == id })?.title ?? "Saved inspiration"
-    }
-
-    private func startSelectedShoot() async {
-        guard !selectedMatches.isEmpty, !isPreparingReference else { return }
-        isPreparingReference = true
-        shootQueue = sceneMatches.map(\.id).filter { selectedMatches.contains($0) }
-        guard let firstReference = shootQueue.first else {
-            isPreparingReference = false
-            return
-        }
-        currentShotIndex = 0
-        await prepareReference(firstReference)
-        isPreparingReference = false
-    }
-
-    private func prepareReference(_ id: UUID) async {
-        let requestID = flowID
-        guard let image = matchingFullImage(for: id) else {
-            errorMessage = "This reference is no longer available. Choose another shot."
-            shootQueue = []
-            return
-        }
-        do {
-            guard try await applyAnalyzedReference(image, imageData: matchingImageData(for: id),
-                                                   requestID: requestID) else { return }
-            capturedImage = nil
-            showLiveCamera = true
-            withAnimation(.easeOut(duration: 0.32)) { activeTab = .camera }
-        } catch {
-            guard requestID == flowID else { return }
-            errorMessage = error.localizedDescription
-            shootQueue = []
-        }
-    }
-
-    private func completeCurrentShot(_ image: UIImage) async {
-        guard let referenceImage, !shootQueue.isEmpty, !isSavingShot else { return }
-        isSavingShot = true
-        defer { isSavingShot = false }
-        // Tapping continue right after capture used to save before the score finished.
-        await comparisonTask?.value
-        guard capturedImage === image else { return }
-        do {
-            try shootStore.add(photo: image, reference: referenceImage, matchScore: poseScore,
-                               referenceID: shootQueue[currentShotIndex])
-        } catch {
-            errorMessage = "The shot could not be saved to your profile. Try again."
-            return
-        }
-        capturedImage = nil
-        comparisonNote = nil
-        poseScore = nil
-        if currentShotIndex + 1 < shootQueue.count {
-            currentShotIndex += 1
-            await prepareReference(shootQueue[currentShotIndex])
-        } else {
-            shootQueue = []
-            sceneMatches = []
-            selectedMatches = []
-            selectedRecipe = nil
-            analysis = nil
-            self.referenceImage = nil
-            liveGuidePlacement = .identity
-            showLiveCamera = true
-            withAnimation(.easeOut(duration: 0.32)) { activeTab = .profile }
-        }
-    }
-
-    private func completedShotDetail(_ shot: CompletedShot) -> some View {
-        ShotFeedView(startShotID: shot.id, shootStore: shootStore, profileStore: profileStore) {
-            selectedCompletedShot = nil
-        }
-    }
-
-    private func compare(_ image: UIImage) async {
-        guard let result = try? await AnalysisService.analyze(image) else { return }
-        guard !Task.isCancelled, capturedImage === image else { return }
-        // Wins over the pose-only note set on any path below.
-        let tips = isSceneScan ? nil : analysis.flatMap {
-            LocalShotCoach.tips(reference: $0, shot: result, guide: liveGuidePlacement)
-        }
-        defer { if let tips, !tips.isEmpty { comparisonNote = tips.joined(separator: "\n") } }
-        guard let reference = analysis, reference.poseSkeleton != nil else {
-            comparisonNote = "No measurable person pose was found in the reference photo. Choose a clearer reference to get a pose score."
-            return
-        }
-        guard result.poseSkeleton != nil else {
-            comparisonNote = "No measurable person pose was found in your photo. Keep your arms and legs in view, then try again."
-            return
-        }
-        if let match = PoseMatcher.compare(reference: reference.poseSkeleton, live: result.poseSkeleton) {
-            poseScore = match.score
-            let focalRatio: CGFloat
-            switch reference.shotSpec.focalSource {
-            case .exif(let millimeters) where millimeters > 0:
-                focalRatio = CGFloat(LensModel.phoneMainEquivalentMM / millimeters)
-            default:
-                focalRatio = 1
-            }
-            let mappedOutline = FrameMapping.mapOutline(reference.shotSpec.silhouette,
-                                                        fromAspect: reference.shotSpec.imageAspect,
-                                                        intoAspect: result.shotSpec.imageAspect,
-                                                        focalRatio: focalRatio)
-            let overlap = SilhouetteMatcher.frameOverlap(reference: liveGuidePlacement.applying(to: mappedOutline),
-                                                         live: result.shotSpec.silhouette)
-            comparisonNote = match.score >= 85 && (overlap ?? 100) < 70
-                ? "Your pose shape is close. Move or reframe to match the reference."
-                : match.cue
-            return
-        }
-        comparisonNote = "Not enough matching arm and leg joints were visible to score this pose. Try a clearer full-body shot."
-    }
-
-    /// Runs apart from `compare` because it takes a second or two, and saving waits for `compare`.
-    private func addFinishingTip(for image: UIImage) async {
-        await comparisonTask?.value
-        guard capturedImage === image, !isSceneScan, let poseScore, poseScore >= 85,
-              let reference = await referenceDetails?.value, let shot = await PhotoDetails.read(image),
-              capturedImage === image, let tip = PhotoDetails.tip(reference: reference, shot: shot) else { return }
-        comparisonNote = [comparisonNote, tip].compactMap { $0 }.joined(separator: "\n")
-    }
-
-    private func reset(returnToCamera: Bool = true) {
-        comparisonTask?.cancel()
-        flowID = UUID()
-        showLiveCamera = true
-        if returnToCamera { activeTab = .camera }
-        selectedPhotos = []
-        importLoadID = UUID()
-        isLoadingImports = false
-        importReviewBatch = nil
-        confirmedImports = []
-        referenceImage = nil
-        liveGuidePlacement = .identity
-        analysis = nil
-        selectedRecipe = nil
-        capturedImage = nil
-        isSceneScan = false
-        comparisonNote = nil
-        poseScore = nil
-        scannedScene = nil
-        sceneMatches = []
-        selectedMatches = []
-        shootQueue = []
-        currentShotIndex = 0
-        isSavingShot = false
-        isPreparingReference = false
-        isAnalyzing = false
-        showShotDetails = false
-        startingSetup = ReferenceStartingSetup()
-    }
-}
-
-private struct ReferenceFeedCard: View {
-    let asset: ReferenceAsset
-    let placeholder: UIImage
-    let isLiked: Bool
-    let totalCount: Int?
-    let onOpen: () -> Void
-    let onToggleLike: () -> Void
-    let onDoubleTapLike: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showHeartBurst = false
-    @State private var heartBurstTrigger = 0
-
-    private var subtitle: String {
-        asset.tags.map(\.title).joined(separator: " · ")
-    }
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: PoserRadius.image, style: .continuous)
-        VStack(alignment: .leading, spacing: PoserSpace.small) {
-            HStack(spacing: 10) {
-                Text(subtitle.isEmpty ? asset.title : subtitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Palette.primaryText)
-                    .lineLimit(1)
-                Spacer(minLength: PoserSpace.small)
-                if let totalCount {
-                    Text("\(totalCount) poses")
-                        .font(PoserType.caption)
-                        .foregroundStyle(Palette.secondaryText)
-                        .monospacedDigit()
-                }
-            }
-            .padding(.horizontal, 14)
-
-            ZStack(alignment: .bottom) {
-                GeometryReader { tile in
-                    ReferenceFeedPhoto(asset: asset, placeholder: placeholder)
-                        .frame(width: tile.size.width, height: tile.size.height)
-                        .clipped()
-                }
-                .aspectRatio(4 / 5, contentMode: .fit)
-                .overlay(alignment: .bottom) {
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.48)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 96)
-                    .allowsHitTesting(false)
-                }
-                .overlay {
-                    if showHeartBurst {
-                        Image(systemName: "heart.fill")
-                            .font(.system(size: 76, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.45).combined(with: .opacity))
-                            .allowsHitTesting(false)
+    private func permissionRationale(_ next: Launch) -> some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let image = next.pose?.image {
+                        StickerView(image: image)
+                            .frame(height: min(geometry.size.height * 0.62, 480))
+                    } else {
+                        Image("camera").resizable().scaledToFit()
+                            .frame(width: 160, height: min(geometry.size.height * 0.52, 320))
                             .accessibilityHidden(true)
                     }
+                    heading("Next, the camera")
+                    Text(next.pose == nil
+                         ? "Poser uses it to find poses for this place. Nothing you shoot is uploaded."
+                         : "Poser uses it to show where to stand and what to move. Nothing you shoot is uploaded.")
+                        .font(.poser(17))
+                        .foregroundStyle(Color.poserSecondary)
+                        .frame(maxWidth: 270)
                 }
-                .clipShape(shape)
-                .contentShape(shape)
-                .onTapGesture(count: 2) {
-                    triggerDoubleTapLike()
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(20)
+            }
+        }
+        .safeAreaInset(edge: .top, alignment: .leading) {
+            Button {
+                permission = nil
+            } label: { circle("xmark") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+                .padding(.leading, 20)
+        }
+        .safeAreaInset(edge: .bottom) {
+            primary("Continue") {
+                Task {
+                    _ = await AVCaptureDevice.requestAccess(for: .video)
+                    permission = nil
+                    proceed(next)
                 }
-                .onTapGesture(count: 1) {
-                    onOpen()
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel("Open \(asset.title) inspiration")
-                .accessibilityAction(named: isLiked ? "Unlike" : "Like") {
-                    onToggleLike()
-                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+            .background(Color.poserPage)
+        }
+        .background(Color.poserPage.ignoresSafeArea())
+    }
 
-                HStack(alignment: .bottom, spacing: PoserSpace.small) {
-                    ReferenceLikeButton(isLiked: isLiked, onToggle: onToggleLike)
-                    Spacer(minLength: PoserSpace.small)
-                    Button(action: onOpen) {
-                        Label("Try pose", systemImage: "camera.fill")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Palette.background)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(Palette.primaryText, in: Capsule())
-                            .frame(minHeight: 44, alignment: .bottom)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Try \(asset.title) pose in camera")
+    private func handoverScreen(_ next: Launch) -> some View {
+        GeometryReader { geometry in
+            VStack(spacing: 14) {
+                if let image = next.pose?.image {
+                    Color.clear
+                        .overlay {
+                            Image(uiImage: image).resizable().scaledToFill()
+                                .frame(width: geometry.size.width)
+                        }
+                        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
+                        .ignoresSafeArea(edges: .top)
+                        .overlay(alignment: .topLeading) {
+                            Button {
+                                handover = nil
+                            } label: { circle("xmark", onPhoto: true) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Close")
+                                .padding(16)
+                        }
+                        .accessibilityElement(children: .contain)
                 }
-                .padding(.horizontal, 12)
+                Text("Hand your phone to\nwhoever is shooting")
+                    .font(.poser(22, .semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .accessibilityAddTraits(.isHeader)
+                primary("Ready") {
+                    didHandOver = true
+                    afterReview = next
+                    handover = nil
+                }
+                .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }
-            .padding(.horizontal, 6)
-            .sensoryFeedback(.impact(weight: .light), trigger: heartBurstTrigger)
+        }
+        .background(Color.poserPage.ignoresSafeArea())
+    }
+
+    private func finishIntro() {
+        intro = .complete
+        destination = .poses
+        searching = false
+    }
+
+    private func retainedReference(_ id: String?) -> PoseChoice? {
+        guard let id, let uuid = UUID(uuidString: id) else { return nil }
+        let image = ReferenceCatalog.asset(id: uuid).flatMap { $0.image ?? $0.preview }
+            ?? (inspiration.items + inspiration.pending).first(where: { $0.id == uuid })
+                .flatMap { inspiration.image(for: $0) }
+        return image.map { PoseChoice(id: uuid, image: $0) }
+    }
+
+    private func begin(_ next: Launch) {
+        guard launch == nil, permission == nil, handover == nil else { return }
+        if next.scanImage != nil {
+            presentCamera(next)
+            return
+        }
+        if next.pose == nil && next.scanImage == nil {
+            retainedScan = nil
+            resumeScan = nil
+        }
+        #if targetEnvironment(simulator)
+        proceed(next)
+        #else
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            permission = next
+        } else {
+            proceed(next)
+        }
+        #endif
+    }
+
+    private func proceed(_ next: Launch) {
+        #if targetEnvironment(simulator)
+        let authorized = true
+        #else
+        let authorized = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+        if !authorized {
+            retainedPose = next.pose?.id.uuidString
+            resumeScan = next.scanImage
+        }
+        #endif
+        if authorized {
+            retainedPose = nil
+            retainedScan = nil
+            resumeScan = nil
+        }
+        if authorized, !didHandOver, !Self.bypassIntro, next.pose != nil {
+            handover = next
+        } else {
+            presentCamera(next)
         }
     }
 
-    private func triggerDoubleTapLike() {
-        onDoubleTapLike()
-        heartBurstTrigger += 1
-        let burstID = heartBurstTrigger
-        withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.3, dampingFraction: 0.65)) {
-            showHeartBurst = true
+    private func presentCamera(_ requested: Launch) {
+        var next = requested
+        if let source = next.source, !visibleCards.contains(source) { next.source = nil }
+        if next.fromIntro { finishIntro() }
+        searchFocused = false
+        shootCount = shoots.shots.count
+        lastShot = nil
+        launch = next
+    }
+
+    private func camera(_ next: Launch) -> some View {
+        ShootView(pose: next.pose, scanImage: next.scanImage, onBrowse: {
+            launch = nil
+            if destination != .poses || !searching { showPoses() }
+        }, onClose: { shotID in
+            lastShot = shotID
+            launch = nil
+        })
+        .environmentObject(shoots)
+        .environmentObject(inspiration)
+        .environmentObject(profile)
+        .environmentObject(bookmarks)
+        .preferredColorScheme(.dark)
+    }
+
+    private func didCloseCamera() {
+        let count = shoots.shots.count - shootCount
+        guard count > 0, let lastShot else { return }
+        notice = Notice(title: count == 1 ? "1 take in Shots" : "\(count) takes in Shots", actionTitle: "View") {
+            openedShot = ShotLink(id: lastShot)
         }
+        self.lastShot = nil
+    }
+
+    private func openQueuedLaunch() {
+        guard let next = afterReview else { return }
+        afterReview = nil
+        if didHandOver && AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+            presentCamera(next)
+        } else {
+            begin(next)
+        }
+    }
+
+    @MainActor
+    private func configureDemo() async {
+        guard !demoConfigured else { return }
+        demoConfigured = true
+        let args = Self.arguments
+        guard Self.bypassIntro else { return }
+        searching = false
+        let requested = args.firstIndex(of: "-PoserTab").flatMap { args.dropFirst($0 + 1).first }
+        if requested == "shots" || (requested == nil && args.contains("-PoserDemoProfile") && !args.contains("-PoserOpenHome")) {
+            destination = .shots
+            if args.contains("-PoserOpenFirstShot"), let shot = shoots.shots.first {
+                openedShot = ShotLink(id: shot.id)
+            }
+        } else {
+            destination = .poses
+            if args.contains("-PoserOpenSaved") {
+                placeID = "saved"
+                if inspiration.items.isEmpty && bookmarks.likedIDs.isEmpty {
+                    for pose in Self.introAssets { bookmarks.setSaved(pose.assetName, true) }
+                }
+            }
+        }
+        if requested == "scan" || args.contains("-PoserTryPose") {
+            await Task.yield()
+            let pose = args.contains("-PoserTryPose") ? Self.introAssets.first.flatMap { asset in
+                (asset.image ?? asset.preview).map { PoseChoice(id: asset.id, image: $0) }
+            } : nil
+            begin(Launch(pose: pose))
+        }
+    }
+
+    private func importPhotos(_ photos: [PhotosPickerItem]) async {
+        guard !importBusy else { return }
+        importBusy = true
+        defer { importBusy = false }
+        let generation = inspiration.clearGeneration
+        let quick = photos.count == 1
+        var imported: [UUID] = []
+        var failed = 0
+        for photo in photos.prefix(10) {
+            do {
+                let (data, image) = try await readPhoto(photo)
+                let inspection = try? await ImportInspection.inspect(image, includeOutlines: quick)
+                guard generation == inspiration.clearGeneration else { return }
+                let needsReview = quick || inspection?.people.count != 1 || inspection?.people.first?.topHalf == true
+                let item = try inspiration.add(inspection?.photo ?? image, source: .photoLibrary,
+                                               originalData: data, needsReview: needsReview)
+                imported.append(item.id)
+                if quick {
+                    review = Review(item: item, inspect: inspection, photo: inspection?.photo ?? image, quick: true)
+                    showingReview = true
+                }
+            } catch { failed += 1 }
+        }
+        if !isOnboarding, !imported.isEmpty {
+            placeID = "saved"
+            poseAnchor = nil
+        }
+        if !quick, !imported.isEmpty {
+            let ids = Set(imported)
+            let added = inspiration.items.filter { ids.contains($0.id) }.count
+            notice = added == 0 ? nil : Notice(title: added == 1 ? "1 pose added" : "\(added) poses added",
+                                               actionTitle: "Undo") { try inspiration.remove(ids: ids) }
+        }
+        if failed > 0 {
+            error = failed == 1 ? "One photo couldn’t be imported. Try choosing it again."
+                : "\(failed) photos couldn’t be imported. Try choosing them again."
+        }
+    }
+
+    private func readPhoto(_ item: PhotosPickerItem) async throws -> (Data, UIImage) {
+        guard let data = try await item.loadTransferable(type: Data.self),
+              let image = UIImage(data: data) else { throw InspirationStoreError.imageEncodingFailed }
+        return (data, image)
+    }
+
+    private func replacePhoto(_ photo: PhotosPickerItem, in previous: Review) async {
+        guard !importBusy else { return }
+        importBusy = true
+        defer { importBusy = false }
+        do {
+            let (data, image) = try await readPhoto(photo)
+            let result = try? await ImportInspection.inspect(image, includeOutlines: true)
+            guard inspiration.pending.contains(where: { $0.id == previous.item.id }) else { return }
+            let item = try inspiration.add(result?.photo ?? image, source: .photoLibrary, originalData: data,
+                                           needsReview: true, replacing: previous.item)
+            if showingReview {
+                review = Review(item: item, inspect: result, photo: result?.photo ?? image, quick: previous.quick)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func openNextReview() {
+        guard let item = inspiration.pending.last else {
+            showingReview = false
+            review = nil
+            return
+        }
+        guard let photo = inspiration.image(for: item) else {
+            let placeholder = UIImage(systemName: "photo") ?? UIImage()
+            review = Review(item: item, inspect: nil, photo: placeholder, quick: false)
+            showingReview = true
+            return
+        }
+        showingReview = true
+        review = nil
+        importBusy = true
         Task {
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            guard burstID == heartBurstTrigger else { return }
-            withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .easeOut(duration: 0.25)) {
-                showHeartBurst = false
+            let result = try? await ImportInspection.inspect(photo, includeOutlines: true)
+            importBusy = false
+            if showingReview {
+                review = Review(item: item, inspect: result, photo: result?.photo ?? photo, quick: false)
             }
         }
     }
-}
 
-private struct ReferenceLikeButton: View {
-    let isLiked: Bool
-    let onToggle: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button(action: onToggle) {
-            Image(systemName: isLiked ? "heart.fill" : "heart")
-                .foregroundStyle(isLiked ? Color.pink : .white.opacity(0.95))
-                .contentTransition(.symbolEffect(.replace))
-                .symbolEffect(.bounce, value: isLiked)
-                .symbolEffectsRemoved(reduceMotion)
-            .font(.footnote.weight(.semibold))
-            .padding(.horizontal, 12)
-            .frame(minHeight: 36)
-            .poserGlass(cornerRadius: 18, interactive: true)
-            .environment(\.colorScheme, .dark) // Sits on the photo, so it keeps white text on dark glass.
-            .frame(minWidth: 44, minHeight: 44, alignment: .bottomLeading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.7), value: isLiked)
-        .sensoryFeedback(.impact(weight: .light), trigger: isLiked)
-        .accessibilityLabel(isLiked ? "Unlike reference" : "Like reference")
-        .accessibilityAddTraits(isLiked ? [.isSelected] : [])
-    }
-}
-
-private struct FeedLoadIndicator: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var spinning = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0.12, to: 0.82)
-            .stroke(Palette.primaryText.opacity(0.92), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            .frame(width: 18, height: 18)
-            .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
-            .animation(reduceMotion ? nil : .linear(duration: 0.85).repeatForever(autoreverses: false),
-                       value: spinning)
-            .padding(13)
-            .poserGlass(cornerRadius: 22)
-            .onAppear { spinning = true }
-            .accessibilityLabel("Loading more poses")
-    }
-}
-
-private struct ReferenceFeedPhoto: View {
-    let asset: ReferenceAsset
-    let placeholder: UIImage
-    @State private var fullImage: UIImage?
-
-    var body: some View {
-        Image(uiImage: fullImage ?? placeholder)
-            .resizable()
-            .interpolation(.high)
-            .scaledToFill()
-            .task(id: asset.id) {
-                if let cached = asset.cachedFeedImage {
-                    fullImage = cached
-                    return
-                }
-                let reference = asset
-                let loaded = await Task.detached(priority: .userInitiated) {
-                    reference.feedImage
-                }.value
-                guard !Task.isCancelled else { return }
-                fullImage = loaded
+    private func finishPhoto(_ review: Review, person: ImportInspection.Person) {
+        guard let result = review.inspect else { return }
+        do {
+            let image = result.image(for: person)
+            let saved: InspirationItem?
+            if result.people.count > 1 {
+                saved = try inspiration.add(image, source: .photoLibrary, originalData: inspiration.originalData(for: review.item),
+                                            replacing: review.item, subjectIsolated: true)
+            } else {
+                saved = try inspiration.accept(review.item)
             }
-    }
-}
-
-/// Owns gesture state so a drag only updates the page transform.
-private struct SmoothPagePager<Content: View>: View {
-    let selection: Int
-    let pageCount: Int
-    let canBegin: (CGPoint, CGSize, CGFloat) -> Bool
-    let onPreview: (Int?) -> Void
-    let onNavigate: (Int) -> Void
-    @ViewBuilder let content: Content
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var gestureActive = false
-    @State private var dragOffset: CGFloat = 0
-    @State private var evaluatedDrag = false
-    @State private var dragTarget: Int?
-    @State private var dragGeneration = UUID()
-
-    private var settlingAnimation: Animation? {
-        PageMotion.animation(reduceMotion: reduceMotion)
+            guard let saved else { return }
+            if review.quick {
+                afterReview = Launch(pose: PoseChoice(id: saved.id, image: image), fromIntro: isOnboarding)
+                closeReview()
+            } else { openNextReview() }
+        } catch { self.error = error.localizedDescription }
     }
 
-    var body: some View {
-        GeometryReader { geometry in
-            content
-                .offset(x: -CGFloat(selection) * geometry.size.width + dragOffset)
-                .frame(width: geometry.size.width, alignment: .leading)
-                .clipped()
-                .contentShape(Rectangle())
-                .animation(settlingAnimation, value: selection)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 8, coordinateSpace: .named("homePager"))
-                        .updating($gestureActive) { _, active, _ in active = true }
-                        .onChanged { value in
-                            if !evaluatedDrag {
-                                dragGeneration = UUID()
-                                evaluatedDrag = true
-                                let target = selection + (value.translation.width < 0 ? 1 : -1)
-                                if (0..<pageCount).contains(target),
-                                   canBegin(value.startLocation, value.translation, geometry.size.width) {
-                                    dragTarget = target
-                                    onPreview(target)
-                                }
-                            }
-                            guard let target = dragTarget else { return }
-                            let amount = target > selection
-                                ? min(0, max(-geometry.size.width, value.translation.width))
-                                : max(0, min(geometry.size.width, value.translation.width))
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) { dragOffset = amount }
-                        }
-                        .onEnded { value in
-                            let generation = dragGeneration
-                            let target = dragTarget
-                            let step = HomePaging.pageStep(translation: value.translation,
-                                                           viewportWidth: geometry.size.width)
-                            withAnimation(settlingAnimation, completionCriteria: .logicallyComplete) {
-                                // Both terms of the transform change in the same
-                                // transaction: no independent gesture-state snap.
-                                dragOffset = 0
-                                if let target, let step, target == selection + step {
-                                    onNavigate(target)
-                                }
-                            } completion: {
-                                if generation == dragGeneration { onPreview(nil) }
-                            }
-                            finishGesture()
-                        }
-                )
-                .onChange(of: gestureActive) { _, active in
-                    if !active && evaluatedDrag {
-                        let generation = dragGeneration
-                        withAnimation(settlingAnimation, completionCriteria: .logicallyComplete) {
-                            dragOffset = 0
-                        } completion: {
-                            if generation == dragGeneration { onPreview(nil) }
-                        }
-                        finishGesture()
-                    }
-                }
-                .onChange(of: selection) { _, _ in
-                    // Programmatic navigation may interrupt a held gesture.
-                    if dragOffset != 0 {
-                        withAnimation(settlingAnimation) { dragOffset = 0 }
-                    }
-                }
-        }
+    private func scanPhoto(_ review: Review) {
+        resumeScan = review.photo
+        retainedScan = review.item.id.uuidString
+        afterReview = Launch(scanImage: review.photo, fromIntro: isOnboarding)
+        closeReview()
     }
 
-    private func finishGesture() {
-        evaluatedDrag = false
-        dragTarget = nil
+    private func closeReview() {
+        showingReview = false
+        review = nil
     }
-}
 
-private struct ImportReviewBatch: Identifiable {
-    let id = UUID()
-    let imports: [PendingImport]
-    let failedCount: Int
-}
-
-struct PendingImport: Identifiable {
-    let id = UUID()
-    let image: UIImage
-    let data: Data?
-}
-
-/// Shows picked photos before they are saved, so a mistaken tap in the picker
-/// can be undone by deselecting instead of silently starting a shoot.
-struct ImportReviewView: View {
-    let imports: [PendingImport]
-    var failedCount: Int = 0
-    let onConfirm: ([PendingImport]) -> Void
-    let onCancel: () -> Void
-    @State private var excluded: Set<UUID> = []
-
-    private var chosen: [PendingImport] { imports.filter { !excluded.contains($0.id) } }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(imports.count == 1 ? "Use this photo?" : "Review photos")
-                    .font(.system(size: 25, weight: .bold, design: .rounded))
-                Spacer()
-                Button("Cancel", action: onCancel)
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(minHeight: 44)
-            }
-            Text("Tap a photo to remove it or tap again to keep it. Nothing is saved until you confirm.")
-                .font(.system(size: 14))
-                .foregroundStyle(Palette.secondaryText)
-            if failedCount > 0 {
-                Text("\(failedCount) \(failedCount == 1 ? "photo couldn’t" : "photos couldn’t") be loaded. Cancel to try again.")
-                    .font(PoserType.caption)
-                    .foregroundStyle(Palette.secondaryText)
-            }
-            ScrollView(showsIndicators: false) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
-                                         count: imports.count == 1 ? 1 : 3), spacing: 8) {
-                    ForEach(imports) { item in
-                        let isChosen = !excluded.contains(item.id)
-                        Button {
-                            if isChosen { excluded.insert(item.id) } else { excluded.remove(item.id) }
-                        } label: {
-                            GeometryReader { tile in
-                                Image(uiImage: item.image)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: tile.size.width, height: tile.size.height)
-                                    .clipped()
-                            }
-                            .aspectRatio(imports.count == 1 ? 0.8 : 1, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: PoserRadius.image))
-                            .contentShape(Rectangle())
-                            .opacity(isChosen ? 1 : 0.35)
-                            .overlay(alignment: .topTrailing) {
-                                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 22, weight: .medium))
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(isChosen ? .black : .white, .white)
-                                    .shadow(radius: 3)
-                                    .padding(6)
-                            }
-                        }
+    private var reviewScreen: some View {
+        Group {
+            if let review {
+                PhotoImportScreen(review: review, importBusy: importBusy, replacement: $replacementPhotos,
+                                  onClose: closeReview, onAccept: { finishPhoto(review, person: $0) },
+                                  onScan: { scanPhoto(review) }, onSkip: {
+                    do {
+                        try inspiration.remove(review.item)
+                        if review.quick { closeReview() } else { openNextReview() }
+                    } catch { self.error = error.localizedDescription }
+                })
+                .id(review.id)
+            } else {
+                VStack(alignment: .leading) {
+                    Button(action: closeReview) { circle("xmark") }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Photo \((imports.firstIndex { $0.id == item.id } ?? 0) + 1), \(isChosen ? "selected" : "removed")")
-                        .accessibilityAddTraits(isChosen ? [.isSelected] : [])
-                        .accessibilityHint("Double tap to \(isChosen ? "remove" : "keep") this photo")
+                        .accessibilityLabel("Close photo review")
+                    ProgressView("Reading photo…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(20)
+            }
+        }
+        .background(Color.poserPage.ignoresSafeArea())
+        .foregroundStyle(Color.poserInk)
+    }
+
+    private struct PhotoImportScreen: View {
+        let review: Review
+        let importBusy: Bool
+        @Binding var replacement: [PhotosPickerItem]
+        let onClose: () -> Void
+        let onAccept: (ImportInspection.Person) -> Void
+        let onScan: () -> Void
+        let onSkip: () -> Void
+
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var selected: Int?
+        @State private var stickers: [Int: UIImage] = [:]
+
+        private var people: [ImportInspection.Person] { review.inspect?.people ?? [] }
+        private var person: ImportInspection.Person? {
+            people.count == 1 ? people.first : people.first { $0.id == selected }
+        }
+
+        var body: some View {
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(spacing: 18) {
+                        photo
+                            .frame(height: max(185, min(geometry.size.height * 0.73, 630)))
+                        VStack(spacing: 8) {
+                            Text(title)
+                                .font(.poser(23, .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            if let detail {
+                                Text(detail)
+                                    .font(.poser(17))
+                                    .foregroundStyle(Color.poserSecondary)
+                            }
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                        VStack(spacing: 6) {
+                            if people.isEmpty {
+                                replacementButton(primary: true)
+                                if review.quick {
+                                    Button("Find poses for this place", action: onScan)
+                                        .buttonStyle(ReviewButtonStyle(primary: false))
+                                        .disabled(importBusy)
+                                }
+                            } else {
+                                if let person {
+                                    Button(review.quick ? "Use this pose" : "Save this pose") { onAccept(person) }
+                                        .buttonStyle(ReviewButtonStyle(primary: true))
+                                        .disabled(importBusy)
+                                }
+                                replacementButton(primary: false)
+                            }
+                            if !review.quick {
+                                Button("Skip this one", action: onSkip)
+                                    .buttonStyle(ReviewButtonStyle(primary: false))
+                                    .disabled(importBusy)
+                            }
+                            if importBusy { ProgressView("Reading photo…").font(.poser(15)) }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 12)
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .overlay(alignment: .topLeading) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark").font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 46)
+                            .background(.black.opacity(0.5), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close photo review")
+                    .padding(16)
+                }
+            }
+            .task {
+                guard let inspection = review.inspect else { return }
+                for person in people {
+                    guard !Task.isCancelled else { return }
+                    if inspection.outlines[person.id] == nil,
+                       let sticker = await StickerRenderer.sticker(from: inspection.image(for: person)),
+                       !Task.isCancelled {
+                        withAnimation(.easeOut(duration: reduceMotion ? 0.25 : 0.16)) {
+                            stickers[person.id] = sticker
+                        }
                     }
                 }
             }
-            Button { onConfirm(chosen) } label: {
-                Text("Add \(chosen.count) \(chosen.count == 1 ? "photo" : "photos")")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Palette.background)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 17)
-                    .background(Palette.primaryText, in: RoundedRectangle(cornerRadius: PoserRadius.control))
+        }
+
+        private var title: String {
+            if review.inspect == nil { return "Couldn’t check this photo" }
+            if people.isEmpty { return "No one in this photo" }
+            if person == nil { return "Tap the person to copy" }
+            return person?.topHalf == true ? "Only the top half is showing" : "Got the pose"
+        }
+
+        private var detail: String? {
+            if review.inspect == nil {
+                return review.quick ? "Choose another photo or try a place scan." : "Choose another photo, or skip this one."
+            }
+            if people.isEmpty {
+                return review.quick ? "Try one with a person, or find poses that fit this place." : "Pick a different one, or leave it out."
+            }
+            if person?.topHalf == true { return "You can still copy the head and arms." }
+            return nil
+        }
+
+        private var photo: some View {
+            GeometryReader { geometry in
+                let size = review.photo.size
+                let scale = min(geometry.size.width / max(1, size.width), geometry.size.height / max(1, size.height))
+                let width = size.width * scale
+                let height = size.height * scale
+                ZStack {
+                    Color.poserTile
+                    ZStack {
+                        Image(uiImage: review.photo)
+                            .resizable().frame(width: width, height: height)
+                            .accessibilityLabel("Imported photo")
+                        ForEach(people) { person in
+                            if let outline = review.inspect?.outlines[person.id] {
+                                Image(uiImage: outline).resizable()
+                                    .frame(width: width, height: height)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        if people.count == 1, let person, let sticker = stickers[person.id] {
+                            Image(uiImage: sticker)
+                                .resizable().scaledToFit()
+                                .frame(width: person.box.width * width, height: person.box.height * height)
+                                .shadow(color: .black.opacity(0.24), radius: 3, y: 2)
+                                .position(x: person.box.midX * width, y: person.box.midY * height)
+                                .accessibilityHidden(true)
+                        } else if people.count > 1 {
+                            ForEach(people) { person in
+                                let targetWidth = max(44, person.box.width * width)
+                                let targetHeight = max(44, person.box.height * height)
+                                Button { selected = person.id } label: {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        if let sticker = stickers[person.id] {
+                                            Image(uiImage: sticker)
+                                                .resizable().scaledToFit()
+                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                .shadow(color: .black.opacity(0.4), radius: 3)
+                                        } else if review.inspect?.outlines[person.id] == nil {
+                                            RoundedRectangle(cornerRadius: 12)
+                                                .strokeBorder(.white, lineWidth: 2)
+                                        }
+                                        Image(systemName: selected == person.id ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 20, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 32, height: 32)
+                                            .background(selected == person.id ? Color.poserBlue : .black.opacity(0.5), in: Circle())
+                                    }
+                                    .frame(width: targetWidth, height: targetHeight)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Person \(person.id + 1)")
+                                .accessibilityAddTraits(selected == person.id ? [.isSelected] : [])
+                                .position(x: person.box.midX * width, y: person.box.midY * height)
+                            }
+                        }
+                    }
+                    .frame(width: width, height: height)
+                }
+            }
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
+        }
+
+        private func replacementButton(primary: Bool) -> some View {
+            PhotosPicker(selection: $replacement, maxSelectionCount: 1, matching: .images) {
+                ReviewButtonStyle.Label(title: "Choose another photo", primary: primary)
             }
             .buttonStyle(.plain)
-            .disabled(chosen.isEmpty)
-            .opacity(chosen.isEmpty ? 0.4 : 1)
+            .disabled(importBusy)
         }
-        .padding(24)
-        .background(Palette.background.ignoresSafeArea())
-        .foregroundStyle(Palette.primaryText)
+    }
+
+    private struct ReviewButtonStyle: ButtonStyle {
+        let primary: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .modifier(Chrome(primary: primary))
+                .opacity(configuration.isPressed ? 0.78 : 1)
+        }
+
+        struct Label: View {
+            let title: String
+            let primary: Bool
+
+            var body: some View { Text(title).modifier(Chrome(primary: primary)) }
+        }
+
+        private struct Chrome: ViewModifier {
+            let primary: Bool
+
+            func body(content: Content) -> some View {
+                content
+                    .font(.poser(17, .semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(primary ? .white : Color.poserLink)
+                    .frame(maxWidth: .infinity, minHeight: primary ? 54 : 44)
+                    .background(primary ? Color.poserBlue : .clear, in: Capsule())
+                    .contentShape(Capsule())
+            }
+        }
     }
 }

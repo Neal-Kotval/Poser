@@ -5,6 +5,7 @@ struct PoseMatch {
     let score: Int
     let cue: String
     let comparedJoints: Int
+    var correction: PoseJoint?
 }
 
 enum PoseMatcher {
@@ -32,7 +33,9 @@ enum PoseMatcher {
         if let cue = differentPoseCue(reference: reference, live: live, score: score) { return match(cue) }
         if let worst = parts.max(by: { $0.degrees * $0.weight < $1.degrees * $1.weight }), worst.degrees >= 25 {
             let facingCamera = isFacingCamera(live: live, reference: reference)
-            return match(worst.cue ?? cue(for: worst.joint, dx: worst.dx, dy: worst.dy, facingCamera: facingCamera))
+            var result = match(worst.cue ?? cue(for: worst.joint, dx: worst.dx, dy: worst.dy, facingCamera: facingCamera))
+            if worst.cue == nil { result.correction = worst.joint }
+            return result
         }
         // Several small differences and none worth naming: a tip here could not say what to change.
         return PoseMatch(score: max(score, 85), cue: "Pose is close to the reference", comparedJoints: shared.count)

@@ -88,6 +88,7 @@ struct LiveReading {
     /// `subjectBox` is only a face, so it says nothing about how a body is framed.
     var isFaceOnly = false
     var pose: PoseSkeleton?
+    var joints: [PoseJoint: CGPoint] = [:]
     var silhouette: [CGPoint] = []
     /// Present when LiDAR depth let Vision measure the subject instead of assuming 1.8 m.
     var measuredSubjectHeight: Double?
@@ -215,6 +216,7 @@ final class LiveFrameAnalyzer {
         let observation2D = selectedIndex.map { observations[$0] }
         let points = observation2D.map(Pose2DReader.points) ?? [:]
         reading.subjectBox = Pose2DReader.box(points)
+        reading.joints = points
         reading.torsoJoints = Pose2DReader.torso(points)
         reading.pose = observation2D.flatMap { PoseSkeleton.detected(from: $0, aspect: reading.frameAspect ?? 3.0 / 4.0) }
         // Joints are often missing when someone is seated, turned away, or close up. Their outline still
@@ -328,6 +330,42 @@ struct CoachInstruction: Equatable {
     /// Meters for steps, degrees for turns and tilts, centimeters for height changes.
     let amount: Double?
     let targetHeight: CameraHeightBucket?
+    var correction: PoseJoint?
+
+    var shootText: String {
+        switch kind {
+        case .findSubject: return "Bring them back into view"
+        case .stepBack: return "Move the phone back"
+        case .stepCloser: return "Move the phone closer"
+        case .panLeft: return "Turn the phone a little left"
+        case .panRight: return "Turn the phone a little right"
+        case .hold: return "Looks good. Take the shot"
+        case .checkSetup: return "Use the photo as your guide"
+        case .faceShadow: return "Ask them to face the light"
+        case .sceneLight:
+            if text == Self.sceneTooDark.text { return "Find a brighter spot" }
+            if text == Self.sceneTooBright.text { return "Find some shade" }
+            return "Turn the phone away from the bright background"
+        case .adjustPose:
+            if let correction {
+                let side = correction.rawValue.hasPrefix("left") ? "left" : "right"
+                let limb = text.contains("leg") ? "leg" : "arm"
+                let part = "their \(side) \(limb)"
+                if text.hasPrefix("Raise") { return "Ask them to raise \(part)" }
+                if text.hasPrefix("Lower") { return "Ask them to lower \(part)" }
+                if text.hasSuffix("outward") { return "Ask them to move \(part) out" }
+                if text.hasSuffix("inward") { return "Ask them to bring \(part) in" }
+                return "Ask them to move \(part)"
+            }
+            if text.hasPrefix("Turn") { return "Ask them to turn around" }
+            if text.hasPrefix("Lie") { return "Ask them to lie back" }
+            if text.hasPrefix("Sit") { return "Ask them to straighten up" }
+            if text.hasPrefix("Level") { return "Ask them to level their shoulders" }
+            if text.contains("lean") { return "Ask them to lean like the photo" }
+            return "Ask them to copy the photo"
+        default: return text
+        }
+    }
 
     init(_ kind: Kind, _ text: String, symbol: String, amount: Double? = nil, targetHeight: CameraHeightBucket? = nil) {
         self.kind = kind
@@ -478,7 +516,7 @@ final class LiveCoach {
     private let smoothing = 0.35
     private var smoothed = LiveReading()
     private var roll: Double?
-    private var pendingKind: CoachInstruction.Kind?
+    private var pendingText: String?
     private var pendingCount = 0
     private var lastReadingAt: Date?
     private var bestFaceLight: Double?
@@ -549,7 +587,11 @@ final class LiveCoach {
         if smoothed.isFaceOnly, spec.silhouette.count >= 3 { return .checkSetup }
         if let target = targetBox, let fix = framingFix(box, target: target) { return fix }
         if let roll, abs(roll) > limit(limits.rollDegrees, .level) { return .level }
-        if let poseMatch, poseMatch.score < limits.poseScore { return .adjustPose(poseMatch.cue) }
+        if let poseMatch, poseMatch.score < limits.poseScore {
+            var fix = CoachInstruction.adjustPose(poseMatch.cue)
+            fix.correction = poseMatch.correction
+            return fix
+        }
         if spec.silhouette.count >= 3 && smoothed.silhouette.count < 3 && poseMatch == nil { return .checkSetup }
         if let target = spec.subjectYawDegrees, let live = smoothed.subjectYawDegrees {
             let delta = Self.angleDifference(target, live)
@@ -699,21 +741,21 @@ final class LiveCoach {
     }
 
     private func settle(_ next: CoachInstruction) -> CoachInstruction {
-        guard let current = instruction, current.kind != next.kind else {
+        guard let current = instruction, current.shootText != next.shootText else {
             instruction = next
-            pendingKind = nil
+            pendingText = nil
             pendingCount = 0
             return next
         }
-        if pendingKind == next.kind {
+        if pendingText == next.shootText {
             pendingCount += 1
         } else {
-            pendingKind = next.kind
+            pendingText = next.shootText
             pendingCount = 1
         }
         guard pendingCount >= switchAfter else { return current }
         instruction = next
-        pendingKind = nil
+        pendingText = nil
         pendingCount = 0
         return next
     }

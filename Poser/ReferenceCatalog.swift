@@ -14,9 +14,18 @@ final class ReferenceLikeStore: ObservableObject {
 
     func isLiked(_ referenceID: String) -> Bool { likedIDs.contains(referenceID) }
 
+    func clearSaved() {
+        likedIDs = []
+        defaults.removeObject(forKey: key)
+    }
+
     func toggle(_ referenceID: String) {
-        if likedIDs.contains(referenceID) { likedIDs.remove(referenceID) }
-        else { likedIDs.insert(referenceID) }
+        setSaved(referenceID, !isLiked(referenceID))
+    }
+
+    func setSaved(_ referenceID: String, _ saved: Bool) {
+        if saved { likedIDs.insert(referenceID) }
+        else { likedIDs.remove(referenceID) }
         defaults.set(likedIDs.sorted(), forKey: key)
     }
 }
@@ -132,6 +141,7 @@ enum ReferenceCatalog {
     }()
 
     private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+    static let byPin = Dictionary(uniqueKeysWithValues: items.map { (String($0.assetName.dropFirst(4)), $0) })
 
     static func asset(id: UUID) -> ReferenceAsset? {
         itemsByID[id]
@@ -206,7 +216,7 @@ enum ReferenceCatalog {
     }
 
     private static func filter(_ references: [ReferenceAsset], matching tags: Set<ReferenceTag>, query: String) -> [ReferenceAsset] {
-        let terms = searchText(query).split { !$0.isLetter && !$0.isNumber }
+        let terms = searchTerms(query)
         let settings = Set(tags.filter { $0.kind == .setting }.map(\.value))
         let poses = Set(tags.filter { $0.kind == .pose }.map(\.value))
         return references.filter { asset in
@@ -215,6 +225,10 @@ enum ReferenceCatalog {
             let text = searchText([asset.title, asset.setting ?? "", asset.pose ?? ""].joined(separator: " "))
             return terms.allSatisfy { text.contains($0) }
         }
+    }
+
+    static func searchTerms(_ value: String) -> [Substring] {
+        searchText(value).split { !$0.isLetter && !$0.isNumber }
     }
 
     private static func searchText(_ value: String) -> String {

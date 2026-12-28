@@ -53,6 +53,13 @@ final class UserProfileStore: ObservableObject {
         if let filename = profile.avatarFilename {
             avatarImage = UIImage(contentsOfFile: folder.appendingPathComponent(filename).path)
         }
+        #if DEBUG
+        if customFolder == nil, profile == .default,
+           ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile"),
+           !FileManager.default.fileExists(atPath: profileURL.path) {
+            updateDisplayName("Nathan")
+        }
+        #endif
     }
 
     var initials: String {
@@ -77,32 +84,69 @@ final class UserProfileStore: ObservableObject {
         saveBestEffort()
     }
 
-    func updateAvatar(_ image: UIImage) throws {
+    func clearProfile() throws {
+        if FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.removeItem(at: folder)
+        }
+        profile = .default
+        avatarImage = nil
+    }
+
+    func edit(name: String, avatar: UIImage?, sticker: Bool) throws {
+        var updated = profile
+        let singleLine = name.components(separatedBy: .newlines).joined(separator: " ")
+        let trimmed = singleLine.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty { updated.displayName = String(trimmed.prefix(UserProfile.nameLimit)) }
+        if let avatar {
+            try writeAvatar(avatar, sticker: sticker, profile: updated)
+        } else {
+            try save(updated)
+            profile = updated
+        }
+    }
+
+    func updateAvatar(_ image: UIImage, sticker: Bool = false) throws {
+        try writeAvatar(image, sticker: sticker, profile: profile)
+    }
+
+    private func writeAvatar(_ image: UIImage, sticker: Bool, profile updated: UserProfile) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let filename = "avatar.jpg"
+        let ext = sticker ? "png" : "jpg"
+        let previous = profile.avatarFilename
+        let basename = "avatar.\(ext)"
+        let filename = previous == basename ? "avatar-\(UUID().uuidString).\(ext)" : basename
         let size = CGSize(width: 400, height: 400)
-        let rendered = UIGraphicsImageRenderer(size: size).image { _ in
-            let scale = max(size.width / max(image.size.width, 1), size.height / max(image.size.height, 1))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let width = size.width / max(image.size.width, 1)
+            let height = size.height / max(image.size.height, 1)
+            let scale = sticker ? min(width, height) : max(width, height)
             let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
             let origin = CGPoint(x: (size.width - drawSize.width) / 2, y: (size.height - drawSize.height) / 2)
             image.draw(in: CGRect(origin: origin, size: drawSize))
         }
-        guard let data = rendered.jpegData(compressionQuality: 0.85) else {
+        guard let data = sticker ? rendered.pngData() : rendered.jpegData(compressionQuality: 0.85) else {
             throw InspirationStoreError.imageEncodingFailed
         }
-        try data.write(to: folder.appendingPathComponent(filename), options: .atomic)
-        let previous = profile
-        profile.avatarFilename = filename
+        let imageURL = folder.appendingPathComponent(filename)
+        try data.write(to: imageURL, options: .atomic)
+        var newProfile = updated
+        newProfile.avatarFilename = filename
         do {
-            try save()
-            avatarImage = rendered
+            try save(newProfile)
         } catch {
-            profile = previous
+            try? FileManager.default.removeItem(at: imageURL)
             throw error
+        }
+        profile = newProfile
+        avatarImage = rendered
+        if let previous, previous != filename, !previous.contains("/"), previous.hasPrefix("avatar") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(previous))
         }
     }
 
-    private func save() throws {
+    private func save(_ profile: UserProfile) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(profile)
         try data.write(to: profileURL, options: .atomic)
@@ -110,7 +154,7 @@ final class UserProfileStore: ObservableObject {
 
     private func saveBestEffort() {
         do {
-            try save()
+            try save(profile)
         } catch {
             #if DEBUG
             print("[UserProfileStore] Failed to save profile: \(error.localizedDescription)")

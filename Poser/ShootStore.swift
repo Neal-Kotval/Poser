@@ -10,6 +10,46 @@ struct CompletedShot: Codable, Identifiable, Equatable {
     var matchScore: Int?
     /// Which reference was recreated, so distinct poses can be counted.
     var referenceID: UUID?
+    var isBest: Bool?
+    var poseID: UUID { referenceID ?? id }
+}
+
+struct ShotPose: Identifiable {
+    let id: UUID
+    let takes: [CompletedShot]
+    var closest: CompletedShot? {
+        takes.filter { $0.matchScore != nil }.max { ($0.matchScore ?? 0) < ($1.matchScore ?? 0) }
+    }
+    var best: CompletedShot { takes.first { $0.isBest == true } ?? closest ?? takes[0] }
+}
+
+struct ShotOuting: Identifiable {
+    let shots: [CompletedShot]
+    let poses: [ShotPose]
+    var id: UUID { shots[0].id }
+    var date: Date { shots[0].createdAt }
+    var cover: CompletedShot { poses[0].best }
+
+    init(shots: [CompletedShot]) {
+        self.shots = shots
+        let groups = Dictionary(grouping: shots, by: \.poseID)
+        poses = shots.compactMap { shot in
+            guard let takes = groups[shot.poseID], takes.first?.id == shot.id else { return nil }
+            return ShotPose(id: shot.poseID, takes: takes)
+        }
+    }
+
+    static func group(_ shots: [CompletedShot]) -> [ShotOuting] {
+        var groups: [[CompletedShot]] = []
+        for shot in shots.sorted(by: { $0.createdAt < $1.createdAt }) {
+            if let previous = groups.last?.last, shot.createdAt.timeIntervalSince(previous.createdAt) < 3600 {
+                groups[groups.count - 1].append(shot)
+            } else {
+                groups.append([shot])
+            }
+        }
+        return groups.reversed().map(ShotOuting.init)
+    }
 }
 
 @MainActor
@@ -25,7 +65,65 @@ final class ShootStore: ObservableObject {
         indexURL = folder.appendingPathComponent("shots.json")
         if let decoded = StorePersistence.decodeOrBackup([CompletedShot].self, from: indexURL) {
             shots = decoded
+            finishDeletion()
         }
+        #if DEBUG
+        if customFolder == nil, shots.isEmpty, ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile") {
+            seedDemo()
+        }
+        #endif
+    }
+
+    #if DEBUG
+    private func seedDemo() {
+        let samples = Array(ReferenceCatalog.feedItems.lazy.filter { $0.preview != nil }.prefix(11))
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        for (day, indices) in [[0, 0, 1, 1, 1], [2, 2, 3], [4, 4, 4, 4, 4, 4], [5, 6, 7], [8, 9, 10]].enumerated() {
+            let previousDay = calendar.date(byAdding: .day, value: -max(1, day - 1), to: today) ?? today
+            let start = day == 0 ? Date().addingTimeInterval(-Double(indices.count * 20))
+                : previousDay.addingTimeInterval(day == 2 ? 36000 : 54000)
+            for (offset, index) in indices.enumerated() where samples.indices.contains(index) {
+                let item = samples[index]
+                guard let image = item.image ?? item.preview else { continue }
+                let variation = indices.prefix(offset).filter { $0 == index }.count
+                _ = try? add(photo: demoTake(image, variation: variation), reference: image, matchScore: 90 - variation,
+                             referenceID: item.id, createdAt: start.addingTimeInterval(Double(offset * 20)))
+            }
+        }
+    }
+
+    private func demoTake(_ reference: UIImage, variation: Int) -> UIImage {
+        guard variation > 0 else { return reference }
+        let factor = 1 + CGFloat(variation) * 0.045
+        let canvas = reference.size
+        let width = canvas.width * factor
+        let height = canvas.height * factor
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
+            let horizontalCrop = (width - canvas.width) * (variation.isMultiple(of: 2) ? 0.35 : 0.65)
+            reference.draw(in: CGRect(x: -horizontalCrop, y: (canvas.height - height) * 0.55,
+                                      width: width, height: height))
+        }
+    }
+    #endif
+
+    var outings: [ShotOuting] { ShotOuting.group(shots) }
+
+    func pickBest(_ shot: CompletedShot, selected: Bool = true) throws {
+        guard let outing = outings.first(where: { $0.shots.contains { $0.id == shot.id } }) else { return }
+        let ids = Set(outing.shots.filter { $0.poseID == shot.poseID }.map(\.id))
+        var updated = shots
+        for i in updated.indices where ids.contains(updated[i].id) {
+            updated[i].isBest = selected && updated[i].id == shot.id
+        }
+        try persist(updated)
+    }
+
+    private func persist(_ updated: [CompletedShot]) throws {
+        try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
+        shots = updated
     }
 
     @discardableResult
@@ -44,8 +142,7 @@ final class ShootStore: ObservableObject {
                                      referenceFilename: referenceFilename, matchScore: matchScore,
                                      referenceID: referenceID)
             let updated = ([shot] + shots).sorted { $0.createdAt > $1.createdAt }
-            try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
-            shots = updated
+            try persist(updated)
             return shot
         } catch {
             try? FileManager.default.removeItem(at: photoURL)
@@ -55,13 +152,68 @@ final class ShootStore: ObservableObject {
     }
 
     func remove(_ shot: CompletedShot) throws {
-        let updated = shots.filter { $0.id != shot.id }
-        try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
-        shots = updated
-        thumbnails.removeObject(forKey: shot.photoFilename as NSString)
-        thumbnails.removeObject(forKey: shot.referenceFilename as NSString)
-        try? FileManager.default.removeItem(at: folder.appendingPathComponent(shot.photoFilename))
-        try? FileManager.default.removeItem(at: folder.appendingPathComponent(shot.referenceFilename))
+        try delete([shot.id])
+        finishDeletion()
+    }
+
+    private var pendingURL: URL { folder.appendingPathComponent("deleted.json") }
+    private var deletion: [(offset: Int, element: CompletedShot)] = []
+
+    func delete(_ ids: Set<UUID>) throws {
+        let removed = shots.enumerated().filter { ids.contains($0.element.id) }
+        guard !removed.isEmpty else { return }
+        let previous = StorePersistence.decodeOrBackup([CompletedShot].self, from: pendingURL) ?? []
+        try JSONEncoder().encode(previous + removed.map(\.element)).write(to: pendingURL, options: .atomic)
+        try persist(shots.filter { !ids.contains($0.id) })
+        deletion = removed
+    }
+
+    func undoDeletion() throws {
+        guard !deletion.isEmpty else { return }
+        var restored = shots
+        for (index, shot) in deletion { restored.insert(shot, at: min(index, restored.count)) }
+        let restoredPicks = Set(deletion.compactMap { $0.element.isBest == true ? $0.element.id : nil })
+        if !restoredPicks.isEmpty {
+            let competing = Set(ShotOuting.group(restored).flatMap(\.poses).flatMap { pose in
+                guard pose.takes.contains(where: { restoredPicks.contains($0.id) }) else { return [UUID]() }
+                return pose.takes.filter { $0.isBest == true && !restoredPicks.contains($0.id) }.map(\.id)
+            })
+            for index in restored.indices where competing.contains(restored[index].id) {
+                restored[index].isBest = false
+            }
+        }
+        try persist(restored.sorted { $0.createdAt > $1.createdAt })
+        finishDeletion()
+    }
+
+    func finishDeletion() {
+        deletion = []
+        guard let removed = StorePersistence.decodeOrBackup([CompletedShot].self, from: pendingURL) else { return }
+        let retained = Set(shots.map(\.id))
+        for shot in removed where !retained.contains(shot.id) {
+            for filename in [shot.photoFilename, shot.referenceFilename] where filename == "\(shot.id.uuidString)-photo.jpg" || filename == "\(shot.id.uuidString)-reference.jpg" {
+                thumbnails.removeObject(forKey: filename as NSString)
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(filename))
+            }
+        }
+        try? FileManager.default.removeItem(at: pendingURL)
+    }
+
+    func clearShots() throws {
+        if FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.removeItem(at: folder)
+        }
+        shots = []
+        deletion = []
+        scoringAttempted = []
+        thumbnails.removeAllObjects()
+    }
+
+    func storageSize() -> Int64 {
+        let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+        return (files ?? []).reduce(0) { total, url in
+            total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
     }
 
     private var scoringAttempted: Set<UUID> = []
@@ -88,8 +240,7 @@ final class ShootStore: ObservableObject {
         guard let index = shots.firstIndex(where: { $0.id == shotID }) else { return }
         var updated = shots
         change(&updated[index])
-        try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
-        shots = updated
+        try persist(updated)
     }
 
     var bestMatch: Int? { shots.compactMap(\.matchScore).max() }

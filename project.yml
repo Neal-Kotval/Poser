@@ -20,9 +20,18 @@ targets:
     platform: iOS
     sources:
       - path: Poser
+        excludes:
+          - Fonts
+          - PinterestLibrary
+          - Info.plist
+      - path: Poser/Fonts
+        type: folder
+      - path: Poser/PinterestLibrary
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nealkotval.Poser
+        INFOPLIST_FILE: Poser/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   PoserTests:
     type: bundle.unit-test
