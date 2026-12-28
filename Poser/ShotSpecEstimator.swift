@@ -146,35 +146,6 @@ enum BodyFrameGeometry {
     }
 }
 
-enum VisionRunner {
-    /// Performs `request`, retrying on the CPU if the default compute device fails to load the model.
-    /// Returns the error description when both attempts fail.
-    @discardableResult
-    static func perform(_ request: VNRequest, on handler: VNImageRequestHandler) -> String? {
-        do {
-            try handler.perform([request])
-            return nil
-        } catch {
-            let firstError = error.localizedDescription
-            guard let stages = try? request.supportedComputeStageDevices else { return firstError }
-            var movedToCPU = false
-            for (stage, devices) in stages {
-                if let cpu = devices.first(where: { if case .cpu = $0 { true } else { false } }) {
-                    request.setComputeDevice(cpu, for: stage)
-                    movedToCPU = true
-                }
-            }
-            guard movedToCPU else { return firstError }
-            do {
-                try handler.perform([request])
-                return nil
-            } catch {
-                return "\(firstError); on CPU: \(error.localizedDescription)"
-            }
-        }
-    }
-}
-
 struct ShotSpecDiagnostics {
     private(set) var lines: [String] = []
     mutating func add(_ line: String) { lines.append(line) }

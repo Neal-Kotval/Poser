@@ -147,11 +147,18 @@ struct HomeView: View {
         ("grass", "Grass", "flower", ["park", "garden", "landscape"]),
         ("water", "Water", "boat", ["beach", "waterfront"])
     ]
-    private static let introAssets = ["1128222144176516756", "15129348744793566", "423901383693688612",
-                                      "1057712662502407347", "953918764893936185", "867717053234267492"]
+    private static let introAssets = ["1128222144176516756", "1060668149757162760", "1075234479806157999",
+                                      "1000573242233044334", "1102115340070255580", "1059964462312971609"]
         .compactMap { ReferenceCatalog.byPin[$0] }
+    private static let introHeights: [CGFloat] = [250, 262, 250, 236, 236, 262]
+    private static let crowd: [(asset: ReferenceAsset, x: CGFloat, y: CGFloat, height: CGFloat)] =
+        [("1102115340070255580", -22, 74, 300), ("1059964462312971609", 96, 58, 316),
+         ("1000573242233044334", 196, 60, 316), ("1017672847078004851", 292, 84, 300),
+         ("1128222144176516756", -14, 262, 356), ("1057853400068549811", 214, 268, 350),
+         ("1060668149757162760", 136, 236, 384)]
+        .compactMap { pin, x, y, height in ReferenceCatalog.byPin[pin].map { ($0, x, y, height) } }
     private static let cafeAssets = ["1128222144176516756", "1051731319256218806",
-                                     "22095854416207081", "1120833426002425867"]
+                                     "1053560906591169458", "1057853400068549811"]
         .compactMap { ReferenceCatalog.byPin[$0] }
 
     private var isOnboarding: Bool { intro != .complete && !Self.bypassIntro }
@@ -193,9 +200,9 @@ struct HomeView: View {
                 afterReview = Launch(pose: pose)
             }, onClose: { openedShot = nil })
         }
-        .sheet(isPresented: $showingProfile) { ProfileSheet() }
-        .sheet(item: $peeledShot) { shot in
-            if let photo = shoots.photo(for: shot) { ShotSharePreview(photo: photo, peel: true) }
+        .fullScreenCover(isPresented: $showingProfile) { ProfileSheet() }
+        .fullScreenCover(item: $peeledShot) { shot in
+            if let photo = shoots.photo(for: shot) { PeelView(photo: photo) }
         }
         .fullScreenCover(isPresented: $showingReview, onDismiss: openQueuedLaunch) {
             reviewScreen
@@ -228,52 +235,59 @@ struct HomeView: View {
     }
 
     private var tabs: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                poses
-                    .opacity(destination == .poses ? 1 : 0)
-                    .allowsHitTesting(destination == .poses)
-                    .accessibilityHidden(destination != .poses)
-                if destination == .shots {
-                    ShotsView(onOpen: { openedShot = ShotLink(id: $0.id) }, onPeel: { peeledShot = $0 },
-                              onProfile: { showingProfile = true }, onBrowse: showPoses)
-                }
+        ZStack {
+            poses
+                .opacity(destination == .poses ? 1 : 0)
+                .allowsHitTesting(destination == .poses)
+                .accessibilityHidden(destination != .poses)
+            if destination == .shots {
+                ShotsView(onOpen: { openedShot = ShotLink(id: $0.id) }, onPeel: { shot in withoutSlide { peeledShot = shot } },
+                          onProfile: { showingProfile = true }, onBrowse: showPoses)
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if destination != .poses || !searchFocused {
-                VStack(spacing: 6) {
+                VStack(spacing: 10) {
                     if let notice { noticeBar(notice) }
                     if destination != .poses || !searching { tabBar }
                 }
-                .background(Color.poserPage)
             }
         }
     }
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            tabButton("Poses", icon: "square.grid.2x2", selected: destination == .poses, action: showPoses)
-            tabButton("Scan", icon: "viewfinder", selected: false) {
+            tabButton("Poses", icon: "poses", selected: destination == .poses, action: showPoses)
+            tabButton("Scan", icon: "scan", selected: false) {
                 let denied = AVCaptureDevice.authorizationStatus(for: .video) == .denied
                 let previous = denied ? resumeScan ?? retainedReference(retainedScan)?.image : nil
                 begin(Launch(scanImage: previous))
             }
-            tabButton("Shots", icon: "tray", selected: destination == .shots) {
+            tabButton("Shots", icon: "shots", selected: destination == .shots) {
                 searchFocused = false
                 if notice?.actionTitle == "Undo" { notice = nil }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { destination = .shots }
             }
         }
-        .padding(.horizontal, 26)
-        .padding(.top, 4)
+        .frame(maxWidth: 324)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, -8)
+        .background {
+            LinearGradient(stops: [.init(color: Color.poserPage.opacity(0), location: 0), .init(color: Color.poserPage, location: 0.28)],
+                           startPoint: .top, endPoint: .bottom)
+                .padding(.top, -18)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
     }
 
     private func tabButton(_ title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 18, weight: .medium))
-                Text(title).font(.poser(11, .medium))
+            VStack(spacing: 2) {
+                Icon(name: icon)
+                Text(title).font(.poser(11, selected ? .semibold : .medium))
             }
-            .frame(maxWidth: .infinity, minHeight: 46)
+            .frame(maxWidth: .infinity, minHeight: 52)
             .foregroundStyle(selected ? Color.poserLink : Color.poserSecondary)
             .contentShape(Rectangle())
         }
@@ -307,7 +321,7 @@ struct HomeView: View {
     }
 
     private var posesHeader: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             Text("Poses")
                 .font(.poser(34, .bold))
                 .tracking(-0.7)
@@ -316,17 +330,21 @@ struct HomeView: View {
                 Image(art)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 66, height: 58)
+                    .frame(height: 58)
+                    .rotationEffect(.degrees(-4))
+                    .stickerShadow()
+                    .padding(.leading, 20)
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 4)
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { searching = true }
             } label: {
-                circle("magnifyingglass")
+                circle("search")
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Search poses")
+            .padding(.trailing, 6)
             PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 10,
                          selectionBehavior: .ordered, matching: .images) {
                 circle("plus")
@@ -337,6 +355,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 20)
         .frame(minHeight: 62)
+        .padding(.top, 12)
     }
 
     private var placeRail: some View {
@@ -351,14 +370,14 @@ struct HomeView: View {
                             placeID = place.id
                         } label: {
                             Text(place.title)
-                                .font(.poser(17, .medium))
+                                .font(.poser(17, selected ? .semibold : .medium))
                                 .fixedSize()
                                 .foregroundStyle(selected ? Color.poserLink : Color.poserSecondary)
                                 .padding(.vertical, 4)
                                 .overlay(alignment: .bottom) {
                                     if selected {
                                         Capsule().fill(Color.poserLink).frame(height: 2)
-                                            .padding(.horizontal, 2)
+                                            .padding(.horizontal, 4.5)
                                     }
                                 }
                                 .frame(minHeight: 44)
@@ -398,7 +417,7 @@ struct HomeView: View {
                 VStack(spacing: 9) {
                     Text("No saved poses yet").font(.poser(22, .semibold))
                         .accessibilityAddTraits(.isHeader)
-                    Text("Bookmark a pose or add a photo to find it here.")
+                    Text("Bookmark a pose or add\na photo to find it here.")
                         .font(.poser(17)).foregroundStyle(Color.poserSecondary)
                         .multilineTextAlignment(.center)
                     Button("Browse poses") {
@@ -412,7 +431,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
                 .padding(32)
             } else {
-                wall(wallTiles)
+                wall(wallTiles, saved: isSaved)
             }
         }
         .scrollPosition(id: $poseAnchor, anchor: .top)
@@ -428,33 +447,47 @@ struct HomeView: View {
         }
     }
 
-    private func wall(_ tiles: [PoseTile]) -> some View {
+    private func wall(_ tiles: [PoseTile], saved: Bool = false, top: CGFloat = 65) -> some View {
         let singleColumn = textSize.isAccessibilitySize
         let step = singleColumn ? 1 : 4
         let starts = Array(stride(from: 0, to: tiles.count, by: step))
-        return LazyVStack(spacing: 14) {
+        let heights: [CGFloat] = saved ? [226, 262, 230, 194] : [230, 190, 212, 250]
+        let gap: CGFloat = saved ? 52 : 67
+        return LazyVStack(spacing: gap) {
             ForEach(starts, id: \.self) { start in
-                if singleColumn {
-                    poseCard(tiles[start], offset: start).id(tiles[start].id.uuidString)
-                } else {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(0..<2, id: \.self) { column in
-                            VStack(spacing: 14) {
-                                ForEach([start + column, start + column + 2], id: \.self) { index in
-                                    if index < tiles.count { poseCard(tiles[index], offset: index) }
+                Group {
+                    if singleColumn {
+                        poseCard(tiles[start], height: 210)
+                    } else {
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(0..<2, id: \.self) { column in
+                                VStack(spacing: gap) {
+                                    ForEach([column, column + 2], id: \.self) { slot in
+                                        if start + slot < tiles.count { poseCard(tiles[start + slot], height: heights[slot]) }
+                                    }
                                 }
+                                .frame(maxWidth: .infinity)
                             }
-                            .frame(maxWidth: .infinity)
                         }
                     }
-                    .id(tiles[start].id.uuidString)
                 }
+                .id(tiles[start].id.uuidString)
+                .onAppear { warm(tiles.dropFirst(start + step).prefix(4)) }
             }
         }
         .scrollTargetLayout()
         .padding(.horizontal, 20)
-        .padding(.top, 30)
-        .padding(.bottom, 16)
+        .padding(.top, top)
+        .padding(.bottom, 24)
+    }
+
+    private func warm(_ tiles: ArraySlice<PoseTile>) {
+        let assets = tiles.compactMap { tile -> ReferenceAsset? in
+            if case .reference(let asset) = tile.entry { asset } else { nil }
+        }
+        Task.detached(priority: .utility) {
+            for asset in assets { _ = (asset.sticker, asset.feedImage) }
+        }
     }
 
     private func tileImage(_ tile: PoseTile, full: Bool = false) -> UIImage? {
@@ -464,10 +497,13 @@ struct HomeView: View {
         }
     }
 
-    private func poseCard(_ tile: PoseTile, offset: Int) -> some View {
-        let aspect: CGFloat = [0.75, 0.87, 0.79, 0.71][offset % 4]
-        return Color.clear
-            .aspectRatio(aspect, contentMode: .fit)
+    private func asset(_ tile: PoseTile) -> ReferenceAsset? {
+        if case .reference(let asset) = tile.entry { asset } else { nil }
+    }
+
+    private func poseCard(_ tile: PoseTile, height: CGFloat) -> some View {
+        Color.clear
+            .aspectRatio(168 / height, contentMode: .fit)
             .overlay {
                 if let image = tileImage(tile) {
                     Button {
@@ -477,19 +513,21 @@ struct HomeView: View {
                         searchFocused = false
                         begin(Launch(pose: PoseChoice(id: tile.id, image: full), source: tile.id))
                     } label: {
-                        PopoutCard(image: image)
+                        PopoutCard(image: image, asset: asset(tile))
                             .contentShape(RoundedRectangle(cornerRadius: 20))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Try \(tile.title)")
-                    .matchedTransitionSource(id: tile.id, in: cameraTransition) { $0.clipShape(RoundedRectangle(cornerRadius: 20)) }
+                    .background {
+                        RoundedRectangle(cornerRadius: 20).fill(Color.poserTile)
+                            .matchedTransitionSource(id: tile.id, in: cameraTransition) { $0.clipShape(RoundedRectangle(cornerRadius: 20)) }
+                    }
                     .overlay(alignment: .topTrailing) { bookmark(tile) }
                     .onScrollVisibilityChange(threshold: 0.25) { visible in
                         if visible { visibleCards.insert(tile.id) } else { visibleCards.remove(tile.id) }
                     }
                 }
             }
-            .padding(.top, 24)
     }
 
     private func bookmark(_ tile: PoseTile) -> some View {
@@ -516,8 +554,7 @@ struct HomeView: View {
                 } catch { self.error = error.localizedDescription }
             }
         } label: {
-            Image(systemName: saved ? "bookmark.fill" : "bookmark")
-                .font(.system(size: 14, weight: .semibold))
+            Icon(name: saved ? "bookmark-on" : "bookmark", size: 16)
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
                 .background(.black.opacity(0.5), in: Circle())
@@ -535,44 +572,46 @@ struct HomeView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 38, height: 38)
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
                     .accessibilityHidden(true)
             }
             Text(count == 1 ? "1 photo needs a look" : "\(count) photos need a look")
-                .font(.poser(15, .semibold))
+                .font(.poser(16, .medium))
             Spacer(minLength: 4)
             Button("Review") {
                 openNextReview()
             }
-            .font(.poser(15, .semibold))
+            .font(.poser(16, .semibold))
             .foregroundStyle(Color.poserLink)
             .frame(minWidth: 44, minHeight: 44)
             .disabled(importBusy)
         }
         .padding(.leading, 8)
-        .padding(.trailing, 14)
-        .padding(.vertical, 5)
-        .background(Color.poserPage, in: RoundedRectangle(cornerRadius: 18))
-        .shadow(color: .black.opacity(0.17), radius: 9, y: 3)
+        .padding(.trailing, 18)
+        .frame(minHeight: 60)
+        .background(Color.poserSheet, in: RoundedRectangle(cornerRadius: 20))
+        .shadow(color: .black.opacity(0.22), radius: 11, y: 6)
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
     }
 
     private func noticeBar(_ item: Notice) -> some View {
         HStack {
-            Text(item.title).font(.poser(15, .semibold))
+            Text(item.title).font(.poser(15, .medium))
             Spacer(minLength: 12)
             Button(item.actionTitle) {
                 notice = nil
                 do { try item.action() } catch { self.error = error.localizedDescription }
             }
-            .font(.poser(15, .bold))
+            .font(.poser(15, .semibold))
             .frame(minWidth: 44, minHeight: 44)
         }
-        .padding(.horizontal, 16)
-        .foregroundStyle(Color.poserPage)
-        .background(Color.poserInk, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.leading, 22)
+        .padding(.trailing, 14)
+        .frame(minHeight: 52)
+        .foregroundStyle(.white)
+        .background(Color.poserToast, in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 20)
         .accessibilityElement(children: .contain)
         .task(id: item.id) {
@@ -586,7 +625,7 @@ struct HomeView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
+                    Icon(name: "search")
                         .foregroundStyle(Color.poserSecondary)
                         .accessibilityHidden(true)
                     TextField("Search poses", text: $query)
@@ -608,8 +647,8 @@ struct HomeView: View {
                         .accessibilityLabel("Clear search")
                     }
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, query.isEmpty ? 16 : 0)
+                .padding(.leading, 14)
+                .padding(.trailing, query.isEmpty ? 14 : 0)
                 .frame(minHeight: 46)
                 .background(Color.poserTile, in: Capsule())
                 Button("Cancel") {
@@ -623,7 +662,8 @@ struct HomeView: View {
                 .frame(minWidth: 44, minHeight: 44)
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 10)
+            .padding(.top, 20)
+            .padding(.bottom, 10)
 
             ScrollView {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -639,7 +679,7 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity)
                         .padding(32)
                     } else {
-                        wall(results.map { PoseTile(entry: .reference($0)) })
+                        wall(results.map { PoseTile(entry: .reference($0)) }, top: 48)
                     }
                 }
             }
@@ -649,6 +689,12 @@ struct HomeView: View {
         }
     }
 
+    private static let searchArt: [String: (pin: String?, height: CGFloat, right: CGFloat, top: CGFloat)] = [
+        "Sitting": ("1053560906591169458", 190, -6, 14), "Standing": ("1060668149757162760", 250, 2, 14),
+        "Leaning": ("1102115340070255580", 220, -12, 16), "Facing away": ("1089308228653765584", 236, 2, 14),
+        "With a drink": ("1120833426002425867", 122, -16, 30), "Arms up": ("1000573242233044334", 230, -22, 12)
+    ]
+
     private var searchBrowse: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !recent.isEmpty {
@@ -656,51 +702,52 @@ struct HomeView: View {
                     Text("Recent").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button("Clear") { recentData = Data() }
-                        .font(.poser(15, .medium))
+                        .font(.poser(15))
                         .foregroundStyle(Color.poserSecondary)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                         .accessibilityLabel("Clear recent searches")
                 }
                 VStack(spacing: 0) {
                     ForEach(recent, id: \.self) { entry in
                         Button { submitSearch(entry) } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "clock").foregroundStyle(Color.poserSecondary)
+                                Icon(name: "clock", size: 18).foregroundStyle(Color.poserSecondary)
                                 Text(entry).font(.poser(17, .medium))
                                 Spacer()
                             }
-                            .frame(minHeight: 48)
+                            .frame(minHeight: 49)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        Divider()
+                        Color.poserLine.frame(height: 1)
                     }
                 }
-                .padding(.bottom, 13)
+                .padding(.top, -12)
+                .padding(.bottom, 16)
             }
             Text("Browse by pose").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(ReferenceSearch.poseCategories) { category in
                     Button { submitSearch(category.title) } label: {
-                        GeometryReader { geometry in
-                            ZStack(alignment: .topLeading) {
-                                if let image = category.references.first?.preview {
-                                    StickerView(image: image)
-                                        .frame(width: geometry.size.width * 0.62, height: geometry.size.height * 1.07)
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                                        .offset(x: 3, y: 20)
+                        let art = Self.searchArt[category.title] ?? (nil, 200, 0, 14)
+                        Text(category.title.replacingOccurrences(of: "With a", with: "With\u{00a0}a"))
+                            .font(.poser(16, .semibold))
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: textSize.isAccessibilitySize ? 150 : 74, alignment: .leading)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, minHeight: 148, alignment: .topLeading)
+                            .background(alignment: .topTrailing) {
+                                if let sticker = (art.pin.flatMap { ReferenceCatalog.byPin[$0] } ?? category.references.first)?.sticker {
+                                    Image(uiImage: sticker.image).resizable()
+                                        .frame(width: art.height * sticker.image.size.width / sticker.image.size.height, height: art.height)
+                                        .stickerShadow()
+                                        .offset(x: -art.right, y: art.top)
+                                        .frame(height: 148, alignment: .top)
                                 }
-                                Text(category.title)
-                                    .font(.poser(17, .semibold))
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: geometry.size.width * (textSize.isAccessibilitySize ? 0.74 : 0.55), alignment: .leading)
-                                    .padding(14)
                             }
-                        }
-                        .frame(minHeight: textSize.isAccessibilitySize ? 160 : 140)
-                        .background(Color.poserTile)
-                        .clipShape(RoundedRectangle(cornerRadius: 20))
-                        .contentShape(RoundedRectangle(cornerRadius: 20))
+                            .background(Color.poserTile)
+                            .clipShape(RoundedRectangle(cornerRadius: 20))
+                            .contentShape(RoundedRectangle(cornerRadius: 20))
                     }
                     .buttonStyle(.plain)
                 }
@@ -725,8 +772,7 @@ struct HomeView: View {
     }
 
     private func circle(_ symbol: String, onPhoto: Bool = false) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 18, weight: .medium))
+        Icon(name: symbol)
             .foregroundStyle(onPhoto ? .white : Color.poserInk)
             .frame(width: 46, height: 46)
             .background(onPhoto ? .black.opacity(0.5) : Color.poserTile, in: Circle())
@@ -770,58 +816,57 @@ struct HomeView: View {
 
     private var welcome: some View {
         GeometryReader { geometry in
+            let top = geometry.safeAreaInsets.top
+            let scale = min(geometry.size.width / 390, (geometry.size.height + top) / 752)
             ScrollView {
                 VStack(spacing: 10) {
-                    welcomeCollage(height: min(geometry.size.height * 0.80, 560))
+                    welcomeCollage(scale: scale)
+                        .frame(maxWidth: .infinity)
                     heading("Copy a pose you like")
-                    Text("Pick one, and Poser helps you line up the same shot.")
+                    Text("Pick one, and Poser helps\nyou line up the same shot.")
                         .font(.poser(17))
+                        .lineSpacing(3)
                         .foregroundStyle(Color.poserSecondary)
-                        .frame(maxWidth: 245)
+                        .padding(.horizontal, 20)
                 }
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
                 .padding(.bottom, 16)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .ignoresSafeArea(edges: .top)
         }
         .safeAreaInset(edge: .bottom) {
             primary("Pick a pose") {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { intro = .pick }
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            .padding(.bottom, 4)
             .background(Color.poserPage)
         }
     }
 
-    private func welcomeCollage(height: CGFloat) -> some View {
-        GeometryReader { geometry in
-            let width = min(geometry.size.width, 540)
-            let offsets: [(x: CGFloat, y: CGFloat)] = [(0.18, 0.69), (0.78, 0.3), (0.21, 0.29),
-                                                        (0.78, 0.69), (0.51, 0.7), (0.47, 0.27)]
-            ZStack {
-                ForEach([2, 5, 1, 3, 0, 4], id: \.self) { index in
-                    if Self.introAssets.indices.contains(index), let image = Self.introAssets[index].preview {
-                        StickerView(image: image)
-                            .frame(width: width * 0.43, height: height * (index.isMultiple(of: 2) ? 0.61 : 0.55))
-                            .position(x: (geometry.size.width - width) / 2 + width * offsets[index].x,
-                                      y: height * offsets[index].y)
-                    }
+    private func welcomeCollage(scale: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Self.crowd, id: \.asset.id) { person in
+                if let sticker = person.asset.sticker {
+                    Image(uiImage: sticker.image).resizable().scaledToFit()
+                        .stickerShadow()
+                        .frame(height: person.height * scale)
+                        .offset(x: person.x * scale, y: person.y * scale)
                 }
-                Image("tourist")
-                    .resizable().scaledToFit()
-                    .frame(width: width * 0.23)
-                    .position(x: (geometry.size.width + width) / 2 - 42, y: height - 42)
-                    .accessibilityHidden(true)
             }
+            Image("tourist").resizable().scaledToFit()
+                .stickerShadow()
+                .frame(height: 152 * scale)
+                .offset(x: 120 * scale, y: 482 * scale)
         }
-        .frame(height: height)
-        .clipped()
+        .frame(width: 390 * scale, height: 632 * scale, alignment: .topLeading)
+        .accessibilityHidden(true)
     }
 
     private var pickIntro: some View {
         GeometryReader { geometry in
+            let scale = min(geometry.size.width / 390, max(0.7, (geometry.size.height - 124) / 572))
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -834,16 +879,19 @@ struct HomeView: View {
                     }
                     Text("Tap a pose. You can swap it later.")
                         .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
-                                              count: textSize.isAccessibilitySize ? 2 : 3), spacing: 14) {
-                        ForEach(Self.introAssets) { asset in
-                            if let image = asset.preview {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
+                                              count: textSize.isAccessibilitySize ? 2 : 3), spacing: 10) {
+                        ForEach(Array(Self.introAssets.enumerated()), id: \.element.id) { index, asset in
+                            if let sticker = asset.sticker?.image {
+                                let height = Self.introHeights[index % Self.introHeights.count] * scale
                                 Button {
-                                    begin(Launch(pose: PoseChoice(id: asset.id, image: asset.image ?? image), fromIntro: true))
+                                    begin(Launch(pose: PoseChoice(id: asset.id, image: asset.image ?? sticker), fromIntro: true))
                                 } label: {
-                                    StickerView(image: image)
-                                        .frame(height: max(136, min(260, geometry.size.height * 0.33)))
-                                        .frame(maxWidth: .infinity)
+                                    Color.clear.frame(height: 276 * scale)
+                                        .overlay {
+                                            Image(uiImage: sticker).resizable().stickerShadow()
+                                                .frame(width: height * sticker.size.width / sticker.size.height, height: height)
+                                        }
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -851,9 +899,10 @@ struct HomeView: View {
                             }
                         }
                     }
-                    .padding(.top, 18)
+                    .padding(.top, 16)
                 }
-                .padding(20)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -866,7 +915,7 @@ struct HomeView: View {
                 .disabled(importBusy)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            .padding(.bottom, 4)
             .background(Color.poserPage)
         }
     }
@@ -876,8 +925,8 @@ struct HomeView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     if let image = next.pose?.image {
-                        StickerView(image: image)
-                            .frame(height: min(geometry.size.height * 0.62, 480))
+                        StickerView(image: image, asset: next.pose.flatMap { ReferenceCatalog.asset(id: $0.id) })
+                            .frame(height: min(geometry.size.height * 0.62, 440))
                     } else {
                         Image("camera").resizable().scaledToFit()
                             .frame(width: 160, height: min(geometry.size.height * 0.52, 320))
@@ -896,14 +945,6 @@ struct HomeView: View {
                 .padding(20)
             }
         }
-        .safeAreaInset(edge: .top, alignment: .leading) {
-            Button {
-                permission = nil
-            } label: { circle("xmark") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back")
-                .padding(.leading, 20)
-        }
         .safeAreaInset(edge: .bottom) {
             primary("Continue") {
                 Task {
@@ -913,48 +954,44 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            .padding(.bottom, 4)
             .background(Color.poserPage)
         }
         .background(Color.poserPage.ignoresSafeArea())
     }
 
     private func handoverScreen(_ next: Launch) -> some View {
-        GeometryReader { geometry in
-            VStack(spacing: 14) {
-                if let image = next.pose?.image {
-                    Color.clear
-                        .overlay {
-                            Image(uiImage: image).resizable().scaledToFill()
-                                .frame(width: geometry.size.width)
-                        }
-                        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
-                        .ignoresSafeArea(edges: .top)
-                        .overlay(alignment: .topLeading) {
-                            Button {
-                                handover = nil
-                            } label: { circle("xmark", onPhoto: true) }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Close")
-                                .padding(16)
-                        }
-                        .accessibilityElement(children: .contain)
-                }
-                Text("Hand your phone to\nwhoever is shooting")
-                    .font(.poser(22, .semibold))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 20)
-                    .accessibilityAddTraits(.isHeader)
-                primary("Ready") {
-                    didHandOver = true
-                    afterReview = next
-                    handover = nil
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+        VStack(spacing: 24) {
+            if let image = next.pose?.image {
+                Color.clear
+                    .overlay(alignment: .center) { Image(uiImage: image).resizable().scaledToFill() }
+                    .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                    .ignoresSafeArea(edges: .top)
+                    .overlay(alignment: .topLeading) {
+                        Button { handover = nil } label: { circle("close", onPhoto: true) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Close")
+                            .padding(.leading, 16)
+                            .padding(.top, 9)
+                    }
+                    .accessibilityElement(children: .contain)
             }
+            Text("Hand your phone to\nwhoever is shooting")
+                .font(.poser(22, .semibold))
+                .tracking(-0.4)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 20)
+                .accessibilityAddTraits(.isHeader)
+            primary("Ready") {
+                didHandOver = true
+                afterReview = next
+                handover = nil
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
         }
         .background(Color.poserPage.ignoresSafeArea())
     }
@@ -1221,7 +1258,7 @@ struct HomeView: View {
                 .id(review.id)
             } else {
                 VStack(alignment: .leading) {
-                    Button(action: closeReview) { circle("xmark") }
+                    Button(action: closeReview) { circle("close") }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Close photo review")
                     ProgressView("Reading photo…")
@@ -1255,12 +1292,13 @@ struct HomeView: View {
         var body: some View {
             GeometryReader { geometry in
                 ScrollView {
-                    VStack(spacing: 18) {
+                    VStack(spacing: 22) {
                         photo
-                            .frame(height: max(185, min(geometry.size.height * 0.73, 630)))
-                        VStack(spacing: 8) {
+                            .frame(height: max(185, geometry.size.height + geometry.safeAreaInsets.top
+                                + geometry.safeAreaInsets.bottom - (detail == nil && review.quick ? 204 : 264)))
+                        VStack(spacing: 6) {
                             Text(title)
-                                .font(.poser(23, .semibold))
+                                .font(.poser(22, .semibold))
                                 .accessibilityAddTraits(.isHeader)
                             if let detail {
                                 Text(detail)
@@ -1270,7 +1308,7 @@ struct HomeView: View {
                         }
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 20)
-                        VStack(spacing: 6) {
+                        VStack(spacing: 10) {
                             if people.isEmpty {
                                 replacementButton(primary: true)
                                 if review.quick {
@@ -1298,16 +1336,18 @@ struct HomeView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .ignoresSafeArea(edges: .top)
                 .overlay(alignment: .topLeading) {
                     Button(action: onClose) {
-                        Image(systemName: "xmark").font(.system(size: 18, weight: .medium))
+                        Icon(name: "close")
                             .foregroundStyle(.white)
                             .frame(width: 46, height: 46)
                             .background(.black.opacity(0.5), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close photo review")
-                    .padding(16)
+                    .padding(.leading, 16)
+                    .padding(.top, 9)
                 }
             }
             .task {
@@ -1346,15 +1386,20 @@ struct HomeView: View {
         private var photo: some View {
             GeometryReader { geometry in
                 let size = review.photo.size
-                let scale = min(geometry.size.width / max(1, size.width), geometry.size.height / max(1, size.height))
+                let across = geometry.size.width / max(1, size.width), down = geometry.size.height / max(1, size.height)
+                let scale = people.count > 1 ? min(across, down) : max(across, down)
                 let width = size.width * scale
                 let height = size.height * scale
+                let focus = people.first?.box ?? CGRect(x: 0.5, y: 0.6, width: 0, height: 0)
+                let x = people.count > 1 ? 0 : min(max(0, width - geometry.size.width) / 2, max(-max(0, width - geometry.size.width) / 2, width * (0.5 - focus.midX)))
+                let y = people.count > 1 ? 0 : min(max(0, height - geometry.size.height) / 2, max(-max(0, height - geometry.size.height) / 2, height * (0.5 - focus.midY)))
                 ZStack {
                     Color.poserTile
                     ZStack {
                         Image(uiImage: review.photo)
                             .resizable().frame(width: width, height: height)
                             .accessibilityLabel("Imported photo")
+                        if !stickers.isEmpty || review.inspect?.outlines.isEmpty == false { Color.black.opacity(0.42) }
                         ForEach(people) { person in
                             if let outline = review.inspect?.outlines[person.id] {
                                 Image(uiImage: outline).resizable()
@@ -1401,9 +1446,11 @@ struct HomeView: View {
                         }
                     }
                     .frame(width: width, height: height)
+                    .offset(x: x, y: y)
                 }
+                .frame(width: geometry.size.width, height: geometry.size.height)
             }
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
         }
 
         private func replacementButton(primary: Bool) -> some View {

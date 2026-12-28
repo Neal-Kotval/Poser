@@ -268,8 +268,10 @@ final class ShootStore: ObservableObject {
         return image
     }
 
+    func photoURL(for shot: CompletedShot) -> URL { folder.appendingPathComponent(shot.photoFilename) }
+
     func photo(for shot: CompletedShot) -> UIImage? {
-        UIImage(contentsOfFile: folder.appendingPathComponent(shot.photoFilename).path)
+        UIImage(contentsOfFile: photoURL(for: shot).path)
     }
 
     func reference(for shot: CompletedShot) -> UIImage? {

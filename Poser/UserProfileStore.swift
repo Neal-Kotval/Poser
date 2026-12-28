@@ -62,6 +62,8 @@ final class UserProfileStore: ObservableObject {
         #endif
     }
 
+    var avatarIsSticker: Bool { profile.avatarFilename?.hasSuffix(".png") == true }
+
     var initials: String {
         let parts = profile.displayName
             .split(whereSeparator: { $0.isWhitespace })
@@ -115,7 +117,8 @@ final class UserProfileStore: ObservableObject {
         let previous = profile.avatarFilename
         let basename = "avatar.\(ext)"
         let filename = previous == basename ? "avatar-\(UUID().uuidString).\(ext)" : basename
-        let size = CGSize(width: 400, height: 400)
+        let fit = 800 / max(image.size.width, image.size.height, 1)
+        let size = sticker ? CGSize(width: image.size.width * fit, height: image.size.height * fit) : CGSize(width: 400, height: 400)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in

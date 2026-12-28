@@ -13,8 +13,6 @@ struct ShotsView: View {
 
     @EnvironmentObject private var store: ShootStore
     @EnvironmentObject private var profile: UserProfileStore
-    @Environment(\.colorScheme) private var scheme
-    @State private var blanks: [UIImage] = []
 
     private var days: [(Date, [ShotOuting])] {
         let calendar = Calendar.current
@@ -25,19 +23,19 @@ struct ShotsView: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 26) {
                     HStack {
                         Text("Shots").font(.poser(34, .bold)).tracking(-0.7)
                             .accessibilityAddTraits(.isHeader)
                         Spacer()
                         Button(action: onProfile) {
-                            ProfileAvatar(image: profile.avatarImage, initials: profile.initials, size: 46)
+                            ProfileAvatar(image: profile.avatarImage, sticker: profile.avatarIsSticker, initials: profile.initials, size: 46)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Profile")
                     }
                     if days.isEmpty {
-                        emptyShots(height: geometry.size.height)
+                        emptyShots(width: geometry.size.width)
                     } else {
                         ForEach(days, id: \.0) { day, outings in
                             daySection(day, outings: outings)
@@ -45,7 +43,7 @@ struct ShotsView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 6)
+                .padding(.top, 20)
                 .padding(.bottom, 22)
                 .frame(maxWidth: 650)
                 .frame(maxWidth: .infinity)
@@ -53,26 +51,20 @@ struct ShotsView: View {
         }
         .background(Color.poserPage)
         .foregroundStyle(Color.poserInk)
-        .task {
-            guard days.isEmpty, blanks.isEmpty else { return }
-            let choices = ["sitting", "interacting", "standing"].compactMap { keyword in
-                ReferenceCatalog.items.first { $0.pose?.contains(keyword) == true }?.preview
-            }
-            for image in choices {
-                if let blank = await StickerRenderer.sticker(from: image), !Task.isCancelled { blanks.append(blank) }
-            }
-        }
     }
 
     private func daySection(_ day: Date, outings: [ShotOuting]) -> some View {
         let today = Calendar.current.isDateInToday(day)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 50) {
             Text(shotDay(day)).font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
             if today, let first = outings.first {
                 cover(first, large: true)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 14)], alignment: .leading, spacing: 18) {
-                ForEach(today ? Array(outings.dropFirst()) : outings) { cover($0, large: false) }
+            let rest = today ? Array(outings.dropFirst()) : outings
+            if !rest.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 14, alignment: .top)], alignment: .leading, spacing: 50) {
+                    ForEach(rest) { cover($0, large: false) }
+                }
             }
         }
     }
@@ -82,22 +74,26 @@ struct ShotsView: View {
         let takeCount = outing.shots.count
         let text = poseCount == 1 ? takeLabel(takeCount) : "\(poseCount) poses, \(takeLabel(takeCount))"
         return Button { onOpen(outing.cover) } label: {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 8) {
                 Color.poserTile
                     .aspectRatio(large ? 1.4 : 1.15, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
                     .overlay {
-                        if let image = store.photoThumbnail(for: outing.cover) { PopoutCard(image: image) }
+                        if let image = store.photoThumbnail(for: outing.cover) {
+                            let url = store.photoURL(for: outing.cover)
+                            PopoutCard(image: image) { UIImage(contentsOfFile: url.path) }
+                        }
                     }
                     .overlay(alignment: .bottomLeading) {
                         if let graphic = placeGraphic(outing) {
-                            Image(graphic).resizable().scaledToFit().frame(width: 42, height: 42)
-                                .padding(6)
+                            Image(graphic).resizable().scaledToFit().frame(height: 56)
+                                .rotationEffect(.degrees(5))
+                                .stickerShadow()
+                                .offset(x: 4, y: 4)
                                 .accessibilityHidden(true)
                         }
                     }
-                    .padding(.top, 24)
-                Text(text).font(.poser(15)).foregroundStyle(Color.poserSecondary)
+                Text(text).font(.poser(15, .medium)).foregroundStyle(Color.poserSecondary)
             }
         }
         .buttonStyle(.plain)
@@ -109,27 +105,40 @@ struct ShotsView: View {
         }
     }
 
-    private func emptyShots(height: CGFloat) -> some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .bottom) {
-                HStack(spacing: 14) {
-                    ForEach(Array(blanks.enumerated()), id: \.offset) { _, blank in
-                        Image(uiImage: blank).resizable().scaledToFit()
-                            .colorMultiply(scheme == .dark ? Color(white: 0.17) : Color(white: 0.91))
-                            .frame(maxWidth: .infinity, maxHeight: min(240, max(100, height * 0.32)))
+    private static let blanks: [(pin: String, x: CGFloat, y: CGFloat, height: CGFloat, angle: Double)] = [
+        ("1060668149757162760", 26, 0, 322, -2), ("1000573242233044334", 122, 18, 300, 0), ("1059964462312971609", 276, 0, 322, 2)
+    ]
+
+    private func emptyShots(width: CGFloat) -> some View {
+        let scale = min(width, 540) / 390
+        return VStack(spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                ForEach(Self.blanks, id: \.pin) { blank in
+                    if let image = ReferenceCatalog.byPin[blank.pin]?.sticker?.image {
+                        Image(uiImage: image).resizable().renderingMode(.template).scaledToFit()
+                            .foregroundStyle(Color.poserBlank)
+                            .frame(height: blank.height * scale)
+                            .rotationEffect(.degrees(blank.angle))
+                            .offset(x: blank.x * scale, y: blank.y * scale)
                     }
                 }
-                .padding(.bottom, 48)
-                Image("pose").resizable().scaledToFit().frame(width: 118, height: 126)
+                Image("pose").resizable().scaledToFit()
+                    .stickerShadow()
+                    .frame(height: 158 * scale)
+                    .offset(x: 122 * scale, y: 280 * scale)
             }
+            .frame(width: 390 * scale, height: 450 * scale, alignment: .topLeading)
             .accessibilityHidden(true)
-            Text("No shots yet").font(.poser(28, .bold))
+            Text("No shots yet").font(.poser(34, .bold)).tracking(-0.7)
+                .accessibilityAddTraits(.isHeader)
             Text("Take one and your sticker goes here.")
                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-            FilledAction("Pick a pose", action: onBrowse).padding(.top, 6)
+            FilledAction("Pick a pose", action: onBrowse).padding(.top, 12).padding(.horizontal, 20)
         }
         .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, minHeight: max(0, height - 138))
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, -20)
+        .padding(.top, 4)
     }
 
     private func placeGraphic(_ outing: ShotOuting) -> String? {
@@ -169,6 +178,7 @@ struct ShotReviewView: View {
     @State private var beforeDelete: UUID?
     @State private var phaseError: String?
     @State private var preview: ReviewPreview?
+    @State private var peeling: CompletedShot?
     @State private var tiles: [UUID: CGRect] = [:]
     @State private var dragged: Set<UUID> = []
     @State private var dragSelects: Bool?
@@ -179,7 +189,7 @@ struct ShotReviewView: View {
 
     private enum ReviewSurface { case outing, take, grid }
     private enum ReviewPreview: String, Identifiable {
-        case reference, share, peel
+        case reference, share
         var id: Self { self }
     }
 
@@ -233,9 +243,12 @@ struct ShotReviewView: View {
                             .accessibilityLabel("Pose reference photo")
                     }
                 } else if let photo = store.photo(for: shot) {
-                    ShotSharePreview(photo: photo, peel: mode == .peel)
+                    ShotSharePreview(photo: photo)
                 }
             }
+        }
+        .fullScreenCover(item: $peeling) { shot in
+            if let photo = store.photo(for: shot) { PeelView(photo: photo) }
         }
         .alert("Couldn’t update shots", isPresented: errorBinding) {
             Button("OK") { phaseError = nil }
@@ -260,53 +273,57 @@ struct ShotReviewView: View {
 
     private func takeView(_ shot: CompletedShot, pose: ShotPose) -> some View {
         GeometryReader { geometry in
-            let compact = geometry.size.height < 560 || textSize.isAccessibilitySize
+            let insets = geometry.safeAreaInsets
+            let full = geometry.size.height + insets.top + insets.bottom
             ScrollView {
-                VStack(spacing: 12) {
-                    takePhoto(shot, pose: pose)
-                        .frame(height: max(245, geometry.size.height - (compact ? 225 : 161)))
-                    if shot.isBest == true {
-                        Text("Your best take").font(.poser(20, .semibold))
-                    } else if pose.closest?.id == shot.id {
-                        Text("Closest to the pose").font(.poser(20, .semibold))
-                    }
-                    takeStrip(pose, active: shot.id)
-                    HStack(spacing: 10) {
-                        ReviewCircle("Delete take", symbol: "trash") { delete([shot.id]) }
-                        if !deleted.isEmpty {
-                            undoBar
-                        } else {
-                            FilledAction(shot.isBest == true ? "Undo best pick" : "Pick as best",
-                                         quiet: shot.isBest == true) {
-                                perform { try store.pickBest(shot, selected: shot.isBest != true) }
+                VStack(spacing: 0) {
+                    takePhoto(shot, pose: pose, top: insets.top)
+                        .frame(height: max(245, full - 264))
+                    VStack(spacing: 14) {
+                        Text(shot.isBest == true ? "Your best take" : pose.closest?.id == shot.id ? "Closest to the pose" : " ")
+                            .font(.poser(22, .semibold)).tracking(-0.4)
+                            .accessibilityHidden(shot.isBest != true && pose.closest?.id != shot.id)
+                        takeStrip(pose, active: shot.id)
+                        HStack(spacing: 12) {
+                            ReviewCircle("Delete take", symbol: "trash", size: 54) { delete([shot.id]) }
+                            if !deleted.isEmpty {
+                                undoBar
+                            } else {
+                                FilledAction(shot.isBest == true ? "Undo" : "Pick as best", quiet: shot.isBest == true) {
+                                    perform { try store.pickBest(shot, selected: shot.isBest != true) }
+                                }
+                                .accessibilityLabel(shot.isBest == true ? "Undo best take" : "Pick as best")
                             }
+                            ReviewCircle("Share take", symbol: "share", size: 54) { preview = .share }
                         }
-                        ReviewCircle("Share take", symbol: "square.and.arrow.up") { preview = .share }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
+                    .padding(.top, 18)
+                    .padding(.bottom, 34)
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .ignoresSafeArea()
         }
     }
 
-    private func takePhoto(_ shot: CompletedShot, pose: ShotPose) -> some View {
+    private func takePhoto(_ shot: CompletedShot, pose: ShotPose, top: CGFloat) -> some View {
         Color.poserTile
             .overlay {
                 if let image = (photoID == shot.id ? displayedPhoto : nil) ?? store.photoThumbnail(for: shot) {
-                    Image(uiImage: image).resizable().scaledToFit().accessibilityHidden(true)
+                    Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
                 }
             }
             .overlay {
                 if shot.isBest == true, outlinedTake == shot.id, let outline {
-                    Image(uiImage: outline).resizable().scaledToFit()
+                    Image(uiImage: outline).resizable().scaledToFill()
                         .transition(reduceMotion ? .opacity : .scale(scale: 1.02).combined(with: .opacity))
                         .accessibilityHidden(true)
                 }
             }
             .clipped()
-            .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
+            .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
             .task(id: shot.isBest == true ? shot.id : nil) {
                 guard shot.isBest == true, let photo = store.photoThumbnail(for: shot) else {
                     withAnimation(.easeOut(duration: 0.18)) { outlinedTake = nil; outline = nil }
@@ -320,31 +337,33 @@ struct ShotReviewView: View {
                 }
             }
             .overlay(alignment: .top) {
-                HStack(alignment: .top, spacing: 6) {
-                    ReviewCircle(surfaceBackLabel, symbol: fromCamera || original?.poses.count == 1 ? "xmark" : "chevron.left", overPhoto: true) { back() }
-                    ReviewCircle("All takes", symbol: "square.grid.2x2", overPhoto: true) {
+                HStack(alignment: .top, spacing: 10) {
+                    ReviewCircle(surfaceBackLabel, symbol: fromCamera || original?.poses.count == 1 ? "close" : "back", overPhoto: true) { back() }
+                    ReviewCircle("All takes", symbol: "poses", overPhoto: true) {
                         gridPose = pose.id
                         surface = .grid
                     }
                     Spacer()
                     if let reference = store.referenceThumbnail(for: shot) {
                         Button { preview = .reference } label: {
-                            StickerView(image: reference).frame(width: 74, height: 104)
+                            StickerView(image: reference, asset: ReferenceCatalog.asset(id: pose.id))
+                                .frame(width: 84, height: 112)
+                                .rotationEffect(.degrees(4))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("View pose reference")
                     }
                 }
-                .padding(.horizontal, 15)
-                .padding(.top, 10)
+                .padding(.horizontal, 16)
+                .padding(.top, top + 9)
             }
             .contentShape(Rectangle())
             .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { value in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 moveTake(value.translation.width < 0 ? 1 : -1, pose: pose)
             })
-            .accessibilityAction(named: Text("Peel sticker")) { preview = .peel }
-            .onLongPressGesture { preview = .peel }
+            .accessibilityAction(named: Text("Peel sticker")) { withoutSlide { peeling = shot } }
+            .onLongPressGesture { withoutSlide { peeling = shot } }
     }
 
     private var surfaceBackLabel: String {
@@ -358,7 +377,8 @@ struct ShotReviewView: View {
                     ForEach(Array(pose.takes.enumerated()), id: \.element.id) { index, shot in
                         Button { active = shot.id } label: {
                             tile(shot, best: shot.isBest == true, selected: shot.id == id, size: .strip)
-                                .frame(width: 55, height: 68)
+                                .frame(width: shot.id == id ? 62 : 52, height: shot.id == id ? 82 : 70)
+                                .padding(.horizontal, shot.id == id ? 8 : 0)
                         }
                         .buttonStyle(.plain)
                         .id(shot.id)
@@ -368,6 +388,7 @@ struct ShotReviewView: View {
                     }
                 }
                 .padding(.horizontal, 20)
+                .frame(height: 96)
             }
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollIndicators(.hidden)
@@ -385,7 +406,7 @@ struct ShotReviewView: View {
     }
 
     private var outingView: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 20) {
             reviewHeader(original.map { shotDay($0.date) } ?? "Outing", trailing: "Select", backLabel: "Close outing") {
                 selection = []
                 selecting = true
@@ -393,7 +414,7 @@ struct ShotReviewView: View {
                 surface = .grid
             }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 34) {
                     ForEach(Array((currentOuting?.poses ?? []).enumerated()), id: \.element.id) { index, pose in
                         poseSection(pose, position: index)
                     }
@@ -406,14 +427,15 @@ struct ShotReviewView: View {
     }
 
     private func poseSection(_ pose: ShotPose, position: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 if let reference = store.referenceThumbnail(for: pose.best) {
                     Button {
                         active = pose.best.id
                         preview = .reference
                     } label: {
-                        StickerView(image: reference).frame(width: 62, height: 78)
+                        StickerView(image: reference, asset: ReferenceCatalog.asset(id: pose.id))
+                            .frame(width: 64, height: 92, alignment: .leading)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("View reference for pose \(position + 1)")
@@ -423,8 +445,10 @@ struct ShotReviewView: View {
                 Spacer()
                 Button { shootAgain(pose.best) } label: {
                     Text("Shoot again").font(.poser(15, .semibold))
-                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .padding(.horizontal, 14).frame(minHeight: 34)
                         .background(Color.poserTile, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -438,7 +462,7 @@ struct ShotReviewView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(takeAccessibility(shot, in: pose.takes, best: pose.best.id == shot.id))
-                    .contextMenu { Button("Peel sticker", systemImage: "seal") { active = shot.id; preview = .peel } }
+                    .contextMenu { Button("Peel sticker", systemImage: "seal") { active = shot.id; withoutSlide { peeling = shot } } }
                 }
             }
         }
@@ -448,7 +472,7 @@ struct ShotReviewView: View {
         let takes = gridShots
         let includesBest = takes.contains { selection.contains($0.id) && $0.isBest == true }
         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: takes.count <= 4 ? 2 : 3)
-        return VStack(spacing: 10) {
+        return VStack(spacing: 20) {
             reviewHeader(selecting ? "\(selection.count) selected" : takeLabel(takes.count),
                          trailing: selecting ? "Cancel" : "Select", backLabel: "Back", trailingEnabled: !takes.isEmpty || selecting) {
                 selecting.toggle()
@@ -469,7 +493,7 @@ struct ShotReviewView: View {
                                 if selecting { toggleSelection(shot.id) }
                                 else { active = shot.id; surface = .take }
                             } label: {
-                                tile(shot, best: isBest, selected: selection.contains(shot.id), size: .grid)
+                                tile(shot, best: isBest, selected: selection.contains(shot.id), size: takes.count <= 4 ? .few : .grid)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(takeAccessibility(shot, in: takes, best: isBest))
@@ -494,7 +518,7 @@ struct ShotReviewView: View {
                     undoBar
                 } else if selecting, !selection.isEmpty {
                     FilledAction("Delete \(takeLabel(selection.count))",
-                                 fill: Color(red: 0.78, green: 0.12, blue: 0.19)) { delete(selection) }
+                                 fill: Color(red: 0.851, green: 0.176, blue: 0.227)) { delete(selection) }
                     if includesBest {
                         Text("Includes your best take").font(.poser(15)).foregroundStyle(Color.poserDelete)
                     }
@@ -506,7 +530,7 @@ struct ShotReviewView: View {
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 8)
+            .padding(.bottom, 4)
         }
     }
 
@@ -531,8 +555,8 @@ struct ShotReviewView: View {
 
     private func reviewHeader(_ title: String, trailing: String, backLabel: String, trailingEnabled: Bool = true,
                               action: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            ReviewCircle(backLabel, symbol: "chevron.left", action: back)
+        HStack(spacing: 14) {
+            ReviewCircle(backLabel, symbol: "back", action: back)
             Text(title).font(.poser(28, .bold)).tracking(-0.55)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
@@ -541,48 +565,50 @@ struct ShotReviewView: View {
                     .foregroundStyle(Color.poserLink).frame(minWidth: 44, minHeight: 44)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 5)
+        .padding(.leading, 16)
+        .padding(.trailing, 22)
+        .padding(.top, 15)
     }
 
-    private enum TileSize { case strip, grid }
+    private enum TileSize { case strip, grid, few }
 
     private func tile(_ shot: CompletedShot, best: Bool, selected: Bool, size: TileSize) -> some View {
-        let radius: CGFloat = size == .grid ? 14 : 9
+        let radius: CGFloat = switch size { case .strip: 10; case .grid: 16; case .few: 20 }
+        let aspect: CGFloat = switch size { case .strip: 0.75; case .grid: 110 / 186; case .few: 170 / 262 }
         return Color.poserTile
-            .aspectRatio(size == .grid ? 0.66 : 0.81, contentMode: .fit)
+            .aspectRatio(aspect, contentMode: .fit)
             .overlay {
                 if let image = store.photoThumbnail(for: shot) { CroppedShot(image: image) }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .overlay(alignment: .bottomLeading) {
-                if best, size == .grid {
-                    Text("Best").font(.poser(13, .semibold)).foregroundStyle(Color.poserInk)
-                        .padding(.horizontal, 7).padding(.vertical, 4)
-                        .background(Color.poserPage, in: Capsule()).padding(5)
+                if best, size != .strip {
+                    Text("Best").font(.poser(13, .semibold)).foregroundStyle(.black)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(.white, in: Capsule()).padding(8)
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if selected && size == .grid || best && size == .strip {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white, Color.poserBlue)
-                        .background(.white, in: Circle())
-                        .padding(5)
+                if selected && size != .strip || best && size == .strip {
+                    Icon(name: "check", size: 15).foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(Color.poserBlue, in: Circle())
+                        .background(Circle().fill(.white).padding(-2))
+                        .padding(6)
                 }
             }
-            .padding(2)
             .overlay {
                 if selected {
-                    RoundedRectangle(cornerRadius: radius + 2).strokeBorder(Color.poserLink, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: radius + 4.5).stroke(Color.poserLink, lineWidth: 3).padding(-4.5)
                 }
             }
+            .scaleEffect(selected && size != .strip ? 0.92 : 1)
             .accessibilityHidden(true)
     }
 
     private var undoBar: some View {
         HStack {
-            Text("\(takeLabel(deleted.count)) deleted").font(.poser(15, .semibold))
+            Text("\(takeLabel(deleted.count)) deleted").font(.poser(16, .medium))
             Spacer(minLength: 8)
             Button("Undo") {
                 perform {
@@ -591,13 +617,14 @@ struct ShotReviewView: View {
                     deleted = []
                 }
             }
-            .font(.poser(15, .bold))
+            .font(.poser(16, .semibold))
             .frame(minWidth: 44, minHeight: 44)
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 50)
+        .padding(.leading, 22)
+        .padding(.trailing, 14)
+        .frame(minHeight: 52)
         .foregroundStyle(.white)
-        .background(Color(white: 0.14), in: Capsule())
+        .background(Color.poserToast, in: Capsule())
     }
 
     private func delete(_ ids: Set<UUID>) {
@@ -669,16 +696,7 @@ private actor TakeOutlineRenderer {
         guard let oriented = CIImage(image: image, options: [.applyOrientationProperty: true]) else { return nil }
         let photo = oriented.transformed(by: CGAffineTransform(translationX: -oriented.extent.minX,
                                                                y: -oriented.extent.minY))
-        let request = VNGeneratePersonSegmentationRequest()
-        request.qualityLevel = .balanced
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        guard VisionRunner.perform(request, on: VNImageRequestHandler(ciImage: photo)) == nil,
-              let maskBuffer = request.results?.first?.pixelBuffer else { return nil }
-        let rawMask = CIImage(cvPixelBuffer: maskBuffer)
-        let size = photo.extent.size
-        let mask = rawMask.transformed(by: CGAffineTransform(scaleX: size.width / rawMask.extent.width,
-                                                             y: size.height / rawMask.extent.height))
-            .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.6])
+        guard let mask = SubjectMask.mask(for: photo) else { return nil }
         let expanded = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 4])
         let silhouette = CIImage(color: .white).applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: expanded
@@ -724,9 +742,11 @@ private struct ReviewCircle: View {
     let label: String
     let symbol: String
     var overPhoto = false
+    var size: CGFloat = 46
     let action: () -> Void
 
-    init(_ label: String, symbol: String, overPhoto: Bool = false, action: @escaping () -> Void) {
+    init(_ label: String, symbol: String, overPhoto: Bool = false, size: CGFloat = 46, action: @escaping () -> Void) {
+        self.size = size
         self.label = label
         self.symbol = symbol
         self.overPhoto = overPhoto
@@ -735,8 +755,8 @@ private struct ReviewCircle: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
-                .frame(width: 46, height: 46)
+            Icon(name: symbol)
+                .frame(width: size, height: size)
                 .foregroundStyle(overPhoto ? .white : Color.poserInk)
                 .background(overPhoto ? Color.black.opacity(0.5) : .poserTile, in: Circle())
         }
@@ -768,12 +788,13 @@ private struct FilledActionLabel: View {
     let title: String
     var quiet = false
     var fill = Color.poserBlue
+    var height: CGFloat = 54
 
     var body: some View {
         Text(title).font(.poser(17, .semibold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 54)
+            .frame(maxWidth: .infinity, minHeight: height)
             .foregroundStyle(quiet ? Color.poserInk : .white)
             .background(quiet ? Color.poserTile : fill, in: Capsule())
     }
@@ -789,81 +810,53 @@ private struct ShareImage: Transferable {
 
 struct ShotSharePreview: View {
     let photo: UIImage
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
-    @State private var peel: Bool
-    @State private var detent: PresentationDetent = .large
     @State private var sticker: UIImage?
     @State private var photoData: Data?
     @State private var stickerData: Data?
     @State private var loaded = false
-    @State private var curled = false
-    @State private var saving = false
-    @State private var notice: String?
-
-    init(photo: UIImage, peel: Bool) {
-        self.photo = photo
-        _peel = State(initialValue: peel)
-        _detent = State(initialValue: .height(peel ? 545 : 470))
-    }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
-                Text(peel && (sticker != nil || !loaded) ? "Peel it off" : "Share")
-                    .font(.poser(22, .semibold)).accessibilityAddTraits(.isHeader)
-                if peel, let sticker {
-                    peeledSticker(sticker)
-                    Text("Drag the sticker into a message or share it below.")
-                        .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-                        .multilineTextAlignment(.center)
-                    if let stickerData { share("Send as a sticker", data: stickerData, image: sticker) }
-                    saveButton(sticker, title: "Save to Photos", transparentData: stickerData)
-                } else {
-                    HStack(spacing: 14) {
-                        Image(uiImage: photo).resizable().scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .accessibilityLabel("Photo preview")
-                        if let sticker {
-                            Image(uiImage: sticker).resizable().scaledToFit()
-                                .shadow(color: .black.opacity(0.18), radius: 5, y: 3)
-                                .accessibilityLabel("Sticker preview")
-                        }
+            VStack(spacing: 24) {
+                Text("Share").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 14) {
+                    CroppedShot(image: photo)
+                        .frame(width: 150, height: 224)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .frame(maxWidth: .infinity)
+                    if let sticker {
+                        Image(uiImage: sticker).resizable().scaledToFit()
+                            .stickerShadow()
+                            .frame(height: 224)
+                            .frame(maxWidth: .infinity)
+                    } else if !loaded {
+                        ProgressView().frame(maxWidth: .infinity).accessibilityLabel("Preparing sticker")
                     }
-                    .frame(height: 220)
-                    if !loaded { ProgressView().accessibilityLabel("Preparing sticker") }
-                    if let photoData {
-                        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-                        layout {
-                            share("Share photo", data: photoData, image: photo)
-                            if let sticker, let stickerData { share("Share sticker", data: stickerData, image: sticker) }
-                        }
-                    }
-                    let actions = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 18))
-                    actions {
-                        saveButton(photo, title: "Save photo to Photos")
-                        if sticker != nil {
-                            Button("Peel sticker") {
-                                peel = true
-                                detent = .height(545)
-                                animatePeel()
-                            }
-                            .font(.poser(17, .semibold))
-                            .foregroundStyle(Color.poserLink)
-                            .frame(minHeight: 44)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(sticker == nil ? "Photo preview" : "Photo and sticker preview")
+                if let photoData {
+                    let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
+                    layout {
+                        ShareImageButton(title: "Share photo", data: photoData, image: photo, height: 50)
+                        if let sticker, let stickerData {
+                            ShareImageButton(title: "Share sticker", data: stickerData, image: sticker, height: 50)
                         }
                     }
                 }
+                SaveButton(image: photo, title: "Save photo to Photos")
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 22)
+            .padding(.top, 34)
             .frame(maxWidth: 540)
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
         .foregroundStyle(Color.poserInk)
-        .background(Color.poserPage)
-        .presentationDetents([.height(470), .height(545), .large], selection: $detent)
+        .presentationBackground(Color.poserSheet)
+        .presentationCornerRadius(36)
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(436)])
         .presentationDragIndicator(.visible)
         .task {
             photoData = photo.pngData()
@@ -871,51 +864,169 @@ struct ShotSharePreview: View {
             guard !Task.isCancelled else { return }
             stickerData = sticker?.pngData()
             loaded = true
-            if peel { animatePeel() }
-        }
-        .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
-            Button("OK") { notice = nil }
         }
     }
+}
 
-    private func animatePeel() {
-        guard !reduceMotion else { return }
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.73)) { curled = true }
-    }
+private struct ShareImageButton: View {
+    let title: String
+    let data: Data
+    let image: UIImage
+    var height: CGFloat = 54
 
-    private func peeledSticker(_ sticker: UIImage) -> some View {
-        Image(uiImage: sticker).resizable().scaledToFit()
-            .rotationEffect(.degrees(curled ? -7 : 0))
-            .shadow(color: .black.opacity(0.24), radius: curled ? 14 : 4, y: curled ? 11 : 2)
-            .frame(height: 280)
-            .overlay(alignment: .bottom) {
-                if curled {
-                    Image(uiImage: sticker).resizable().scaledToFit()
-                        .colorMultiply(.black)
-                        .colorInvert()
-                        .frame(height: 280)
-                        .mask(alignment: .bottom) {
-                            PeelFold().fill(.white).frame(width: 104, height: 52)
-                        }
-                        .rotation3DEffect(.degrees(47), axis: (x: 1, y: 0, z: 0), anchor: .bottom)
-                        .rotationEffect(.degrees(-16), anchor: .bottom)
-                        .shadow(color: .black.opacity(0.32), radius: 7, y: 8)
-                }
-            }
-            .draggable(ShareImage(data: stickerData ?? Data())) {
-                Image(uiImage: sticker).resizable().scaledToFit().frame(width: 130, height: 170)
-            }
-            .accessibilityLabel("Peeled sticker preview")
-    }
-
-    private func share(_ title: String, data: Data, image: UIImage) -> some View {
+    var body: some View {
         ShareLink(item: ShareImage(data: data), preview: SharePreview(title, image: Image(uiImage: image))) {
-            FilledActionLabel(title: title)
+            FilledActionLabel(title: title, height: height)
         }
         .buttonStyle(.plain)
     }
+}
 
-    private func saveButton(_ image: UIImage, title: String, transparentData: Data? = nil) -> some View {
+/// The page fades back and the sticker lifts off it with one corner curled.
+struct PeelView: View {
+    let photo: UIImage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
+    @State private var sticker: UIImage?
+    @State private var data: Data?
+    @State private var shown = false
+    @State private var lifted = false
+    @State private var failed = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                Group {
+                    if let sticker {
+                        PeeledSticker(image: sticker, lifted: lifted)
+                            .draggable(ShareImage(data: data ?? Data())) {
+                                Image(uiImage: sticker).resizable().scaledToFit().frame(width: 130, height: 170)
+                            }
+                            .accessibilityLabel("Peeled sticker")
+                    } else if failed {
+                        Color.clear
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(maxWidth: geometry.size.width - 60, maxHeight: .infinity)
+                .padding(.top, 40)
+                .padding(.bottom, 24)
+                Text(failed ? "No one to peel here" : "Peel it off").font(.poser(22, .semibold)).tracking(-0.4)
+                    .accessibilityAddTraits(.isHeader)
+                Text(failed ? "This photo has no person to cut out." : "Drag it into a message, or\ndrop it on another photo.")
+                    .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 6)
+                    .padding(.bottom, 20)
+                if failed {
+                    FilledAction("Close", action: close).padding(.horizontal, 20).padding(.bottom, 44)
+                } else {
+                    Group {
+                        if let sticker, let data {
+                            ShareImageButton(title: "Send as a sticker", data: data, image: sticker)
+                            SaveButton(image: sticker, title: "Save to Photos", transparentData: data).padding(.top, 10)
+                        } else {
+                            Color.clear.frame(height: 108)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+            .frame(maxWidth: 540)
+            .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(Color.poserInk)
+        .background {
+            LinearGradient(stops: [.init(color: Color.poserPage.opacity(0.72), location: 0.5), .init(color: Color.poserPage, location: 0.68)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture(perform: close)
+                .accessibilityLabel("Close")
+                .accessibilityAddTraits(.isButton)
+        }
+        .opacity(shown ? 1 : 0)
+        .gesture(DragGesture(minimumDistance: 30).onEnded { if $0.translation.height > 80 { close() } })
+        .accessibilityAction(.escape, close)
+        .presentationBackground(.clear)
+        .onAppear { withAnimation(.easeOut(duration: 0.18)) { shown = true } }
+        .task {
+            let made = await StickerRenderer.sticker(from: photo)
+            guard !Task.isCancelled else { return }
+            data = made?.pngData()
+            sticker = made
+            failed = made == nil
+            if reduceMotion { lifted = true; return }
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.73)) { lifted = true }
+        }
+    }
+
+    private func close() {
+        withAnimation(.easeOut(duration: 0.15)) { shown = false } completion: { withoutSlide { dismiss() } }
+    }
+}
+
+/// Folds the bottom corner over a diagonal line: the part past the line is mirrored across it and shown as white paper.
+private struct PeeledSticker: View {
+    let image: UIImage
+    let lifted: Bool
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(image.size.width / image.size.height, contentMode: .fit)
+            .overlay {
+                GeometryReader { geometry in
+                    let size = geometry.size
+                    let angle = -28.0 * .pi / 180
+                    let anchor = CGPoint(x: size.width * 0.5, y: size.height * (lifted ? 0.8 : 1.3))
+                    ZStack {
+                        Image(uiImage: image).resizable()
+                            .mask { HalfPlane(anchor: anchor, angle: angle, below: false) }
+                        Image(uiImage: image).resizable().renderingMode(.template)
+                            .foregroundStyle(LinearGradient(colors: [Color(white: 0.76), Color(white: 0.97), .white],
+                                                            startPoint: UnitPoint(x: 0.5, y: 0.8), endPoint: UnitPoint(x: 0.62, y: 1)))
+                            .mask { HalfPlane(anchor: anchor, angle: angle, below: true) }
+                            .transformEffect(Self.mirror(anchor, angle))
+                            .shadow(color: .black.opacity(0.28), radius: 6, x: -2, y: -3)
+                    }
+                }
+            }
+            .rotationEffect(.degrees(lifted ? -4 : 0))
+            .shadow(color: .black.opacity(0.32), radius: lifted ? 22 : 4, y: lifted ? 22 : 3)
+    }
+
+    private static func mirror(_ point: CGPoint, _ angle: Double) -> CGAffineTransform {
+        CGAffineTransform(translationX: point.x, y: point.y).rotated(by: angle).scaledBy(x: 1, y: -1)
+            .rotated(by: -angle).translatedBy(x: -point.x, y: -point.y)
+    }
+}
+
+private struct HalfPlane: Shape {
+    var anchor: CGPoint
+    let angle: Double
+    let below: Bool
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(anchor.x, anchor.y) }
+        set { anchor = CGPoint(x: newValue.first, y: newValue.second) }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let far = 3 * max(rect.width, rect.height)
+        return Path(CGRect(x: -far, y: below ? 0 : -far, width: far * 2, height: far))
+            .applying(CGAffineTransform(translationX: anchor.x, y: anchor.y).rotated(by: angle))
+    }
+}
+
+private struct SaveButton: View {
+    let image: UIImage
+    let title: String
+    var transparentData: Data?
+    @State private var saving = false
+    @State private var notice: String?
+
+    var body: some View {
         Button {
             saving = true
             let finish: (Bool) -> Void = { success in
@@ -946,44 +1057,77 @@ struct ShotSharePreview: View {
         }
         .disabled(saving)
         .foregroundStyle(Color.poserLink)
-    }
-}
-
-private struct PeelFold: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path { path in
-            path.move(to: CGPoint(x: 0, y: rect.maxY))
-            path.addQuadCurve(to: CGPoint(x: rect.width * 0.38, y: rect.height * 0.24),
-                              control: CGPoint(x: rect.width * 0.22, y: rect.height * 0.92))
-            path.addQuadCurve(to: CGPoint(x: rect.maxX, y: 0),
-                              control: CGPoint(x: rect.width * 0.57, y: rect.height * 0.08))
-            path.addQuadCurve(to: CGPoint(x: rect.width * 0.82, y: rect.maxY),
-                              control: CGPoint(x: rect.width * 0.94, y: rect.height * 0.67))
-            path.closeSubpath()
+        .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("OK") { notice = nil }
         }
     }
 }
 
 private struct ProfileAvatar: View {
     let image: UIImage?
+    var sticker = false
     let initials: String
     let size: CGFloat
-    @Environment(\.colorScheme) private var scheme
+    var selected = false
 
     var body: some View {
-        Circle().fill(scheme == .dark ? Color.poserTile : Color(red: 0.84, green: 0.89, blue: 1))
+        Circle().fill(Color.poserAvatar)
             .overlay {
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFit()
-                } else {
+                if let image, !sticker {
+                    Image(uiImage: image).resizable().scaledToFill().clipShape(Circle())
+                } else if image == nil {
                     Text(initials).font(.poser(size > 60 ? 28 : 17, .semibold))
                         .foregroundStyle(Color.poserInk)
                         .minimumScaleFactor(0.45).lineLimit(1)
                 }
             }
             .frame(width: size, height: size)
-            .clipShape(Circle())
+            .overlay {
+                if selected { Circle().stroke(Color.poserLink, lineWidth: 3).padding(-4.5) }
+            }
+            .overlay(alignment: .bottom) {
+                if let image, sticker {
+                    Color.clear
+                        .frame(width: size, height: size * 1.16)
+                        .overlay(alignment: .top) {
+                            Image(uiImage: image).resizable().stickerShadow()
+                                .frame(width: size * 1.05, height: size * 1.05 * image.size.height / max(1, image.size.width))
+                                .offset(x: -size * 0.03)
+                        }
+                        .clipShape(.rect(bottomLeadingRadius: size / 2, bottomTrailingRadius: size / 2))
+                }
+            }
             .accessibilityHidden(true)
+    }
+}
+
+/// Stickers overlap and tilt like a real sticker sheet. The twelve places repeat for longer sheets.
+private struct StickerSheet<Item: View>: View {
+    let count: Int
+    @ViewBuilder let item: (Int) -> Item
+
+    private static var places: [(x: CGFloat, y: CGFloat, height: CGFloat, angle: Double, front: Double)] {
+        [(68, 14, 250, -3, 4), (195, 0, 264, 2, 3), (315, 6, 262, 2, 4),
+         (72, 284, 170, -4, 5), (195, 272, 250, -2, 4), (319, 300, 206, 3, 5),
+         (70, 454, 200, 0, 3), (198, 516, 180, 0, 3), (321, 500, 210, 0, 3),
+         (71, 670, 190, 0, 3), (194, 686, 176, 0, 3), (315, 710, 190, 0, 3)]
+    }
+
+    private func top(_ index: Int) -> CGFloat { Self.places[index % 12].y + CGFloat(index / 12) * 890 }
+
+    var body: some View {
+        let height = (0..<count).map { top($0) + Self.places[$0 % 12].height }.max() ?? 0
+        ZStack(alignment: .topLeading) {
+            ForEach(0..<count, id: \.self) { index in
+                let place = Self.places[index % 12]
+                item(index)
+                    .frame(width: 136, height: place.height)
+                    .rotationEffect(.degrees(place.angle))
+                    .offset(x: place.x - 68, y: top(index))
+                    .zIndex(place.front)
+            }
+        }
+        .frame(width: 390, height: height, alignment: .topLeading)
     }
 }
 
@@ -1001,65 +1145,65 @@ struct ProfileSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    ReviewCircle("Close profile", symbol: "chevron.left") { dismiss() }
+                HStack(spacing: 10) {
+                    ReviewCircle("Close profile", symbol: "back") { dismiss() }
                     Spacer()
                     if !stickers.isEmpty {
-                        ReviewCircle("Share your stickers", symbol: "square.and.arrow.up") { share = true }
+                        ReviewCircle("Share your stickers", symbol: "share") { share = true }
                     }
-                    ReviewCircle("Settings", symbol: "slider.horizontal.3") { settings = true }
+                    ReviewCircle("Settings", symbol: "settings") { settings = true }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
+                .padding(.horizontal, 16)
+                .padding(.top, 9)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        HStack(spacing: 16) {
-                            ProfileAvatar(image: profile.avatarImage, initials: profile.initials, size: 88)
-                            VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .bottom, spacing: 18) {
+                            ProfileAvatar(image: profile.avatarImage, sticker: profile.avatarIsSticker, initials: profile.initials, size: 92)
+                            VStack(alignment: .leading, spacing: 0) {
                                 Text(profile.profile.displayName).font(.poser(34, .bold)).tracking(-0.7)
                                     .accessibilityAddTraits(.isHeader)
                                 Button { edit = true } label: {
                                     Text("Edit").font(.poser(15, .semibold))
-                                        .padding(.horizontal, 16).frame(minHeight: 44)
+                                        .padding(.horizontal, 14).frame(minHeight: 32)
                                         .background(Color.poserTile, in: Capsule())
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Edit name and picture")
                             }
                         }
+                        .padding(.horizontal, 20)
                         if stickers.isEmpty {
-                            ContentUnavailableView("No stickers yet", systemImage: "photo.on.rectangle",
-                                                   description: Text("Your best takes appear here."))
-                                .frame(maxWidth: .infinity)
-                        } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], spacing: 10) {
-                                ForEach(stickers) { shot in
-                                    if let image = store.photoThumbnail(for: shot) {
-                                        Button { peel = shot } label: {
-                                            StickerView(image: image).frame(height: 162)
-                                                .frame(maxWidth: .infinity)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityLabel("Peel sticker from \(shotDay(shot.createdAt))")
-                                    }
-                                }
+                            VStack(spacing: 6) {
+                                Text("No stickers yet").font(.poser(22, .semibold)).accessibilityAddTraits(.isHeader)
+                                Text("Your best takes appear here.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
                             }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
+                        } else {
+                            StickerSheet(count: stickers.count) { index in
+                                let shot = stickers[index]
+                                Button { withoutSlide { peel = shot } } label: {
+                                    if let image = store.photoThumbnail(for: shot) { StickerView(image: image) }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Peel sticker from \(shotDay(shot.createdAt))")
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
+                    .padding(.top, 22)
                     .padding(.bottom, 22)
-                    .frame(maxWidth: 650)
-                    .frame(maxWidth: .infinity)
                 }
             }
             .navigationBarHidden(true)
             .navigationDestination(isPresented: $settings) { PoserSettings() }
             .sheet(isPresented: $edit) { EditStickerProfile(shots: stickers, initialName: profile.profile.displayName) }
             .sheet(isPresented: $share) { StickerSheetPreview(shots: stickers) }
-            .sheet(item: $peel) { shot in
-                if let image = store.photo(for: shot) { ShotSharePreview(photo: image, peel: true) }
+            .fullScreenCover(item: $peel) { shot in
+                if let image = store.photo(for: shot) { PeelView(photo: image) }
             }
             .foregroundStyle(Color.poserInk)
             .background(Color.poserPage)
@@ -1089,12 +1233,14 @@ private struct EditStickerProfile: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                Text("Your name and picture").font(.poser(22, .semibold))
+            VStack(spacing: 24) {
+                Text("Your name and picture").font(.poser(20, .semibold))
                     .accessibilityAddTraits(.isHeader)
-                ProfileAvatar(image: avatar ?? profile.avatarImage, initials: profile.initials, size: 122)
+                ProfileAvatar(image: avatar ?? profile.avatarImage, sticker: avatar == nil ? profile.avatarIsSticker : sticker,
+                              initials: profile.initials, size: 140)
+                    .padding(.top, 24)
                 ScrollView(.horizontal) {
-                    HStack(spacing: 9) {
+                    HStack(spacing: 7.5) {
                         ForEach(shots) { shot in
                             if let image = store.photoThumbnail(for: shot) {
                                 Button {
@@ -1114,12 +1260,7 @@ private struct EditStickerProfile: View {
                                         }
                                     }
                                 } label: {
-                                    StickerView(image: image)
-                                        .frame(width: 56, height: 56)
-                                        .background(Color.poserTile, in: Circle())
-                                        .clipShape(Circle())
-                                        .padding(2)
-                                        .overlay { if selected == shot.id { Circle().strokeBorder(Color.poserLink, lineWidth: 2) } }
+                                    StickerPick(image: image, selected: selected == shot.id)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Use sticker from \(shotDay(shot.createdAt))")
@@ -1127,22 +1268,25 @@ private struct EditStickerProfile: View {
                             }
                         }
                         PhotosPicker(selection: $picked, matching: .images) {
-                            Image(systemName: "plus").font(.system(size: 19, weight: .medium))
-                                .frame(width: 56, height: 56).background(Color.poserTile, in: Circle())
+                            Icon(name: "plus")
+                                .frame(width: 64, height: 64).background(Color.poserTile, in: Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Choose profile photo")
                     }
-                    .padding(.horizontal, 2)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 6)
                 }
                 .scrollIndicators(.hidden)
-                VStack(alignment: .leading, spacing: 5) {
+                .padding(.horizontal, -20)
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Name").font(.poser(15, .medium)).foregroundStyle(Color.poserSecondary)
                     TextField("Name", text: $name)
                         .textContentType(.name)
-                        .font(.poser(17))
-                        .padding(.horizontal, 14).frame(minHeight: 52)
-                        .background(Color.poserTile, in: RoundedRectangle(cornerRadius: 14))
+                        .font(.poser(17, .medium))
+                        .padding(.horizontal, 18).frame(minHeight: 54)
+                        .background(Color.poserTile, in: RoundedRectangle(cornerRadius: 16))
                         .onChange(of: name) { if name.count > UserProfile.nameLimit { name = String(name.prefix(UserProfile.nameLimit)) } }
                 }
                 FilledAction(loading ? "Loading…" : "Done") {
@@ -1156,12 +1300,15 @@ private struct EditStickerProfile: View {
                 .disabled(loading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .opacity(loading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
             }
-            .padding(20)
+            .padding(.horizontal, 20)
+            .padding(.top, 34)
+            .padding(.bottom, 4)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(Color.poserPage)
         .foregroundStyle(Color.poserInk)
-        .presentationDetents([.medium, .large])
+        .presentationBackground(Color.poserSheet)
+        .presentationCornerRadius(36)
+        .presentationDetents([.height(556), .large])
         .presentationDragIndicator(.visible)
         .task(id: picked) {
             guard let picked else { return }
@@ -1185,6 +1332,17 @@ private struct EditStickerProfile: View {
     }
 }
 
+private struct StickerPick: View {
+    let image: UIImage
+    let selected: Bool
+    @State private var sticker: UIImage?
+
+    var body: some View {
+        ProfileAvatar(image: sticker ?? image, sticker: sticker != nil, initials: "", size: 64, selected: selected)
+            .task { sticker = await StickerRenderer.sticker(from: image) }
+    }
+}
+
 private struct StickerSheetPreview: View {
     let shots: [CompletedShot]
     @EnvironmentObject private var store: ShootStore
@@ -1193,21 +1351,22 @@ private struct StickerSheetPreview: View {
     @State private var loaded = false
 
     var body: some View {
-        VStack(spacing: 18) {
-            Text("Share your stickers").font(.poser(22, .semibold)).accessibilityAddTraits(.isHeader)
+        VStack(spacing: 20) {
+            Text("Share your stickers").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
             if let sheet, let data {
                 ScrollView {
                     Image(uiImage: sheet).resizable().scaledToFit()
-                        .frame(maxWidth: 390)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .frame(maxWidth: .infinity)
+                        .frame(width: 200)
+                        .frame(minHeight: 500, alignment: .top)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 18))
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
                         .accessibilityLabel("Complete sticker sheet preview")
                 }
-                ShareLink(item: ShareImage(data: data),
-                          preview: SharePreview("Poser sticker sheet", image: Image(uiImage: sheet))) {
-                    FilledActionLabel(title: "Share")
-                }
-                .buttonStyle(.plain)
+                .scrollIndicators(.hidden)
+                .frame(width: 200)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .shadow(color: .black.opacity(0.18), radius: 11, y: 4)
+                ShareImageButton(title: "Share", data: data, image: sheet)
             } else if loaded {
                 ContentUnavailableView("No pictures to share", systemImage: "photo.on.rectangle")
             } else {
@@ -1215,9 +1374,13 @@ private struct StickerSheetPreview: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 22)
-        .background(Color.poserPage)
+        .padding(.top, 34)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity)
         .foregroundStyle(Color.poserInk)
+        .presentationBackground(Color.poserSheet)
+        .presentationCornerRadius(36)
+        .presentationDetents([.height(666), .large])
         .presentationDragIndicator(.visible)
         .task {
             var images: [UIImage] = []
@@ -1228,25 +1391,14 @@ private struct StickerSheetPreview: View {
             }
             loaded = true
             guard !Task.isCancelled, !images.isEmpty else { return }
-            let rows = (images.count + 2) / 3
-            let width = 660.0
-            let height = Double(rows) * 280 + 32
-            let scale = min(1, 9000 / height)
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = scale
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
-            sheet = renderer.image { context in
-                UIColor.white.setFill()
-                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-                for (index, image) in images.enumerated() {
-                    let cell = CGRect(x: 16 + (index % 3) * 210, y: 16 + (index / 3) * 280, width: 207, height: 270)
-                    let fit = min(cell.width / max(image.size.width, 1), cell.height / max(image.size.height, 1))
-                    let size = CGSize(width: image.size.width * fit, height: image.size.height * fit)
-                    image.draw(in: CGRect(x: cell.midX - size.width / 2, y: cell.midY - size.height / 2,
-                                          width: size.width, height: size.height))
-                }
+            let renderer = ImageRenderer(content: StickerSheet(count: images.count) { index in
+                Image(uiImage: images[index]).resizable().scaledToFit().stickerShadow()
             }
+            .padding(.vertical, 28)
+            .background(.white))
+            renderer.scale = min(2, 9000 / max(1, CGFloat(images.count + 11) / 12 * 890))
+            renderer.isOpaque = true
+            sheet = renderer.uiImage
             data = sheet?.pngData()
         }
     }
@@ -1257,6 +1409,7 @@ private struct PoserSettings: View {
     @EnvironmentObject private var profile: UserProfileStore
     @EnvironmentObject private var inspiration: InspirationStore
     @EnvironmentObject private var likes: ReferenceLikeStore
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("poser.appearance") private var appearance = "system"
     @AppStorage("poser.autoSave") private var autoSave = false
     @AppStorage("poser.recentSearches") private var recent = Data()
@@ -1267,70 +1420,71 @@ private struct PoserSettings: View {
     private var storage: String { ByteCountFormatter.string(fromByteCount: store.storageSize(), countStyle: .file) }
 
     var body: some View {
-        List {
-            Section {
-                Toggle("Also save shots to Photos", isOn: $autoSave)
-                Picker("Appearance", selection: $appearance) {
-                    Text("System").tag("system")
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
-                }
-                .pickerStyle(.navigationLink)
-            } header: { heading("General") }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Settings").font(.poser(34, .bold)).tracking(-0.7)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 14)
+                heading("General").padding(.top, 22)
+                row { Toggle("Also save shots to Photos", isOn: $autoSave).tint(.poserBlue) }
+                Menu {
+                    Picker("Appearance", selection: $appearance) {
+                        Text("System").tag("system")
+                        Text("Light").tag("light")
+                        Text("Dark").tag("dark")
+                    }
+                } label: { link("Appearance", value: appearance.capitalized) }
 
-            Section {
+                heading("Your stuff").padding(.top, 22)
                 NavigationLink {
                     SettingsText(title: "Shots on this phone",
                                  text: "\(storage) used by your shots and their pose references. Manage individual takes in Shots.")
-                } label: {
-                    LabeledContent("Shots on this phone", value: storage)
+                } label: { link("Shots on this phone", value: storage) }
+                Button { confirming = true } label: {
+                    row { Text("Delete everything").foregroundStyle(Color.poserDelete); Spacer() }
                 }
-                Button("Delete everything", role: .destructive) { confirming = true }
-                    .foregroundStyle(Color.poserDelete)
-            } header: {
-                heading("Your stuff")
-            } footer: {
                 Text("Your shots and saved poses stay on this phone. There is no account.")
-                    .font(.poser(15)).foregroundStyle(Color.poserSecondary)
-            }
+                    .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
+                    .padding(.top, 10)
 
-            Section {
-                NavigationLink("How Poser works") {
+                heading("Help").padding(.top, 22)
+                NavigationLink {
                     SettingsText(title: "How Poser works",
                                  text: "Pick a pose or scan a place for ideas. Line up the photo with the pose you chose, then take as many shots as you like. In Shots, pick a best take for each pose and share it as a photo or a sticker.")
-                }
+                } label: { link("How Poser works") }
                 if let feedback = URL(string: "https://github.com/Neal-Kotval/Poser/issues/new") {
-                    Link(destination: feedback) {
-                        HStack {
-                            Text("Send feedback").foregroundStyle(Color.poserInk)
-                            Spacer()
-                            Image(systemName: "arrow.up.right").foregroundStyle(Color.poserSecondary)
-                        }
-                    }
+                    Link(destination: feedback) { link("Send feedback") }
                 }
-                NavigationLink("Privacy policy") {
+                NavigationLink {
                     SettingsText(title: "Privacy policy",
                                  text: "Poser keeps your shots, saved poses, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.")
-                }
-            } header: { heading("Help") }
+                } label: { link("Privacy policy") }
 
-            VStack(spacing: 0) {
-                Image("nap").resizable().scaledToFit().frame(width: 92, height: 80)
-                    .accessibilityHidden(true)
-                Text("Poser \(version)").font(.poser(13)).foregroundStyle(Color.poserSecondary)
+                VStack(spacing: 2) {
+                    Image("nap").resizable().scaledToFit().stickerShadow().frame(height: 84)
+                        .accessibilityHidden(true)
+                    Text("Poser \(version)").font(.poser(13)).foregroundStyle(Color.poserSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 20)
             }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+            .frame(maxWidth: 650)
             .frame(maxWidth: .infinity)
-            .listRowSeparator(.hidden)
-            .padding(.vertical, 8)
         }
-        .font(.poser(17))
-        .tint(.poserBlue)
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .font(.poser(17, .medium))
         .background(Color.poserPage)
         .foregroundStyle(Color.poserInk)
-        .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.large)
+        .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
+            ReviewCircle("Back", symbol: "back") { dismiss() }
+                .padding(.leading, 16)
+                .padding(.top, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.poserPage)
+        }
+        .navigationBarHidden(true)
         .alert("Delete everything?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive, action: clear)
@@ -1346,7 +1500,24 @@ private struct PoserSettings: View {
 
     private func heading(_ title: String) -> some View {
         Text(title).font(.poser(20, .semibold)).foregroundStyle(Color.poserInk)
-            .textCase(nil).accessibilityAddTraits(.isHeader)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(@ViewBuilder _ content: () -> some View) -> some View {
+        HStack(spacing: 6, content: content)
+            .frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
+            .overlay(alignment: .bottom) { Color.poserLine.frame(height: 1).offset(y: 1) }
+            .padding(.bottom, 1)
+            .contentShape(Rectangle())
+    }
+
+    private func link(_ title: String, value: String? = nil) -> some View {
+        row {
+            Text(title)
+            Spacer()
+            if let value { Text(value).font(.poser(17)).foregroundStyle(Color.poserSecondary) }
+            Icon(name: "next", size: 18).foregroundStyle(Color(white: 0.56))
+        }
     }
 
     private func clear() {
@@ -1376,5 +1547,6 @@ private struct SettingsText: View {
         .background(Color.poserPage)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(false)
     }
 }
