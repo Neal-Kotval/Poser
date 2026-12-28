@@ -3,11 +3,16 @@
 <!-- impeccable:design-map -->
 Full: .impeccable/design-full.md (read a section when you need its detail)
 
+This is the target for the redesign. The app code still uses the old look until it is rebuilt. Mockups: `docs/redesign-mockup.png` and the other `docs/*-mockup.png` files. App icon: `docs/app-icon/`.
+
+## Idea
+Clean app, playful cutouts. Only stickers with a white edge are playful: people cut out of photos, plus our own blue graphics, a pigeon and one object per place. Everything around them is plain white, simple type and one family of blues.
+
 ## Colors
-Warm neutral canvas in light and dark (`Palette.background` `#F2F2F0` / `#1B1A19`), `Palette.surface` and `Palette.elevated` for grouping, `Palette.border` at 12% of the text color, and three monochrome text levels. Dark is the default; the live camera is always dark. Full table in `.impeccable/design-full.md`, source in `Poser/Design.swift`.
+Blue `#2F4DFF` (pose figure, main buttons, selected, ready), Sky `#1FB6FF` (the one body part to fix), Ice `#D6E4FF` (soft glow), Ink `#10142B` (text), Slate `#5F6578` (secondary text), Mist `#F1F2F5` (quiet buttons), White (background, cutout edge).
 
 ## Typography
-`PoserType` semantic SwiftUI roles (SF Rounded for wordmark/titles, SF Pro for body/supporting/captions) with Dynamic Type support. Full guidance in `.impeccable/design-full.md`.
+Instrument Sans everywhere, bundled with the app and scaled with Dynamic Type. No text stickers, no heavy display weights.
 
 ## Components
-`poserGlass` (native Liquid Glass with Reduce Transparency fallback), `PhotoTagPills`, floating bottom glass nav, Home `For you | Saved`, and Profile `Shots | Poses | Progress`. Full specs in `.impeccable/design-full.md`.
+Cutout sticker, pigeon and place objects, pop-out photo card, tall camera frame, pose figure, shutter, tab bar. Full specs in `.impeccable/design-full.md`.

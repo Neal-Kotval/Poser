@@ -1,64 +1,113 @@
-# Poser design system
+# Poser design system, full
 
-Poser is a camera-first photography tool. The live image or a reference photo is the visual focus; controls stay quiet until they help someone take the next shot. The interface pairs a warm neutral, photo-focused canvas with native Liquid Glass controls, continuous rounded corners, and floating navigation.
+Target for the redesign, approved direction from the mockups in `docs/redesign-mockup.png`. Sizes are points on a 390 x 844 screen.
+
+## Principles
+1. **Photos bring the color.** The interface stays white, ink and blue.
+2. **One playful thing.** Stickers with a white edge: people cut out of photos, and our own graphics. Never text, buttons, icons or labels. At most one or two graphics per screen.
+3. **The figure lives on photos.** It appears only when lining up a shot. Never as a mascot, coach or decoration, and never in the scanner.
+4. **No big empty areas.** Photos fill the space. Controls sit in one slim row.
+5. **One instruction at a time.** Short, plain, and clear about who moves.
 
 ## Colors
+| Name | Hex | Use |
+| --- | --- | --- |
+| Blue | `#2F4DFF` | Pose figure, main buttons, selected tab and place, shutter when matched |
+| Sky | `#1FB6FF` | The one body part that still has to move. Never text on white (too little contrast) |
+| Ice | `#D6E4FF` | Ring around the matched shutter, soft highlights |
+| Ink | `#10142B` | Text, shutter ring |
+| Slate | `#5F6578` | Secondary text, unselected tabs |
+| Mist | `#F1F2F5` | Round buttons on white |
+| White | `#FFFFFF` | Background, cutout edge |
 
-Light and dark values live in `Poser/Design.swift`. Dark is the default, Profile has a light/dark button (`poser.darkLook`), and the live camera is always dark.
+Buttons over photos are Ink at 55% with white icons. No large blocks of color, gradients or background patterns.
 
-| Role | Swift token | Light | Dark | Use |
-| --- | --- | --- | --- | --- |
-| Background | `Palette.background` | `#F2F2F0` | `#1B1A19` | Main app backdrop |
-| Surface | `Palette.surface` | `#FFFFFF` | `#292725` | Grouped actions and guidance |
-| Elevated | `Palette.elevated` | `#F0EDE8` | `#33302D` | Raised controls |
-| Border | `Palette.border` | Primary text at 12% | Primary text at 12% | Quiet separation only where needed |
-| Primary text | `Palette.primaryText` | `#1A1A1A` | `#F3EFE9` | Titles and actions |
-| Secondary text | `Palette.secondaryText` | `#696967` | `#C4BEB6` | Supporting copy |
-| Tertiary text | `Palette.tertiaryText` | `#8A8A8A` | `#9C968F` | Low-emphasis metadata |
-
-Primary actions fill with `primaryText` and use `background` for their label, so they invert between light and dark. Text and glass placed directly on photos stay white on dark.
+Color never carries a state alone. A part to fix is also named in the instruction, and a match also changes the text and draws the outline.
 
 ## Typography
+Instrument Sans (SIL Open Font License, include the license file when bundling). Every style scales with Dynamic Type.
 
-`PoserType` contains the wordmark, title, body, action, supporting, and caption roles. Use semantic SwiftUI font styles for content so Dynamic Type can scale. Keep the wordmark as the only strongly styled text treatment. Use SF Symbols for simple controls and avoid adding ornament to photo surfaces.
+| Role | Size | Weight |
+| --- | --- | --- |
+| Screen title | 34 | Bold |
+| Pose title | 28 | Bold |
+| Camera instruction | 22 | Semibold |
+| Section title | 20 | Semibold |
+| Body, buttons, places | 17 | Regular, Semibold, Medium |
+| Captions, pose names | 15 | Regular or Medium |
+| Small button labels | 13 | Medium |
+| Tab labels | 11 | Medium |
 
-## Spacing & Layout
+Titles use about -2% letter spacing. Sentence case everywhere.
 
-`PoserSpace` follows a 4-point rhythm: 4, 8, 12, 16, 24, and 32 points. `PoserRadius` uses 22-point controls, 28-point grouped surfaces, and 24-point photo corners. Category chips and floating navigation use capsule shapes. Selection tiles use a 1:1 crop; Home `For you` posts use near-full-bleed 4:5 portrait cards (6-point side inset, 24-point continuous rounded corners) with a compact header above (setting/pose tags and the pose count) and a bottom overlay bar (36-point Liquid Glass heart control at bottom-left and solid `Try pose` pill at bottom-right over a subtle bottom scrim). Tapping a photo or `Try pose` opens the guided shoot; double-tapping a photo likes it with a spring heart burst (fade-only when Reduce Motion is enabled). Liking fills and bounces the heart; there are no like counts. Like state persists locally by reference ID and survives page resets. Reduce Motion removes the symbol animation. Feed cards asynchronously load the original bundled image at its available resolution, using small thumbnails only as placeholders. The live camera remains edge-to-edge.
+## Shape and spacing
+- 20 side margin, 14 between cards.
+- Photo cards: 20 corner radius. Camera frame: 30 at the bottom corners.
+- Main button: 54 tall, full width, fully rounded.
+- Round buttons: 46. Every target is at least 44.
+- Shadows only under cutouts and controls that sit on photos.
 
 ## Components
+**Cutout sticker.** Person cut out of a photo with an even white edge and a small soft shadow. If the cutout is poor, show the plain photo card instead.
 
-- `poserGlass`: native regular Liquid Glass for navigation, controls, and floating camera guidance. Uses an opaque backing when Reduce Transparency is enabled.
-- Keep content cards on solid system surfaces; glass belongs above content, not behind every photograph. The Home search expands as one continuous glass bubble, with a text field and category chips on the same surface. Chips use solid selection fills rather than separate glass layers. Search matches the title, setting, and pose. Category chips support multiple selections: places match any selected place, poses match any selected pose, and the two groups combine. Search text further narrows results. Tapping a selected chip removes it; All clears category selections. Collapsed search shows individually removable active filters.
-- `PhotoTagPills`: shared compact setting/pose overlays for For you and Choose your shots. Place inside the bottom-left of the rounded image; narrow tiles stack pills without truncation. Photo tags never intercept taps or replace the accessible photo label.
+**Pop-out card.** A rounded photo with the person's cutout rising out of the top. Used in Poses and for the best take in Shots.
 
-The bottom navigation is a floating glass capsule with Home, Camera, and Profile in swipe order. A rounded selection background identifies the current page. While typing in Home search, navigation fades out and page swipes pause. Navigation returns after keyboard dismissal completes; queries and categories stay selected. Category suggestions can remain open with the keyboard dismissed. The camera opens first. Home is the inspiration feed; the Camera tab holds active shot plans and captured-image review. On the camera screen, the shutter is the strongest control and live guidance appears only when a reference is loaded. It shows one instruction at a time: a large arrow with a short caption for camera and body moves, or a line of text for pose and light. The pose percentage beside it is for testing and will be hidden at release.
+**Camera frame.** Tall photo, 640 of 844, with controls below it so feet are never covered. Shots save at the same shape as the frame.
 
-The live camera pose outline supports dragging to reposition and pinching to resize, with double-tap to restore its original placement. While dragging, its edges and center magnetically align to the preview margins and centerlines, with cyan guide lines, a light haptic, and a wider release threshold to prevent jitter. Adjustments update the live guidance, persist for a retake, and reset for a new reference. A back arrow sits immediately before the reference thumbnail; tapping the thumbnail opens the larger reference preview. Outline gestures do not trigger page navigation.
+**Pose figure.** Smooth, faceless body: ball head, tube arms and legs, no hands or feet. Translucent Blue while lining up. Once most of the pose matches, the body fades to faint white and only the part to fix is Sky. Some photos give no usable body, so fall back to the photo reference alone.
 
-The compact + control in Your inspiration opens an ordered photo picker capped at 10 selections. Review opens before anything is saved. Tapping a preview toggles inclusion; Add N photos confirms and Cancel (or dismissing the sheet) saves nothing. One confirmed photo starts a shoot; multiple confirmed photos stay in the inspiration library. Original photo bytes retain camera metadata.
+**Shutter.** White circle with an Ink ring. It only ever takes photos. When matched it fills Blue with an Ice ring. It is never disabled.
 
-Saved inspiration supports long-press context menus for individual deletion. The section header’s Edit action enters selection mode with checkmarks, Select All, and a bulk Delete action. Deletion requires confirmation; Cancel preserves the selection, and Done exits selection mode. Horizontal scrolling within saved inspiration never changes pages.
+**Matched moment.** The background dims and a white outline snaps around the person. This is the one big moment. If the live cutout is too slow, show it right after the shot.
 
-## Accessibility
+**Tab bar.** Poses, Camera, Shots. Hidden during scanning and shooting.
 
-- Keep interactive areas at least 44 by 44 points; photo overlay pills are drawn 36 points tall inside a 44-point target.
-- Pair icons with readable labels or accessibility labels. Decorative symbols inside a labeled button are hidden from VoiceOver.
-- Preserve readable contrast on photos using regular glass for floating guidance and an opaque fallback for Reduce Transparency.
-- Constrain cropped image hit areas to their visible tiles. Gestures that start inside the search bubble stay there; page swipes start elsewhere. Expansion respects Reduce Motion.
-- Support Dynamic Type without truncating instructions. Avoid relying on color alone to signal a successful alignment or error.
-- Keep motion tied to a user action; respect Reduce Motion.
+## Graphics
+See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `docs/graphics/`.
+- **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
+- **Pigeon:** a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist (with camera) on the welcome screen, looking around while a scan runs, pecking when nothing matches, posing on empty Shots. Napping has no place yet.
+- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and beside each day in Shots. Umbrella and camera have no place yet.
+- **Empty Shots:** a sticker sheet with person-shaped blanks.
+- **Peel:** hold a cutout and its corner curls up, then send it as a sticker or save it. See `docs/peel-mockup.png`.
+- **App icon:** the tourist pigeon on Sky, in `docs/app-icon/`. Dark uses the same art on Ink. Tinted uses a flat gray version without the white edge.
 
-## Page navigation
+## Screens
+- **Scan:** the camera, one line, "Scan this place". Nothing drawn on the scene until the scan starts, then the pigeon looks around.
+- **Results:** the place on top, matching poses as large cutouts across the edge of the photo. Swipe for more.
+- **Poses:** place names, then a two-column wall of pop-out cards. Tapping a pose opens the camera directly, with no detail page.
+- **Camera:** close and save top left, pose cutout top right (tap to see it large), instruction below the photo, then takes, shutter and "Swap pose".
+- **Shots:** grouped by day, best take large, older shoots as a row of cutouts. No scores.
 
-Manual tab changes reset transient page state: Home search, filters, editing selection, and scroll position; the unsaved camera setup; and Profile presentation state. Saved references, completed shots, and profile data persist. Opening a reference is a separate programmatic transition that retains its shoot setup.
+## First time opening
+See `docs/onboarding-mockup.png`. No account and no tutorial.
+1. **Welcome:** a crowd of cutouts, "Copy a pose you like", one button.
+2. **Pick one to try:** six poses. Tapping one moves on. "Use my own photo" below, "Skip" goes to Poses.
+3. **Camera access:** the chosen pose, one reason, "Continue", then the iOS prompt.
+4. **Hand over:** "Hand your phone to whoever is shooting", then "Ready". Shown once.
+5. **Camera:** the normal camera with the pose loaded.
+6. **First shot:** the person as a cutout, "Take another", "Save to Photos". Shown once. Photos access is asked only on that tap.
 
-Page gestures begin within 28 points of an outside edge and move inward with clear horizontal intent. They must travel at least 28% of the page width (96-point minimum). Search and saved-photo controls include protected margins, and their horizontal scrolling never triggers a page turn. Bottom navigation remains available for direct switching.
+If camera access is refused: "The camera is off", "Open Settings", "Keep browsing poses". The chosen pose is kept, and Poses and Shots still work.
 
-For you ordering mixes setting/pose groups once per launch, penalizing recently shown tags and spreading category usage across the feed. Filtering preserves this session order. Every reference remains available; liking a card does not reorder the feed.
+## Looking through takes
+See `docs/takes-mockup.png`. Shots save to Shots automatically, so nothing here is about saving.
+- **Take:** tall photo, close and grid top left, pose cutout top right, strip of takes, then delete, "Pick as best" and share. Swipe the photo or the strip.
+- **Suggestion:** "Closest to the pose" under the closest take only. No score. The person still chooses.
+- **Best take:** the white edge snaps around the person. That cutout is used in Shots. Until one is picked, Shots uses the closest take.
+- **Clear the rest:** the grid selects by tap or drag, then "Delete 5 takes". No confirmation, an "Undo" bar instead. With four or fewer takes, two columns.
 
-Home uses a sticky translucent top bar (`poser` wordmark leading, centered Liquid Glass `For you | Saved` segmented pill, and a trailing 44-point Liquid Glass Search toggle on `For you` or `+` photo-import picker on `Saved`). In `For you`, a horizontal quick-filter chip rail sits directly above the full-bleed 4:5 feed; expanding Search reveals the Liquid Glass search bubble with text input and multi-select category chips. Switching to `Saved` opens an edge-to-edge 3-column 3:4 portrait grid (2-point spacing) with saved count, bulk Edit/Delete selection, long-press deletion, and an empty-state import CTA.
+## Using your own photo
+See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
+- **Found:** the white edge snaps around the person, "Got the pose", "Use this pose".
+- **Top half only:** says so, and still lets you copy the head and arms. Live coaching on half a body is untested.
+- **No one there:** "Choose another photo", or "Find poses for this place", which scans the photo.
+- **More than one person:** outline everyone, "Tap the person to copy". Not drawn yet.
+- **Several at once:** no review page. They land in "Yours" with a count and "Undo". "Yours" also holds poses bookmarked in the camera.
 
-Profile follows an Instagram-inspired header rhythm (84-point avatar with optional white streak ring, 3-column monospaced stats for Shots, Best match, and Poses tried, rounded display name with streak chip and bio, and equal-width 44-point Liquid Glass `Edit profile` and `Share profile` buttons beside a light/dark button) above a full-width `Shots | Poses | Progress` tab bar with a matched-geometry underline indicator. `Shots` and `Poses` use edge-to-edge 3-column 3:4 portrait grids (2-point spacing, matching Home `Saved`); `Shots` tiles keep full focus on the photo with a subtle bottom-right match score badge and a top-right pin on the best shot, opening an expanded single-post view with a translucent Liquid Glass `Post` bar and near-full-bleed side-by-side `REFERENCE` / `MY SHOT` cards. `Progress` groups streak and average match into a unified surface above the Match trend chart and Milestones grid.
+## Access and motion
+Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead of snapping under Reduce Motion.
 
-The live camera keeps the reference thumbnail without a recipe title beside it. Tapping the thumbnail opens an uncropped, large reference-photo sheet with a close control and swipe dismissal. The grid control has a compact 32-point visual surface inside a 44-point tap target. Closing the reference sheet retains the current shoot.
+## Not decided yet
+- Dark mode. The mockups are light only and the current app supports both.
+- Whether the tab bar uses native Liquid Glass.
+- Error screens.

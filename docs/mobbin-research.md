@@ -1,0 +1,29 @@
+# Mobbin research for the redesign
+
+Patterns from Mobbin screens and flows that shaped the design in [DESIGN.md](../DESIGN.md). They show what other apps do, not how well it works. Most camera screens on Mobbin are blank or black, so they say little about reading text over a real scene.
+
+| Pattern | Seen in | What Poser does |
+| --- | --- | --- |
+| Shutter is a white circle at the bottom center, latest photo on the left | [Halide](https://mobbin.com/screens/93d24a40-90e8-4ee9-9b09-ca6d72f12574), [Ladder](https://mobbin.com/screens/3fab5f49-4270-4ef5-b4a7-151f391e851c), [Locket](https://mobbin.com/flows/a16e33e2-501a-4c26-ac00-ab960e345040) | Shutter only takes photos. Takes pile up on the left. |
+| Scanning has its own label or icon | [Microsoft Copilot](https://mobbin.com/flows/5c388a7c-2ca9-4bde-842c-cc31e5610f50) | "Scan this place" is a labeled button. |
+| One short instruction | [Wise](https://mobbin.com/screens/cf99a035-93e4-405a-b110-1e7ed1d205b9), [Messenger](https://mobbin.com/screens/6831b0e5-4f32-4772-a3f7-18c7b2ece2c8), [Airbnb](https://mobbin.com/screens/29a387c7-4809-4039-abdf-7b77aa649501) | One line below the photo. |
+| Competing messages get confusing | [MoonPay](https://mobbin.com/screens/0b529724-9dc3-45c1-971f-c94123dfa0e2), [pliability](https://mobbin.com/screens/df180f34-d2f5-4f02-9fad-3e3921b0da70) | Never show two instructions. |
+| Reference stays over the camera | [Snapchat](https://mobbin.com/screens/2f0b2071-f229-4edd-a58f-f13d28abbe41) | Pose cutout stays top right. |
+| Scan results keep the scene visible | [Pinterest](https://mobbin.com/screens/f9d28f9e-35f4-45c3-8817-81471c56100c), [Google Lens](https://mobbin.com/screens/80ae9c7a-f97f-4389-b510-8e62090d9f3c), [Etsy](https://mobbin.com/screens/c0d47621-e05b-4805-9f92-274e2b756aae) | Place on top, poses below. |
+| No match offers another route | [Amazon](https://mobbin.com/flows/987ee67f-f264-4ee7-9492-5a60ca52e175) | Offer scan again and browse all. |
+| Comparing two versions | [Photoroom](https://mobbin.com/screens/c81968f1-67c1-4652-bd13-bf8595e8605c), [Google Arts & Culture](https://mobbin.com/screens/379dc3f4-fcff-4a8a-a4cb-3e5a3356dfce) | Tried as a pose detail page and dropped. Could still help when reviewing a take. |
+| Library grouped by date or event | [Lapse](https://mobbin.com/screens/a4a476e4-2036-4563-b2ab-724f97076d36), [Locket](https://mobbin.com/screens/cfede557-6ade-4aa1-9053-cf2417e64121) | Shots grouped by day. |
+| Retake or Use Photo step slows shooting | [Journal](https://mobbin.com/flows/b766c20e-1c16-4e79-a456-6a7c737fef79), [Google Drive](https://mobbin.com/flows/a82d529f-cccc-423b-bf1c-aa391ac41882) | Keep the camera open after each shot. |
+| Denied permission needs a way forward | [PlayStation](https://mobbin.com/screens/b27fac9f-381a-46f3-b761-47922ba43290) | Poses and Shots still work without the camera. |
+
+## Onboarding
+
+Welcome, pick a pose, camera access, hand the phone over, shoot. The welcome and hand-over screens are confirmed.
+
+| Seen in | What it does | For Poser |
+|---|---|---|
+| [Photoroom](https://mobbin.com/flows/80139c78-5c46-460c-96e2-8f0d9f576f57) | Has you do the real thing on your photo or a sample during onboarding | Pick a real pose and shoot it, or use your own photo |
+| [Kino](https://mobbin.com/flows/b32a3d13-e52d-48e6-8254-7be1bb85b237) | Offers a skippable tour on top of the camera | Skip the tour, let the instruction line teach |
+| [(Not Boring) Camera](https://mobbin.com/flows/1d328006-8692-4556-a642-f60fab639b3d) | Asks for camera, library and location together at the start | Ask for each one only when it is needed |
+| [Klarna](https://mobbin.com/screens/e79dc9e0-830c-460d-bd79-1e1fc419ab4c) | Gives one reason for the camera, plus an existing photo as a way around it | One reason, and Poses still works without the camera |
+| [Uber Eats](https://mobbin.com/screens/2c417675-e45f-4034-b291-900cef71d6bd) | Picks tastes from cutouts on white, with a skip | Same simple layout, but one pick that gets used right away |

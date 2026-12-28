@@ -30,18 +30,18 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 - Bundled catalog of 816 curated solo Instagram-style Pinterest reference photos (`ReferenceCatalog`) with setting and pose tags, local text search, and scene matching.
 - Photo library import (up to 10 photos with review sheet) into a local inspiration library (`InspirationStore`) with edit/bulk-delete support.
 - Live camera with an adjustable pose outline (drag/pinch/snap), coach arrows, and thirds grid, then a side-by-side comparison with a pose score, up to three tips, and one optional finishing tip (iOS 27 with Apple Intelligence).
-- Must preserve the Liquid Glass design language in light and dark, Dynamic Type, Reduce Motion, Reduce Transparency fallbacks, and 44pt minimum touch targets.
+- Must support Dynamic Type, Reduce Motion, Reduce Transparency fallbacks, and 44pt minimum touch targets. Dark mode for the redesign is not decided yet.
 - Reference asset rights are unverified (development-only bundled Pinterest references). Do not invent creator names or engagement numbers.
 
 ## Brand Commitments
 
 - Name: **Poser**
-- Visual language: Photo-focused warm neutral canvas in light and dark, paired with native Liquid Glass controls, continuous rounded corners, SF Rounded display/titles, SF Pro body, monochrome contrast, and floating bottom glass capsule navigation (documented in `DESIGN.md`).
+- Visual language: Clean white interface, Instrument Sans, one family of blues, and stickers with a white edge as the only decoration: people cut out of photos, plus our own pigeon and place objects. This is the redesign target, documented in `DESIGN.md`. The current code still uses the older neutral and Liquid Glass look.
 - UX ergonomics: Draw structural inspiration from Instagram and BeReal (e.g., full-bleed vertical feed, edge-to-edge photo grids) while staying true to Poser's personal photography tool identity.
 
 ## Evidence on Hand
 
-- `DESIGN.md` and `Poser/Design.swift`: established design tokens and Liquid Glass components.
+- `DESIGN.md`: redesign target. `Poser/Design.swift`: tokens and components the current code uses.
 - `Poser/PinterestLibrary/`: 816 bundled reference photos + `catalog.json`.
 - `Poser/HomeView.swift`, `Poser/Camera.swift`, `Poser/ProfileView.swift`: full working SwiftUI implementation.
 - No live social backend, user accounts, or real engagement metrics exist.
