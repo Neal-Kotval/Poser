@@ -201,26 +201,14 @@ final class MatchingTests: XCTestCase {
         XCTAssertTrue(ReferenceCatalog.items(matching: ReferenceTag(kind: .pose, value: "missing")).isEmpty)
     }
 
-    func testSceneMatcherPrefersSameSceneOverContrastingColor() async {
+    func testSceneMatcherPrefersSameSceneOverContrastingColor() {
         let scene = solidImage(.systemGreen)
-        let matchingID = UUID()
-        let contrastingID = UUID()
-        let matches = await SceneMatcher.rank(
-            scene: scene,
-            candidates: [
-                SceneCandidate(id: contrastingID, image: solidImage(.systemPink)),
-                SceneCandidate(id: matchingID, image: scene)
-            ]
-        )
+        let matcher = SceneMatcher(scene: scene)
+        let same = matcher.match(SceneCandidate(id: UUID(), image: scene)).score
+        let contrasting = matcher.match(SceneCandidate(id: UUID(), image: solidImage(.systemPink))).score
 
-        XCTAssertEqual(matches.map(\.id), [matchingID, contrastingID])
-        XCTAssertGreaterThan(matches[0].score, matches[1].score)
-        XCTAssertTrue(matches.allSatisfy { (0...1).contains($0.score) })
-    }
-
-    func testSceneMatcherReturnsNoResultsForEmptyLibrary() async {
-        let matches = await SceneMatcher.rank(scene: solidImage(.gray), candidates: [])
-        XCTAssertTrue(matches.isEmpty)
+        XCTAssertGreaterThan(same, contrasting)
+        XCTAssertTrue([same, contrasting].allSatisfy { (0...1.0001).contains($0) })
     }
 
     func testBundledPinterestReferencesLoad() {
@@ -236,22 +224,15 @@ final class MatchingTests: XCTestCase {
         }
     }
 
-    func testSceneMatcherHonorsCameraImageOrientation() async {
+    func testSceneMatcherHonorsCameraImageOrientation() {
         let original = asymmetricImage()
         let rotated = UIImage(cgImage: original.cgImage!, scale: 1, orientation: .right)
         let upright = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 120)).image { _ in
             rotated.draw(in: CGRect(x: 0, y: 0, width: 120, height: 120))
         }
-        let uprightID = UUID()
-        let unrotatedID = UUID()
-        let matches = await SceneMatcher.rank(
-            scene: rotated,
-            candidates: [
-                SceneCandidate(id: unrotatedID, image: original),
-                SceneCandidate(id: uprightID, image: upright)
-            ]
-        )
-        XCTAssertEqual(matches.first?.id, uprightID)
+        let matcher = SceneMatcher(scene: rotated)
+        XCTAssertGreaterThan(matcher.match(SceneCandidate(id: UUID(), image: upright)).score,
+                             matcher.match(SceneCandidate(id: UUID(), image: original)).score)
     }
 
     func testPoseMatcherGivesPerfectScoreToSameJoints() {

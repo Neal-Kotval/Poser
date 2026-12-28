@@ -110,3 +110,11 @@ This skips coverage quotas only; person confirmation, attribution, rights, uniqu
 ```
 
 Before release, evaluate 50 held-out surroundings photos: at least 80% should produce three feasible references in the first 12. Verify scan → browse → selection → pose guide → capture → comparison in airplane mode on a physical iPhone, including weak scenes, missing images, rescan/reset, and Dynamic Type. Target warm p95 scan-to-gallery latency below five seconds. These physical-device and relevance checks cannot be established with the one-photo sample catalog.
+
+## Scene labels
+
+Scene matching compares a scan with labels made ahead of time. Rerun this whenever photos in `Poser/PinterestLibrary` change:
+
+```sh
+swift Tools/ReferenceLibrary/scene_labels.swift Poser/PinterestLibrary
+```

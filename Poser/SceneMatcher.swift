@@ -11,65 +11,49 @@ struct SceneCandidate {
 struct SceneMatch: Identifiable {
     let id: UUID
     let score: Double
-    let explanation: String
 }
 
-/// Ranks locally saved inspiration against a camera scan. Vision compares broad
-/// image structure; a spatial color and light signature keeps matching useful
-/// when the feature-print model is unavailable (including some simulators).
-enum SceneMatcher {
-    static func rank(scene: UIImage, candidates: [SceneCandidate],
-                     allowFeaturePrints: Bool = true) async -> [SceneMatch] {
-        guard !candidates.isEmpty else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            let sceneSignature = SceneSignature(image: scene)
-            // Full Vision feature prints are too slow across a large bundled library.
-            let scenePrint = allowFeaturePrints && candidates.count <= 100 ? featurePrint(for: scene) : nil
-            return candidates.map { candidate in
-                let signature = SceneSignature(image: candidate.image)
-                let colorScore = sceneSignature.similarity(to: signature)
-                let printScore: Double?
-                if let scenePrint, let candidatePrint = featurePrint(for: candidate.image) {
-                    var distance: Float = 0
-                    if (try? scenePrint.computeDistance(&distance, to: candidatePrint)) != nil {
-                        printScore = 1 / (1 + Double(max(0, distance)))
-                    } else {
-                        printScore = nil
-                    }
-                } else {
-                    printScore = nil
-                }
-                let score = min(1, max(0, printScore.map { 0.55 * $0 + 0.45 * colorScore.total } ?? colorScore.total))
-                let explanation: String
-                if colorScore.light > 0.88 && colorScore.spatial > 0.7 {
-                    explanation = "Similar backdrop and light"
-                } else if colorScore.spatial > 0.75 {
-                    explanation = "Similar scene colors"
-                } else if colorScore.light > 0.88 {
-                    explanation = "Similar light level"
-                } else if printScore != nil {
-                    explanation = "Similar overall scene"
-                } else {
-                    explanation = "Closest available inspiration"
-                }
-                return SceneMatch(id: candidate.id, score: score, explanation: explanation)
-            }
-            .sorted { left, right in
-                if abs(left.score - right.score) < 0.0001 {
-                    return left.id.uuidString < right.id.uuidString
-                }
-                return left.score > right.score
-            }
-        }.value
+/// What Vision recognizes in a photo ("beach", "stairs", "foliage"), comparable between photos.
+struct SceneLabels {
+    private let weights: [String: Double]
+
+    init(_ confidences: [String: Double]) {
+        // The square root keeps one dominant label from hiding the smaller ones that describe the place.
+        let length = sqrt(confidences.values.reduce(0, +))
+        weights = length > 0 ? confidences.mapValues { sqrt($0) / length } : [:]
     }
 
-    private static func featurePrint(for image: UIImage) -> VNFeaturePrintObservation? {
-        guard let cgImage = image.cgImage else { return nil }
-        let request = VNGenerateImageFeaturePrintRequest()
-        request.imageCropAndScaleOption = .scaleFit
-        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: CGImagePropertyOrientation(image.imageOrientation))
-        guard (try? handler.perform([request])) != nil else { return nil }
-        return request.results?.first
+    init(image: UIImage) {
+        let request = VNClassifyImageRequest()
+        if let cgImage = image.cgImage {
+            try? VNImageRequestHandler(cgImage: cgImage, orientation: CGImagePropertyOrientation(image.imageOrientation))
+                .perform([request])
+        }
+        self.init(Dictionary((request.results ?? []).filter { $0.confidence > 0.01 }
+            .map { ($0.identifier, Double($0.confidence)) }, uniquingKeysWith: max))
+    }
+
+    func similarity(to other: SceneLabels) -> Double {
+        weights.reduce(0) { $0 + $1.value * (other.weights[$1.key] ?? 0) }
+    }
+}
+
+/// Ranks photos by how well they fit a scanned place: mostly the kind of place, then its light and color.
+/// When Vision can't label the scan (including some simulators), light and color decide alone.
+struct SceneMatcher {
+    static let placeWeight = 0.6
+    private let labels: SceneLabels
+    private let signature: SceneSignature
+
+    init(scene: UIImage) {
+        labels = SceneLabels(image: scene)
+        signature = SceneSignature(image: scene)
+    }
+
+    func match(_ candidate: SceneCandidate, labels candidateLabels: SceneLabels? = nil) -> SceneMatch {
+        let place = labels.similarity(to: candidateLabels ?? SceneLabels(image: candidate.image))
+        let look = signature.similarity(to: SceneSignature(image: candidate.image))
+        return SceneMatch(id: candidate.id, score: Self.placeWeight * place + (1 - Self.placeWeight) * look)
     }
 }
 
@@ -133,13 +117,13 @@ private struct SceneSignature {
         contrast = sqrt(max(0, lightSquared / Double(side * side) - meanLight * meanLight))
     }
 
-    func similarity(to other: SceneSignature) -> (total: Double, spatial: Double, light: Double) {
+    func similarity(to other: SceneSignature) -> Double {
         let tileDistances = zip(tiles, other.tiles).map { left, right in
             simd_length(left - right) / sqrt(3)
         }
         let spatial = max(0, 1 - tileDistances.reduce(0, +) / Double(max(tileDistances.count, 1)))
         let light = max(0, 1 - abs(meanLight - other.meanLight))
         let contrastScore = max(0, 1 - abs(contrast - other.contrast))
-        return (0.62 * spatial + 0.25 * light + 0.13 * contrastScore, spatial, light)
+        return 0.62 * spatial + 0.25 * light + 0.13 * contrastScore
     }
 }
