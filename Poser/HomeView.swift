@@ -96,6 +96,7 @@ struct HomeView: View {
     @State private var poseScore: Int?
     /// The running pose comparison for the captured shot; saving waits on it so the score is never dropped.
     @State private var comparisonTask: Task<Void, Never>?
+    @State private var referenceDetails: Task<PhotoDetails?, Never>?
     @State private var scannedScene: UIImage?
     @State private var sceneMatches: [SceneMatch] = []
     @State private var selectedMatches: Set<UUID> = []
@@ -1422,6 +1423,7 @@ struct HomeView: View {
         poseScore = nil
         withAnimation(.easeOut(duration: 0.32)) { showLiveCamera = false }
         comparisonTask = Task { await compare(image) }
+        Task { await addFinishingTip(for: image) }
     }
 
     private func applyAnalyzedReference(_ image: UIImage, imageData: Data?, requestID: UUID) async throws -> Bool {
@@ -1433,6 +1435,8 @@ struct HomeView: View {
         startingSetup = ReferenceStartingSetup(spec: result.shotSpec,
                                                faceDistanceMeters: result.faceDistanceMeters)
         selectedRecipe = result.recipe
+        referenceDetails?.cancel()
+        referenceDetails = Task { await PhotoDetails.read(image) }
         return true
     }
 
@@ -1722,6 +1726,15 @@ struct HomeView: View {
             return
         }
         comparisonNote = "Not enough matching arm and leg joints were visible to score this pose. Try a clearer full-body shot."
+    }
+
+    /// Runs apart from `compare` because it takes a second or two, and saving waits for `compare`.
+    private func addFinishingTip(for image: UIImage) async {
+        await comparisonTask?.value
+        guard capturedImage === image, !isSceneScan, let poseScore, poseScore >= 85,
+              let reference = await referenceDetails?.value, let shot = await PhotoDetails.read(image),
+              capturedImage === image, let tip = PhotoDetails.tip(reference: reference, shot: shot) else { return }
+        comparisonNote = [comparisonNote, tip].compactMap { $0 }.joined(separator: "\n")
     }
 
     private func reset(returnToCamera: Bool = true) {

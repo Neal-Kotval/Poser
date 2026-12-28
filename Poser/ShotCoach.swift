@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
+import UIKit
+import Vision
 
 /// Tips built only from Vision measurements. Runs offline and never sends a photo anywhere.
 enum LocalShotCoach {
@@ -130,30 +132,162 @@ enum LocalShotCoach {
     }
 }
 
-/// Apple's on-device language model. It only rewords measured tips; it never sees the photos.
-enum AppleShotCoach {
-    static func reword(_ tips: [String]) async throws -> String {
-        if case .unavailable(let reason) = SystemLanguageModel.default.availability {
-            throw CoachUnavailable(message(for: reason))
+/// Things the pose score can't show: gaze, a smile, what the hands are doing, and what they hold.
+/// Only includes details that were right often enough on test photos. Leaning and crossed arms were not.
+struct PhotoDetails {
+    enum Hands { case inPockets, onLapOrKnees, touchingFaceOrHair, other }
+    enum Prop: String { case phone, cup }
+
+    var looksAtCamera: Bool?
+    var smiling: Bool?
+    var hands: Hands?
+    var prop: Prop?
+    /// How close the nearest wrist is to where each hand position would put it, in torso lengths.
+    var wristGaps: [Hands: CGFloat] = [:]
+
+    /// The one detail most worth fixing, or nil when nothing clearly differs.
+    static func tip(reference: PhotoDetails, shot: PhotoDetails) -> String? {
+        if let prop = reference.prop {
+            if shot.prop != prop { return "Hold a \(prop.rawValue) like in the reference." }
+        } else if let current = shot.hands, current != reference.hands, !shot.mayAlreadyHave(reference.hands) {
+            switch reference.hands {
+            case .inPockets: return "Put a hand in your pocket like in the reference."
+            case .onLapOrKnees: return "Rest your hands on your lap or knees like in the reference."
+            case .touchingFaceOrHair: return "Bring a hand to your face or hair like in the reference."
+            case .other, nil: break
+            }
         }
-        let session = LanguageModelSession(instructions: """
-            You are a friendly photography coach. Reword the measured tips as one or two short sentences.
-            Keep every number and direction exactly as given. Never add advice that is not in the tips.
-            """)
-        return try await session.respond(to: tips.joined(separator: "\n")).content
+        if let target = reference.looksAtCamera, let current = shot.looksAtCamera, target != current {
+            return target ? "Look at the camera like in the reference." : "Look away from the camera like in the reference."
+        }
+        guard let target = reference.smiling, let current = shot.smiling, target != current else { return nil }
+        return target ? "Smile like in the reference." : "Relax your smile like in the reference."
     }
 
-    private static func message(for reason: SystemLanguageModel.Availability.UnavailableReason) -> String {
-        switch reason {
-        case .deviceNotEligible: "This device can't run Apple's on-device model."
-        case .appleIntelligenceNotEnabled: "Turn on Apple Intelligence in Settings to use this coach."
-        case .modelNotReady: "Apple's model is still downloading. Try again later."
-        @unknown default: "Apple's on-device model is unavailable."
+    /// The model sometimes misses a hand that is already in place, so a wrist close to it wins.
+    private func mayAlreadyHave(_ target: Hands?) -> Bool {
+        target.flatMap { wristGaps[$0] }.map { $0 < Self.wristGapLimit } ?? false
+    }
+
+    static let wristGapLimit: CGFloat = 0.4
+
+    /// Nil when the phone can't run the model (needs iOS 27 and Apple Intelligence) or it fails.
+    static func read(_ image: UIImage) async -> PhotoDetails? {
+        guard #available(iOS 27.0, *), case .available = SystemLanguageModel.default.availability,
+              let person = await Task.detached(operation: { croppedToPerson(image) }).value else { return nil }
+        let session = LanguageModelSession()
+        guard let seen = try? await session.respond(
+            to: Prompt {
+                "Describe the main person in this photo. Choose cannotTell when it is not clearly visible."
+                Attachment(person.crop)
+            },
+            generating: SeenDetails.self,
+            options: GenerationOptions(sampling: .greedy)
+        ).content else { return nil }
+        return PhotoDetails(seen, person: person)
+    }
+
+    fileprivate struct Person {
+        let crop: CGImage
+        let face: VNFaceObservation?
+        let wristGaps: [Hands: CGFloat]
+    }
+
+    private static func croppedToPerson(_ image: UIImage) -> Person? {
+        let scale = min(1, 1200 / max(image.size.width, image.size.height, 1))
+        let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let upright = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let cgImage = upright.cgImage else { return nil }
+        let request = VNDetectHumanRectanglesRequest()
+        let faces = VNDetectFaceRectanglesRequest()
+        let poses = VNDetectHumanBodyPoseRequest()
+        try? VNImageRequestHandler(cgImage: cgImage).perform([request, faces, poses])
+        guard let box = request.results?.map(\.boundingBox).max(by: { $0.width * $0.height < $1.width * $1.height }) else {
+            return nil
+        }
+        let person = CGRect(x: box.minX * size.width, y: (1 - box.maxY) * size.height,
+                            width: box.width * size.width, height: box.height * size.height)
+        let inset = -0.12 * max(person.width, person.height)
+        guard let crop = cgImage.cropping(to: person.insetBy(dx: inset, dy: inset).integral
+            .intersection(CGRect(origin: .zero, size: size))) else { return nil }
+        let face = faces.results?.filter { box.contains(CGPoint(x: $0.boundingBox.midX, y: $0.boundingBox.midY)) }
+            .max { $0.boundingBox.width < $1.boundingBox.width }
+        let gaps = (poses.results ?? []).compactMap { pose -> [Hands: CGFloat]? in
+            guard let neck = try? pose.recognizedPoint(.neck), neck.confidence > 0.3, box.contains(neck.location) else { return nil }
+            return wristGaps(in: pose, size: size)
+        }.first
+        return Person(crop: crop, face: face, wristGaps: gaps ?? [:])
+    }
+
+    private static func wristGaps(in pose: VNHumanBodyPoseObservation, size: CGSize) -> [Hands: CGFloat] {
+        func points(_ joints: [VNHumanBodyPoseObservation.JointName]) -> [CGPoint] {
+            joints.compactMap { try? pose.recognizedPoint($0) }.filter { $0.confidence > 0.3 }
+                .map { CGPoint(x: $0.location.x * size.width, y: $0.location.y * size.height) }
+        }
+        guard let neck = points([.neck]).first, let root = points([.root]).first else { return [:] }
+        let torso = max(hypot(neck.x - root.x, neck.y - root.y), 1)
+        let wrists = points([.leftWrist, .rightWrist])
+        func gap(_ joints: [VNHumanBodyPoseObservation.JointName]) -> CGFloat? {
+            let targets = points(joints)
+            return wrists.flatMap { wrist in targets.map { hypot(wrist.x - $0.x, wrist.y - $0.y) / torso } }.min()
+        }
+        var gaps: [Hands: CGFloat] = [:]
+        gaps[.touchingFaceOrHair] = gap([.nose, .leftEye, .rightEye, .leftEar, .rightEar])
+        gaps[.inPockets] = gap([.leftHip, .rightHip])
+        gaps[.onLapOrKnees] = gap([.leftKnee, .rightKnee, .leftHip, .rightHip])
+        return gaps
+    }
+}
+
+private extension PhotoDetails {
+    init(_ seen: SeenDetails, person: Person) {
+        wristGaps = person.wristGaps
+        if let face = person.face, let yaw = face.yaw.map({ abs($0.doubleValue) }) {
+            // Eyes can still meet the camera from a half-turned head, so only a clear turn or drop counts as away.
+            if seen.gaze == .lookingAtCamera, yaw < 0.6 {
+                looksAtCamera = true
+            } else if yaw > 1 || (face.pitch?.doubleValue ?? 0) > 0.4 {
+                looksAtCamera = false
+            }
+        }
+        switch seen.mouth {
+        case .smiling: smiling = true
+        case .notSmiling: smiling = false
+        case .cannotTell: break
+        }
+        switch seen.hands {
+        case .inPockets: hands = .inPockets
+        case .onLapOrKnees: hands = .onLapOrKnees
+        case .touchingFaceOrHair: hands = .touchingFaceOrHair
+        case .cannotTell: break
+        default: hands = .other
+        }
+        guard seen.hands == .holdingObject || seen.hands == .touchingFaceOrHair else { return }
+        switch seen.prop {
+        case .phone: prop = .phone
+        case .cup: prop = .cup
+        default: break
         }
     }
 }
 
-struct CoachUnavailable: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
+/// The model picks from every option, including ones no tip uses, so it isn't pushed into a wrong answer.
+@Generable
+private struct SeenDetails {
+    @Generable enum Gaze { case lookingAtCamera, lookingDown, lookingAway, cannotTell }
+    @Generable enum Mouth { case smiling, notSmiling, cannotTell }
+    @Generable enum Hands {
+        case inPockets, atSides, holdingObject, touchingFaceOrHair, onHips, crossedArms
+        case onLapOrKnees, onRailingWallOrGround, raisedOrStretchedOut, cannotTell
+    }
+    @Generable enum Prop { case phone, cup, book, flowers, camera, bag, other, none }
+
+    @Guide(description: "Where the main person is looking") var gaze: Gaze
+    @Guide(description: "The main person's mouth") var mouth: Mouth
+    @Guide(description: "What the main person's hands are doing") var hands: Hands
+    @Guide(description: "The object in the main person's hand") var prop: Prop
 }

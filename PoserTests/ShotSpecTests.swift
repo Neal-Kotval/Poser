@@ -322,4 +322,36 @@ final class ShotSpecTests: XCTestCase {
             SIMD4(position.x, position.y, position.z, 1)
         ))
     }
+
+    func testFinishingTipNamesTheDetailThatDiffers() {
+        let coffee = PhotoDetails(smiling: true, hands: .touchingFaceOrHair, prop: .cup)
+        let pockets = PhotoDetails(smiling: false, hands: .inPockets)
+        let smile = PhotoDetails(smiling: true, hands: .inPockets)
+        XCTAssertEqual(PhotoDetails.tip(reference: coffee, shot: pockets), "Hold a cup like in the reference.")
+        XCTAssertEqual(PhotoDetails.tip(reference: pockets, shot: coffee), "Put a hand in your pocket like in the reference.")
+        XCTAssertEqual(PhotoDetails.tip(reference: smile, shot: pockets), "Smile like in the reference.")
+        XCTAssertEqual(PhotoDetails.tip(reference: pockets, shot: smile), "Relax your smile like in the reference.")
+    }
+
+    func testFinishingTipStaysQuietWhenUnsureOrMatching() {
+        let pockets = PhotoDetails(smiling: false, hands: .inPockets)
+        XCTAssertNil(PhotoDetails.tip(reference: pockets, shot: pockets))
+        XCTAssertNil(PhotoDetails.tip(reference: pockets, shot: PhotoDetails()))
+        XCTAssertNil(PhotoDetails.tip(reference: PhotoDetails(), shot: pockets))
+        XCTAssertNil(PhotoDetails.tip(reference: PhotoDetails(hands: .other), shot: pockets))
+    }
+
+    func testFinishingTipCorrectsGazeOnlyWhenBothAreClear() {
+        let camera = PhotoDetails(looksAtCamera: true)
+        let away = PhotoDetails(looksAtCamera: false)
+        XCTAssertEqual(PhotoDetails.tip(reference: camera, shot: away), "Look at the camera like in the reference.")
+        XCTAssertEqual(PhotoDetails.tip(reference: away, shot: camera), "Look away from the camera like in the reference.")
+        XCTAssertNil(PhotoDetails.tip(reference: camera, shot: PhotoDetails()))
+    }
+
+    func testHandTipStaysQuietWhenTheWristIsAlreadyThere() {
+        let pockets = PhotoDetails(hands: .inPockets)
+        XCTAssertNil(PhotoDetails.tip(reference: pockets, shot: PhotoDetails(hands: .other, wristGaps: [.inPockets: 0.2])))
+        XCTAssertNotNil(PhotoDetails.tip(reference: pockets, shot: PhotoDetails(hands: .other, wristGaps: [.inPockets: 0.9])))
+    }
 }
