@@ -122,7 +122,8 @@ enum ReferenceCatalog {
         let pose: String?
     }
 
-    static let items: [ReferenceAsset] = {
+    /// Every bundled photo, so ones people already saved or used still open.
+    static let everything: [ReferenceAsset] = {
         guard let url = Bundle.main.url(forResource: "catalog", withExtension: "json", subdirectory: "PinterestLibrary"),
               let data = try? Data(contentsOf: url),
               let library = try? JSONDecoder().decode(Library.self, from: data) else { return [] }
@@ -140,8 +141,11 @@ enum ReferenceCatalog {
         }
     }()
 
-    private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-    static let byPin = Dictionary(uniqueKeysWithValues: items.map { (String($0.assetName.dropFirst(4)), $0) })
+    /// The poses worth suggesting. Photos where the person is too small to cut out are hard to copy, too.
+    static let items = everything.filter { BundledStickers.frames[$0.assetName] != nil }
+
+    private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: everything.map { ($0.id, $0) })
+    static let byPin = Dictionary(uniqueKeysWithValues: everything.map { (String($0.assetName.dropFirst(4)), $0) })
 
     static func asset(id: UUID) -> ReferenceAsset? {
         itemsByID[id]

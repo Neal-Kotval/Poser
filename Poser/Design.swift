@@ -1,5 +1,6 @@
 import CoreImage
 import SwiftUI
+import Vision
 
 struct PoseChoice: Identifiable {
     let id: UUID
@@ -55,7 +56,6 @@ struct Sticker {
     let image: UIImage
     let frame: CGRect
     let source: CGSize
-    let photo: UIImage?
 }
 
 struct Icon: View {
@@ -77,7 +77,7 @@ extension View {
     func stickerShadow() -> some View { shadow(color: .black.opacity(0.32), radius: 2.5, y: 3) }
 }
 
-private enum BundledStickers {
+enum BundledStickers {
     static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.totalCostLimit = 96 * 1024 * 1024
@@ -93,7 +93,7 @@ private enum BundledStickers {
 extension ReferenceAsset {
     /// Cut out ahead of time by Tools/ReferenceLibrary/stickers.swift, so it shows without any work on the phone.
     var sticker: Sticker? {
-        guard let box = BundledStickers.frames[assetName], box.count == 4 else { return nil }
+        guard let box = BundledStickers.frames[assetName], box.count >= 4 else { return nil }
         let key = assetName as NSString
         let image: UIImage
         if let cached = BundledStickers.cache.object(forKey: key) {
@@ -107,7 +107,79 @@ extension ReferenceAsset {
         let source = CGSize(width: image.size.width / box[2], height: image.size.height / box[3])
         return Sticker(image: image, frame: CGRect(x: box[0] * source.width, y: box[1] * source.height,
                                                    width: image.size.width, height: image.size.height),
-                       source: source, photo: nil)
+                       source: source)
+    }
+}
+
+extension ReferenceAsset {
+    /// The person is tall enough in the original photo to look crisp on a card.
+    var isSharp: Bool { (BundledStickers.frames[assetName]?.last ?? 0) >= 800 }
+}
+
+extension UIImage {
+    /// `CIImage(image:)` ignores the rotation a camera photo carries.
+    var uprightCIImage: CIImage? {
+        CIImage(image: self)?.oriented(CGImagePropertyOrientation(imageOrientation))
+    }
+}
+
+/// Cutouts of imported photos, saved next to each photo so they are only made once.
+enum ImportedStickers {
+    private struct Saved: Codable {
+        let box: [Double]
+        let image: Data
+    }
+
+    private final class Entry {
+        let sticker: Sticker
+        init(_ sticker: Sticker) { self.sticker = sticker }
+    }
+
+    private static let lock = NSLock()
+    private static let files = NSMapTable<UIImage, NSURL>.weakToStrongObjects()
+    private static let cache: NSCache<NSURL, Entry> = {
+        let cache = NSCache<NSURL, Entry>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    /// Connects a loaded photo to where its cutout is saved.
+    static func link(_ image: UIImage, to file: URL) {
+        lock.withLock { files.setObject(file as NSURL, forKey: image) }
+    }
+
+    static func file(for image: UIImage) -> URL? {
+        lock.withLock { files.object(forKey: image) as URL? }
+    }
+
+    static func sticker(for image: UIImage) -> Sticker? {
+        guard let file = file(for: image) else { return nil }
+        if let entry = cache.object(forKey: file as NSURL) { return entry.sticker }
+        guard let data = try? Data(contentsOf: file), let saved = try? PropertyListDecoder().decode(Saved.self, from: data),
+              saved.box.count == 4, saved.box[2] > 0, saved.box[3] > 0, let picture = UIImage(data: saved.image) else { return nil }
+        let cutout = picture.preparingForDisplay() ?? picture
+        let source = CGSize(width: cutout.size.width / saved.box[2], height: cutout.size.height / saved.box[3])
+        let sticker = Sticker(image: cutout, frame: CGRect(x: saved.box[0] * source.width, y: saved.box[1] * source.height,
+                                                           width: cutout.size.width, height: cutout.size.height), source: source)
+        remember(sticker, file)
+        return sticker
+    }
+
+    static func save(_ sticker: Sticker, for image: UIImage) {
+        guard let file = file(for: image) else { return }
+        remember(sticker, file)
+        let frame = sticker.frame, source = sticker.source
+        guard let picture = sticker.image.heicData() ?? sticker.image.pngData() else { return }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let saved = Saved(box: [frame.minX / source.width, frame.minY / source.height, frame.width / source.width, frame.height / source.height], image: picture)
+        try? encoder.encode(saved).write(to: file, options: .atomic)
+    }
+
+    static func forget(_ file: URL) { cache.removeObject(forKey: file as NSURL) }
+
+    private static func remember(_ sticker: Sticker, _ file: URL) {
+        cache.setObject(Entry(sticker), forKey: file as NSURL, cost: Int(sticker.frame.width * sticker.frame.height) * 4)
     }
 }
 
@@ -115,6 +187,7 @@ actor StickerRenderer {
     fileprivate static let shared = StickerRenderer()
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let cache = NSCache<UIImage, Entry>()
+    private var running: [URL: Task<Sticker?, Never>] = [:]
 
     private final class Entry {
         let sticker: Sticker?
@@ -126,28 +199,35 @@ actor StickerRenderer {
         cache.countLimit = 64
     }
 
-    static func sticker(from image: UIImage, full: (() -> UIImage?)? = nil) async -> UIImage? {
-        await shared.render(image, full: full)?.image
+    static func sticker(from image: UIImage) async -> UIImage? {
+        await shared.render(image)?.image
     }
 
-    fileprivate func render(_ image: UIImage, full: (() -> UIImage?)? = nil) -> Sticker? {
+    fileprivate func render(_ image: UIImage) async -> Sticker? {
         guard !Task.isCancelled else { return nil }
+        if let file = ImportedStickers.file(for: image) {
+            if let saved = ImportedStickers.sticker(for: image) { return saved }
+            if let task = running[file] { return await task.value }
+            let task = Task { await cutout(image) }
+            running[file] = task
+            let sticker = await task.value
+            running[file] = nil
+            if let sticker { ImportedStickers.save(sticker, for: image) }
+            return sticker
+        }
         if let entry = cache.object(forKey: image) { return entry.sticker }
-        let sticker = autoreleasepool { cutout(image, full: full) }
-        let cost = [image.cgImage, sticker?.image.cgImage, sticker?.photo?.cgImage].compactMap { $0 }.reduce(0) {
+        let sticker = await cutout(image)
+        let cost = [image.cgImage, sticker?.image.cgImage].compactMap { $0 }.reduce(0) {
             $0 + $1.bytesPerRow * $1.height
         }
         cache.setObject(Entry(sticker), forKey: image, cost: cost)
         return sticker
     }
 
-    private func cutout(_ preview: UIImage, full: (() -> UIImage?)?) -> Sticker? {
-        let sharp = full?()
-        guard let input = CIImage(image: sharp ?? preview, options: [.applyOrientationProperty: true]),
-              let result = StickerCutout.make(from: input, limit: sharp == nil ? 1200 : 900, context: context) else { return nil }
-        let backdrop = sharp == nil ? nil : context.createCGImage(result.photo, from: result.photo.extent)
-        return Sticker(image: UIImage(cgImage: result.image), frame: result.frame, source: result.photo.extent.size,
-                       photo: backdrop.map { UIImage(cgImage: $0) })
+    private func cutout(_ preview: UIImage) async -> Sticker? {
+        guard let input = preview.uprightCIImage,
+              let result = await StickerCutout.make(from: input, limit: 1200, context: context) else { return nil }
+        return Sticker(image: UIImage(cgImage: result.image), frame: result.frame, source: result.photo.extent.size)
     }
 }
 
@@ -155,11 +235,12 @@ struct StickerView: View {
     let image: UIImage
     var asset: ReferenceAsset?
     @State private var made: UIImage?
+    @State private var loaded: UIImage?
 
     var body: some View {
         Group {
-            if let sticker = asset?.sticker?.image ?? made {
-                Image(uiImage: sticker).resizable().scaledToFit().stickerShadow()
+            if let sticker = asset?.sticker?.image ?? made ?? ImportedStickers.sticker(for: image)?.image {
+                Image(uiImage: sticker).resizable().interpolation(.high).scaledToFit().stickerShadow()
             } else {
                 Image(uiImage: image).resizable().scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -168,26 +249,80 @@ struct StickerView: View {
         .transition(.opacity)
         .accessibilityHidden(true)
         .task(id: image) {
+            guard asset == nil, loaded !== image else { return }
             made = nil
-            guard asset == nil else { return }
+            let known = ImportedStickers.sticker(for: image) != nil
             let result = await StickerRenderer.sticker(from: image)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.16)) { made = result }
+            withAnimation(known ? nil : .easeOut(duration: 0.16)) { made = result }
+            loaded = image
         }
+    }
+}
+
+/// The card plus everything of the person that sticks out of it, so holding a pose lifts both as one piece.
+struct CardOutline: Shape {
+    let sticker: Sticker?
+    let person: CGPath?
+
+    func path(in card: CGRect) -> Path {
+        let rounded = Path(roundedRect: card, cornerRadius: 20)
+        guard let sticker, let person else { return rounded }
+        let (scale, x, y) = PopoutCard.placement(sticker, in: card.size)
+        var place = CGAffineTransform(translationX: card.minX + x + sticker.frame.minX * scale, y: card.minY + y + sticker.frame.minY * scale)
+            .scaledBy(x: sticker.frame.width * scale, y: sticker.frame.height * scale)
+        guard let placed = person.copy(using: &place) else { return rounded }
+        let visible = Path(roundedRect: PopoutCard.reach(sticker, in: card.size).offsetBy(dx: card.minX, dy: card.minY), cornerRadius: 20)
+        return rounded.union(Path(placed).intersection(visible))
+    }
+
+    /// Traces the sticker in a unit square, a hair outside its white edge.
+    static func trace(_ image: UIImage) -> CGPath? {
+        guard let picture = image.cgImage else { return nil }
+        let fit = 320 / CGFloat(max(picture.width, picture.height)), pad: CGFloat = 4
+        let size = CGSize(width: (CGFloat(picture.width) * fit).rounded(), height: (CGFloat(picture.height) * fit).rounded())
+        let full = CGSize(width: size.width + pad * 2, height: size.height + pad * 2)
+        let small = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        small?.draw(picture, in: CGRect(origin: .zero, size: size))
+        guard let shape = small?.makeImage() else { return nil }
+        guard let context = CGContext(data: nil, width: Int(full.width), height: Int(full.height), bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        context.setFillColor(gray: 1, alpha: 1)
+        for step in 0..<8 {
+            let angle = CGFloat(step) * .pi / 4
+            context.saveGState()
+            context.clip(to: CGRect(origin: CGPoint(x: pad + cos(angle) * 1.5, y: pad + sin(angle) * 1.5), size: size), mask: shape)
+            context.fill(CGRect(origin: .zero, size: full))
+            context.restoreGState()
+        }
+        guard let mask = context.makeImage() else { return nil }
+        let request = VNDetectContoursRequest()
+        request.detectsDarkOnLight = false
+        request.contrastAdjustment = 1
+        request.maximumImageDimension = Int(max(full.width, full.height))
+        try? VNImageRequestHandler(cgImage: mask).perform([request])
+        guard let found = request.results?.first else { return nil }
+        let outline = CGMutablePath()
+        for contour in found.topLevelContours where contour.pointCount > 12 { outline.addPath(contour.normalizedPath) }
+        var unit = CGAffineTransform(translationX: -pad / size.width, y: 1 + pad / size.height)
+            .scaledBy(x: full.width / size.width, y: -full.height / size.height)
+        return outline.isEmpty ? nil : outline.copy(using: &unit)
     }
 }
 
 struct PopoutCard: View {
     let image: UIImage
     var asset: ReferenceAsset?
-    var full: (() -> UIImage?)?
     @State private var made: Sticker?
     @State private var sharp: UIImage?
+    @State private var loaded: UIImage?
+    @State private var person: CGPath?
 
     var body: some View {
         GeometryReader { geometry in
             let card = geometry.size
-            if let sticker = asset?.sticker ?? made {
+            if let sticker = asset?.sticker ?? made ?? ImportedStickers.sticker(for: image) {
                 popout(sticker, in: card).transition(.opacity)
             } else {
                 Image(uiImage: sharp ?? asset?.cachedFeedImage ?? image).resizable().scaledToFill()
@@ -196,39 +331,67 @@ struct PopoutCard: View {
                     .transition(.opacity)
             }
         }
-        .contentShape(Rectangle())
+        .contentShape(.interaction, Rectangle())
+        .contentShape(.contextMenuPreview, CardOutline(sticker: asset?.sticker ?? made ?? ImportedStickers.sticker(for: image), person: person))
         .accessibilityHidden(true)
         .task(id: image) {
+            // Coming back to a card that already has its picture must not clear it.
+            guard loaded !== image else { return }
             made = nil
             sharp = nil
+            person = nil
             if let asset {
-                guard asset.cachedFeedImage == nil else { return }
                 let photo = await Task.detached(priority: .userInitiated) { asset.feedImage }.value
-                if !Task.isCancelled { sharp = photo }
+                guard !Task.isCancelled else { return }
+                sharp = photo
+                person = await Self.trace(asset.sticker)
+                guard !Task.isCancelled else { return }
+                loaded = image
                 return
             }
-            let result = await StickerRenderer.shared.render(image, full: full)
+            let known = ImportedStickers.sticker(for: image) != nil
+            let result = await StickerRenderer.shared.render(image)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) { made = result }
+            withAnimation(known ? nil : .easeOut(duration: 0.18)) { made = result }
+            person = await Self.trace(result)
+            guard !Task.isCancelled else { return }
+            loaded = image
         }
     }
 
-    /// The head rises 16% above the card and the feet stop just inside it.
-    private func popout(_ sticker: Sticker, in card: CGSize) -> some View {
+    private static func trace(_ sticker: Sticker?) async -> CGPath? {
+        guard let image = sticker?.image else { return nil }
+        return await Task.detached(priority: .utility) { CardOutline.trace(image) }.value
+    }
+
+    /// How far the person may stick out: past the sides or feet only by a little, or not at all where the photo itself was cut.
+    static func reach(_ sticker: Sticker, in card: CGSize) -> CGRect {
+        let (scale, x, y) = placement(sticker, in: card)
+        let left = x + sticker.frame.minX * scale
+        let spill = max(-left, left + sticker.frame.width * scale - card.width)
+        let sides: CGFloat = spill > 12 ? 0 : 24
+        let bottom: CGFloat = y + sticker.frame.maxY * scale > card.height + 8 ? 0 : 16
+        return CGRect(x: -sides, y: -card.height * 0.5, width: card.width + sides * 2, height: card.height * 1.5 + bottom)
+    }
+
+    static func placement(_ sticker: Sticker, in card: CGSize) -> (scale: CGFloat, x: CGFloat, y: CGFloat) {
         let source = sticker.source
         let edge = sticker.frame.height * 0.018
         let person = sticker.frame.insetBy(dx: edge, dy: edge)
         let fill = max(card.width / source.width, card.height / source.height)
         let scale = min(fill * 3.2, max(card.width / source.width, card.height * 1.13 / person.height))
-        let photo = CGSize(width: source.width * scale, height: source.height * scale)
-        let x = max(card.width - photo.width, min(0, card.width / 2 - person.midX * scale))
+        let x = max(card.width - source.width * scale, min(0, card.width / 2 - person.midX * scale))
         let feet = card.height * 0.97 - person.maxY * scale
-        let y = max(card.height - photo.height, feet, -card.height * 0.18 - person.minY * scale)
-        let left = x + sticker.frame.minX * scale
-        let spill = max(-left, left + sticker.frame.width * scale - card.width)
-        let sides: CGFloat = spill > 12 ? 0 : -24
-        let bottom: CGFloat = y + sticker.frame.maxY * scale > card.height + 8 ? 0 : -16
-        return Image(uiImage: sticker.photo ?? sharp ?? asset?.cachedFeedImage ?? image).resizable()
+        let y = max(card.height - source.height * scale, feet, -card.height * 0.18 - person.minY * scale)
+        return (scale, x, y)
+    }
+
+    /// The head rises 16% above the card and the feet stop just inside it.
+    private func popout(_ sticker: Sticker, in card: CGSize) -> some View {
+        let (scale, x, y) = Self.placement(sticker, in: card)
+        let photo = CGSize(width: sticker.source.width * scale, height: sticker.source.height * scale)
+        let reach = Self.reach(sticker, in: card)
+        return Image(uiImage: sharp ?? asset?.cachedFeedImage ?? image).resizable()
             .frame(width: photo.width, height: photo.height)
             .offset(x: x, y: y)
             .frame(width: card.width, height: card.height, alignment: .topLeading)
@@ -241,9 +404,8 @@ struct PopoutCard: View {
                     .frame(width: card.width, height: card.height, alignment: .topLeading)
                     .mask {
                         RoundedRectangle(cornerRadius: 20)
-                            .padding(.top, -card.height * 0.5)
-                            .padding(.horizontal, sides)
-                            .padding(.bottom, bottom)
+                            .frame(width: reach.width, height: reach.height)
+                            .position(x: reach.midX, y: reach.midY)
                     }
             }
     }

@@ -36,4 +36,25 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertEqual(ReferenceCatalog.asset(id: first.id)?.assetName, first.assetName)
         XCTAssertNil(ReferenceCatalog.asset(id: UUID()))
     }
+
+    private func person(_ id: Int, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> ImportInspection.Person {
+        ImportInspection.Person(id: id, box: CGRect(x: x, y: y, width: width, height: height), topHalf: false)
+    }
+
+    func testImportIgnoresSomeoneFoundTwice() {
+        let friend = person(0, 0.2, 0.12, 0.65, 0.88), again = person(1, 0.48, 0.13, 0.5, 0.42)
+        XCTAssertEqual(ImportInspection.withoutStrays([friend, again], cutOut: [0]).map(\.id), [0])
+    }
+
+    func testImportIgnoresSmallBystanderWithoutCutout() {
+        let friend = person(0, 0.2, 0.1, 0.4, 0.9), passerby = person(1, 0.9, 0.3, 0.1, 0.3)
+        XCTAssertEqual(ImportInspection.withoutStrays([friend, passerby], cutOut: [0]).map(\.id), [0])
+    }
+
+    func testImportKeepsRealGroups() {
+        let left = person(0, 0.1, 0.1, 0.35, 0.85), right = person(1, 0.5, 0.12, 0.35, 0.83)
+        XCTAssertEqual(ImportInspection.withoutStrays([left, right], cutOut: [0, 1]).count, 2)
+        XCTAssertEqual(ImportInspection.withoutStrays([left, right], cutOut: [0]).count, 2)
+        XCTAssertEqual(ImportInspection.withoutStrays([left, right], cutOut: []).count, 2)
+    }
 }

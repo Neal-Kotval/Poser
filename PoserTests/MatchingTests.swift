@@ -3,6 +3,41 @@ import UIKit
 @testable import Poser
 
 final class MatchingTests: XCTestCase {
+    @MainActor func testImportedCutoutIsSavedWithItsPhoto() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func picture(_ width: CGFloat, _ height: CGFloat) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { $0.fill(CGRect(x: 0, y: 0, width: width, height: height)) }
+        }
+        let photo = picture(200, 300)
+        let item = try InspirationStore(folder: folder).add(photo, source: .photoLibrary)
+        XCTAssertNil(ImportedStickers.sticker(for: photo))
+        ImportedStickers.save(Sticker(image: picture(50, 150), frame: CGRect(x: 20, y: 30, width: 50, height: 150),
+                                      source: CGSize(width: 200, height: 300)), for: photo)
+        let file = try XCTUnwrap(ImportedStickers.file(for: photo))
+        ImportedStickers.forget(file)
+
+        let reopened = InspirationStore(folder: folder)
+        let loaded = try XCTUnwrap(reopened.image(for: item))
+        let sticker = try XCTUnwrap(ImportedStickers.sticker(for: loaded))
+        XCTAssertEqual(sticker.frame.minX / sticker.source.width, 0.1, accuracy: 0.001)
+        XCTAssertEqual(sticker.frame.height / sticker.source.height, 0.5, accuracy: 0.001)
+
+        try reopened.remove(item)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNil(ImportedStickers.sticker(for: loaded))
+    }
+
+    @MainActor func testAPoseIsOnlyReadOnce() async {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 160)).image { $0.fill(CGRect(x: 0, y: 0, width: 120, height: 160)) }
+        let pose = PoseChoice(id: UUID(), image: image)
+        let first = PoseReadings.read(pose)
+        XCTAssertEqual(first, PoseReadings.read(pose))
+        _ = await first.value
+        XCTAssertEqual(first, PoseReadings.read(pose))
+        XCTAssertNotEqual(first, PoseReadings.read(PoseChoice(id: UUID(), image: image)))
+    }
+
     func testMultiplePlacesMatchEitherPlaceAndCombineWithPose() {
         let tags: Set<ReferenceTag> = [
             ReferenceTag(kind: .setting, value: "street"),
@@ -98,7 +133,7 @@ final class MatchingTests: XCTestCase {
     }
 
     func testFeedImagesUseOriginalResolutionInsteadOfSmallThumbnails() throws {
-        for reference in [ReferenceCatalog.items[0], ReferenceCatalog.items[407], ReferenceCatalog.items[815]] {
+        for reference in [ReferenceCatalog.everything[0], ReferenceCatalog.everything[407], ReferenceCatalog.everything[815]] {
             let feed = try XCTUnwrap(reference.feedImage)
             let original = try XCTUnwrap(reference.image)
             let thumbnail = try XCTUnwrap(reference.preview)
@@ -212,13 +247,14 @@ final class MatchingTests: XCTestCase {
     }
 
     func testBundledPinterestReferencesLoad() {
-        XCTAssertEqual(ReferenceCatalog.items.count, 816)
-        for reference in ReferenceCatalog.items {
+        XCTAssertEqual(ReferenceCatalog.everything.count, 816)
+        XCTAssertEqual(ReferenceCatalog.items.filter { $0.sticker == nil }.map(\.assetName), [])
+        for reference in ReferenceCatalog.everything {
             XCTAssertNotNil(reference.preview, "Missing preview for \(reference.assetName)")
             XCTAssertEqual(reference.source?.host, "www.pinterest.com")
             XCTAssertEqual(reference.license, "Rights unverified")
         }
-        for reference in [ReferenceCatalog.items[0], ReferenceCatalog.items[407], ReferenceCatalog.items[815]] {
+        for reference in [ReferenceCatalog.everything[0], ReferenceCatalog.everything[407], ReferenceCatalog.everything[815]] {
             XCTAssertNotNil(reference.image, "Missing full image for \(reference.assetName)")
             XCTAssertNotNil(reference.imageData, "Missing original bytes for \(reference.assetName)")
         }

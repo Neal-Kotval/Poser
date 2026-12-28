@@ -354,4 +354,123 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertNil(PhotoDetails.tip(reference: pockets, shot: PhotoDetails(hands: .other, wristGaps: [.inPockets: 0.2])))
         XCTAssertNotNil(PhotoDetails.tip(reference: pockets, shot: PhotoDetails(hands: .other, wristGaps: [.inPockets: 0.9])))
     }
+
+    /// Someone standing in the middle of a photo with their left hand held out toward the camera.
+    private var standing: [Double] {
+        [0.6, 0.3, 0, 0.4, 0.3, 0, 0.62, 0.42, 0.1, 0.38, 0.42, 0, 0.55, 0.4, 0.35, 0.38, 0.53, 0,
+         0.56, 0.52, 0, 0.44, 0.52, 0, 0.56, 0.7, 0.05, 0.44, 0.7, 0.05, 0.56, 0.88, 0, 0.44, 0.88, 0, 0.5, 0.2, 0.02, 0.45]
+    }
+
+    func testPoseBodyKeepsThePhotosJointsAndDepth() throws {
+        let photo = try XCTUnwrap(Body3D(values: standing))
+        let placed = photo.moved { CGPoint(x: $0.x * 300 + 20, y: $0.y * 400 + 10) }
+        XCTAssertEqual(placed.pointsPerMeter, 180, accuracy: 0.01)
+        let body = PoseBody(placed)
+        for (joint, point) in photo.points {
+            let drawn = try XCTUnwrap(body.joints[joint])
+            XCTAssertEqual(CGFloat(drawn.x * body.pointsPerMeter), point.x * 300 + 20, accuracy: 0.01)
+            XCTAssertEqual(CGFloat(-drawn.y * body.pointsPerMeter), point.y * 400 + 10, accuracy: 0.01)
+        }
+        XCTAssertEqual(body.joints[.leftWrist]!.z, 0.35)
+        XCTAssertNil(Body3D(values: Array(standing.dropLast())))
+
+        let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render(body, focus: .leftArm, in: CGSize(width: 340, height: 420), scale: 2))
+        XCTAssertEqual(CGFloat(drawn.image.width), drawn.frame.width * 2, accuracy: 0.01)
+        XCTAssertLessThan(drawn.frame.maxY, 420)
+    }
+
+    func testLegsAreOnlyDrawnWhenThePhotoShowsSome() throws {
+        let body = try XCTUnwrap(Body3D(values: standing))
+        XCTAssertTrue(body.trimmed { $0.y < 0.72 }.hiddenLegs.isEmpty, "tall grass hides only the feet")
+        let atTable = body.trimmed { $0.y < 0.47 }
+        XCTAssertEqual(atTable.hiddenLegs, [.leftHip, .rightHip])
+        XCTAssertEqual(atTable.backShown, 0.75, accuracy: 0.06)
+        XCTAssertFalse(PoseBody(atTable).tubes.contains { $0.part == .leftLeg || $0.part == .rightLeg })
+        XCTAssertEqual(body.trimmed { _ in false }, body, "an outline of someone else changes nothing")
+    }
+
+    func testBodyUsesVisionsSidesAndSpotsAnotherPerson() throws {
+        let body = try XCTUnwrap(Body3D(values: standing))
+        XCTAssertEqual(body.named(like: body.points, aspect: 0.75), body)
+        var mirrored = body.points
+        for (left, right) in [(PoseJoint.leftShoulder, PoseJoint.rightShoulder), (.leftElbow, .rightElbow), (.leftWrist, .rightWrist)] {
+            (mirrored[left], mirrored[right]) = (mirrored[right], mirrored[left])
+        }
+        mirrored = mirrored.filter { [.leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist].contains($0.key) }
+        XCTAssertEqual(body.named(like: mirrored, aspect: 0.75).depth[.rightWrist], 0.35)
+        let passerby = body.points.mapValues { CGPoint(x: $0.x * 0.2 + 0.8, y: $0.y * 0.2 + 0.4) }
+        XCTAssertGreaterThan(body.miss(passerby, aspect: 0.75), 0.15)
+        XCTAssertEqual(body.miss([:], aspect: 0.75), .infinity)
+    }
+
+    func testEveryLibraryPhotoHasABody() {
+        XCTAssertFalse(ReferenceCatalog.items.isEmpty)
+        XCTAssertEqual(ReferenceCatalog.items.filter { $0.body == nil }.map(\.assetName), [])
+    }
+
+    func testStickersStartFromAnUprightPhoto() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let sideways = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 20, y: 0, width: 20, height: 20))
+        }
+        let photo = UIImage(cgImage: try XCTUnwrap(sideways.cgImage), scale: 1, orientation: .right)
+        let upright = try XCTUnwrap(photo.uprightCIImage)
+        XCTAssertEqual(upright.extent.size, photo.size)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        CIContext().render(upright, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 10, y: 35, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        XCTAssertGreaterThan(pixel[0], 200, "the photo's left edge belongs at the top")
+    }
+
+    @MainActor func testAFigureShowsEvenWithTooLittleToCoachOn() throws {
+        var spec = ShotSpec(source: .fallback, subjectBox: CGRect(x: 0.3, y: 0.1, width: 0.4, height: 0.8))
+        spec.body = Body3D(values: standing)
+        let recipe = ShotRecipe.presets[0]
+        let analysis = PhotoAnalysis(labels: [], subjectPoint: nil, hasPerson: true, poseSkeleton: nil, faceDistanceMeters: nil,
+                                     subjectBox: spec.subjectBox, geometry: ShotGeometryEstimator.fallback(for: recipe), shotSpec: spec,
+                                     summary: "", recipe: recipe, light: nil, torsoJoints: [:])
+        let camera = CameraModel()
+        camera.configure(analysis)
+        XCTAssertNotNil(camera.guide)
+        XCTAssertEqual(camera.instruction.kind, .checkSetup, "nothing claims to be coaching")
+    }
+
+    func testThePhoneReadsABodyFromAPhoto() throws {
+        // A library photo whose pose is known, read as if it had been imported.
+        let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == "pin-802837071096370520" }), known = try XCTUnwrap(asset.body)
+        let photo = try XCTUnwrap(asset.image?.uprightCIImage), aspect = photo.extent.width / photo.extent.height
+        let xs = known.visible.values.map(\.x), ys = known.visible.values.map(\.y) + [known.head.y]
+        let person = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!).insetBy(dx: -0.03, dy: -0.04)
+        let read = try XCTUnwrap(BodyReader.read(photo, person: person))
+        XCTAssertLessThan(read.miss(known.points, aspect: aspect), 0.05)
+        XCTAssertEqual(read.pointsPerMeter / known.pointsPerMeter, 1, accuracy: 0.25)
+    }
+
+    @MainActor
+    func testAnImportGetsTheLibrarysPose() async throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("The large body model only runs on a phone")
+        #else
+        try XCTSkipIf(Bundle.main.url(forResource: "BodyFeatures", withExtension: "mlmodelc", subdirectory: "BodyModels") == nil,
+                      "The large body model isn't in this build")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = InspirationStore(folder: folder)
+        // The small model puts a joint of each of these at least 20% of the body away.
+        for name in ["pin-688698968070044266", "pin-934567360191352204", "pin-981925525024153541"] {
+            let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == name }), known = try XCTUnwrap(asset.body)
+            let item = try store.add(try XCTUnwrap(asset.image), source: .photoLibrary)
+            let photo = try XCTUnwrap(store.image(for: item))
+            let start = Date()
+            let read = try await AnalysisService.analyze(photo)
+            let body = try XCTUnwrap(read.shotSpec.body), miss = body.miss(known.points, aspect: photo.size.width / photo.size.height)
+            print("[import] \(name) miss \(miss) seconds \(Date().timeIntervalSince(start)) cutout \(ImportedStickers.sticker(for: photo) != nil)")
+            XCTAssertLessThan(miss, 0.02, name)
+        }
+        #endif
+    }
 }

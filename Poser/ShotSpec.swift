@@ -58,6 +58,7 @@ struct ShotSpec: Equatable {
     /// Head and torso joints in photo coordinates. Unlike an outline, their spacing keeps growing
     /// when the body runs past the edge.
     var torsoJoints: [PoseJoint: CGPoint] = [:]
+    var body: Body3D? = nil
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,

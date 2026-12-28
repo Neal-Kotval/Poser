@@ -31,7 +31,7 @@ struct ShotsView: View {
                         Button(action: onProfile) {
                             ProfileAvatar(image: profile.avatarImage, sticker: profile.avatarIsSticker, initials: profile.initials, size: 46)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.poser)
                         .accessibilityLabel("Profile")
                     }
                     if days.isEmpty {
@@ -55,14 +55,14 @@ struct ShotsView: View {
 
     private func daySection(_ day: Date, outings: [ShotOuting]) -> some View {
         let today = Calendar.current.isDateInToday(day)
-        return VStack(alignment: .leading, spacing: 50) {
+        return VStack(alignment: .leading, spacing: 14) {
             Text(shotDay(day)).font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
             if today, let first = outings.first {
                 cover(first, large: true)
             }
             let rest = today ? Array(outings.dropFirst()) : outings
             if !rest.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 14, alignment: .top)], alignment: .leading, spacing: 50) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 14, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(rest) { cover($0, large: false) }
                 }
             }
@@ -76,27 +76,18 @@ struct ShotsView: View {
         return Button { onOpen(outing.cover) } label: {
             VStack(alignment: .leading, spacing: 8) {
                 Color.poserTile
-                    .aspectRatio(large ? 1.4 : 1.15, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .aspectRatio(large ? 1.05 : 0.8, contentMode: .fit)
                     .overlay {
                         if let image = store.photoThumbnail(for: outing.cover) {
-                            let url = store.photoURL(for: outing.cover)
-                            PopoutCard(image: image) { UIImage(contentsOfFile: url.path) }
+                            CoverPhoto(thumbnail: image, url: store.photoURL(for: outing.cover))
                         }
                     }
-                    .overlay(alignment: .bottomLeading) {
-                        if let graphic = placeGraphic(outing) {
-                            Image(graphic).resizable().scaledToFit().frame(height: 56)
-                                .rotationEffect(.degrees(5))
-                                .stickerShadow()
-                                .offset(x: 4, y: 4)
-                                .accessibilityHidden(true)
-                        }
-                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .contentShape(Rectangle())
                 Text(text).font(.poser(15, .medium)).foregroundStyle(Color.poserSecondary)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser)
         .accessibilityLabel(text)
         .accessibilityHint("Opens the outing")
         .accessibilityAction(named: Text("Peel sticker")) { onPeel(outing.cover) }
@@ -122,9 +113,7 @@ struct ShotsView: View {
                             .offset(x: blank.x * scale, y: blank.y * scale)
                     }
                 }
-                Image("pose").resizable().scaledToFit()
-                    .stickerShadow()
-                    .frame(height: 158 * scale)
+                PigeonView(.wave, height: 158 * scale)
                     .offset(x: 122 * scale, y: 280 * scale)
             }
             .frame(width: 390 * scale, height: 450 * scale, alignment: .topLeading)
@@ -141,20 +130,29 @@ struct ShotsView: View {
         .padding(.top, 4)
     }
 
-    private func placeGraphic(_ outing: ShotOuting) -> String? {
-        let settings = outing.poses.map { ReferenceCatalog.asset(id: $0.id)?.setting }
-        let graphics = settings.map { setting -> String? in
-            switch setting {
-            case "cafe": "cup"
-            case "street", "wall", "window": "taxi"
-            case "stairs": "steps"
-            case "garden", "park", "landscape": "flower"
-            case "beach", "waterfront": "boat"
-            default: nil
-            }
+}
+
+private struct CoverPhoto: View {
+    let thumbnail: UIImage
+    let url: URL
+    @State private var sharp: UIImage?
+
+    var body: some View {
+        GeometryReader { card in
+            Image(uiImage: sharp ?? thumbnail).resizable().interpolation(.high).scaledToFill()
+                .frame(width: card.size.width, height: card.size.height)
         }
-        guard let first = graphics.first ?? nil, graphics.allSatisfy({ $0 == first }) else { return nil }
-        return first
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: url) {
+            guard sharp == nil else { return }
+            let url = url
+            sharp = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let full = UIImage(contentsOfFile: url.path) else { return nil }
+                let scale = min(1, 1200 / max(min(full.size.width, full.size.height), 1))
+                return full.preparingThumbnail(of: CGSize(width: full.size.width * scale, height: full.size.height * scale))
+            }.value
+        }
     }
 }
 
@@ -282,6 +280,8 @@ struct ShotReviewView: View {
                     VStack(spacing: 14) {
                         Text(shot.isBest == true ? "Your best take" : pose.closest?.id == shot.id ? "Closest to the pose" : " ")
                             .font(.poser(22, .semibold)).tracking(-0.4)
+                            .id(shot.isBest == true)
+                            .transition(reduceMotion ? .opacity : .asymmetric(insertion: .scale(scale: 1.25).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.08))))
                             .accessibilityHidden(shot.isBest != true && pose.closest?.id != shot.id)
                         takeStrip(pose, active: shot.id)
                         HStack(spacing: 12) {
@@ -290,8 +290,11 @@ struct ShotReviewView: View {
                                 undoBar
                             } else {
                                 FilledAction(shot.isBest == true ? "Undo" : "Pick as best", quiet: shot.isBest == true) {
-                                    perform { try store.pickBest(shot, selected: shot.isBest != true) }
+                                    withAnimation(reduceMotion ? .poserFade : .poserSlap) {
+                                        perform { try store.pickBest(shot, selected: shot.isBest != true) }
+                                    }
                                 }
+                                .sensoryFeedback(.impact(weight: .light), trigger: shot.isBest) { _, now in now == true }
                                 .accessibilityLabel(shot.isBest == true ? "Undo best take" : "Pick as best")
                             }
                             ReviewCircle("Share take", symbol: "share", size: 54) { preview = .share }
@@ -350,7 +353,7 @@ struct ShotReviewView: View {
                                 .frame(width: 84, height: 112)
                                 .rotationEffect(.degrees(4))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.poser)
                         .accessibilityLabel("View pose reference")
                     }
                 }
@@ -380,7 +383,7 @@ struct ShotReviewView: View {
                                 .frame(width: shot.id == id ? 62 : 52, height: shot.id == id ? 82 : 70)
                                 .padding(.horizontal, shot.id == id ? 8 : 0)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.poser)
                         .id(shot.id)
                         .accessibilityLabel("Take \(index + 1) of \(pose.takes.count)")
                         .accessibilityValue(shot.isBest == true ? "Best take" : "")
@@ -437,7 +440,7 @@ struct ShotReviewView: View {
                         StickerView(image: reference, asset: ReferenceCatalog.asset(id: pose.id))
                             .frame(width: 64, height: 92, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.poser)
                     .accessibilityLabel("View reference for pose \(position + 1)")
                 }
                 Text(takeLabel(pose.takes.count)).font(.poser(17, .semibold))
@@ -450,7 +453,7 @@ struct ShotReviewView: View {
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.poser)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), alignment: .leading, spacing: 10) {
                 ForEach(pose.takes) { shot in
@@ -460,7 +463,7 @@ struct ShotReviewView: View {
                     } label: {
                         tile(shot, best: pose.best.id == shot.id, selected: false, size: .grid)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.poser)
                     .accessibilityLabel(takeAccessibility(shot, in: pose.takes, best: pose.best.id == shot.id))
                     .contextMenu { Button("Peel sticker", systemImage: "seal") { active = shot.id; withoutSlide { peeling = shot } } }
                 }
@@ -495,7 +498,7 @@ struct ShotReviewView: View {
                             } label: {
                                 tile(shot, best: isBest, selected: selection.contains(shot.id), size: takes.count <= 4 ? .few : .grid)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.poser)
                             .accessibilityLabel(takeAccessibility(shot, in: takes, best: isBest))
                             .accessibilityAddTraits(selection.contains(shot.id) ? .isSelected : [])
                             .background {
@@ -692,11 +695,11 @@ private actor TakeOutlineRenderer {
     static let shared = TakeOutlineRenderer()
     private let context = CIContext(options: [.cacheIntermediates: false])
 
-    func render(_ image: UIImage) -> UIImage? {
-        guard let oriented = CIImage(image: image, options: [.applyOrientationProperty: true]) else { return nil }
+    func render(_ image: UIImage) async -> UIImage? {
+        guard let oriented = image.uprightCIImage else { return nil }
         let photo = oriented.transformed(by: CGAffineTransform(translationX: -oriented.extent.minX,
                                                                y: -oriented.extent.minY))
-        guard let mask = SubjectMask.mask(for: photo) else { return nil }
+        guard let mask = await SubjectMask.mask(for: photo, context: context) else { return nil }
         let expanded = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 4])
         let silhouette = CIImage(color: .white).applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: expanded
@@ -760,7 +763,7 @@ private struct ReviewCircle: View {
                 .foregroundStyle(overPhoto ? .white : Color.poserInk)
                 .background(overPhoto ? Color.black.opacity(0.5) : .poserTile, in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser)
         .accessibilityLabel(label)
     }
 }
@@ -780,7 +783,7 @@ private struct FilledAction: View {
 
     var body: some View {
         Button(action: action) { FilledActionLabel(title: title, quiet: quiet, fill: fill) }
-            .buttonStyle(.plain)
+            .buttonStyle(.poser)
     }
 }
 
@@ -878,7 +881,7 @@ private struct ShareImageButton: View {
         ShareLink(item: ShareImage(data: data), preview: SharePreview(title, image: Image(uiImage: image))) {
             FilledActionLabel(title: title, height: height)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser)
     }
 }
 
@@ -1170,7 +1173,7 @@ struct ProfileSheet: View {
                                         .frame(minHeight: 44)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.poser)
                                 .accessibilityLabel("Edit name and picture")
                             }
                         }
@@ -1188,7 +1191,7 @@ struct ProfileSheet: View {
                                 Button { withoutSlide { peel = shot } } label: {
                                     if let image = store.photoThumbnail(for: shot) { StickerView(image: image) }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.poser)
                                 .accessibilityLabel("Peel sticker from \(shotDay(shot.createdAt))")
                             }
                             .frame(maxWidth: .infinity)
@@ -1262,7 +1265,7 @@ private struct EditStickerProfile: View {
                                 } label: {
                                     StickerPick(image: image, selected: selected == shot.id)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.poser)
                                 .accessibilityLabel("Use sticker from \(shotDay(shot.createdAt))")
                                 .accessibilityAddTraits(selected == shot.id ? .isSelected : [])
                             }
@@ -1271,7 +1274,7 @@ private struct EditStickerProfile: View {
                             Icon(name: "plus")
                                 .frame(width: 64, height: 64).background(Color.poserTile, in: Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.poser)
                         .accessibilityLabel("Choose profile photo")
                     }
                     .padding(.horizontal, 20)
@@ -1461,14 +1464,13 @@ private struct PoserSettings: View {
                 } label: { link("Privacy policy") }
 
                 VStack(spacing: 2) {
-                    Image("nap").resizable().scaledToFit().stickerShadow().frame(height: 84)
-                        .accessibilityHidden(true)
+                    SleepyPigeon(height: 84)
                     Text("Poser \(version)").font(.poser(13)).foregroundStyle(Color.poserSecondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 20)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.poser)
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
             .frame(maxWidth: 650)

@@ -1,0 +1,347 @@
+import CoreGraphics
+import Foundation
+import Metal
+import simd
+
+/// The whole person in a photo, including the joints that are hidden or outside it.
+struct Body3D: Equatable {
+    static let joints: [PoseJoint] = [.leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist,
+                                      .leftHip, .rightHip, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
+    static let valueCount = 40
+
+    /// In photo coordinates, with a top-left origin.
+    private(set) var points: [PoseJoint: CGPoint] = [:]
+    private(set) var head: CGPoint
+    /// Meters toward the camera, measured from the hips.
+    private(set) var depth: [PoseJoint: Float] = [:]
+    let headDepth: Float
+    /// Two points a meter apart, which carry the scale along when the body is moved.
+    private var rulerTop = CGPoint.zero, rulerBottom: CGPoint
+    /// Hips whose leg the photo doesn't show at all, and how much of the back is left when both are gone.
+    private(set) var hiddenLegs: Set<PoseJoint> = []
+    private(set) var backShown: Float = 1
+
+    /// X, Y and depth of each joint and then the head, and how many photo heights a meter covers.
+    init?(values: [Double]) {
+        guard values.count == Self.valueCount, values.allSatisfy(\.isFinite), values[39] > 0 else { return nil }
+        for (index, joint) in Self.joints.enumerated() {
+            points[joint] = CGPoint(x: values[index * 3], y: values[index * 3 + 1])
+            depth[joint] = Float(values[index * 3 + 2])
+        }
+        head = CGPoint(x: values[36], y: values[37])
+        headDepth = Float(values[38])
+        rulerBottom = CGPoint(x: 0, y: values[39])
+    }
+
+    var pointsPerMeter: CGFloat { hypot(rulerBottom.x - rulerTop.x, rulerBottom.y - rulerTop.y) }
+
+    /// `map` has to keep the body's proportions once it is on screen.
+    func moved(by map: (CGPoint) -> CGPoint) -> Body3D {
+        var copy = self
+        copy.points = points.mapValues(map)
+        copy.head = map(head)
+        copy.rulerTop = map(rulerTop)
+        copy.rulerBottom = map(rulerBottom)
+        return copy
+    }
+
+    /// Leaves out legs behind a table or outside a mirror, since those are only a guess.
+    func trimmed(to onPerson: (CGPoint) -> Bool) -> Body3D {
+        func shown(_ a: CGPoint, _ b: CGPoint, from start: CGFloat = 0) -> [CGFloat] {
+            stride(from: start, through: 1, by: 0.05).filter { onPerson(CGPoint(x: a.x + (b.x - a.x) * $0, y: a.y + (b.y - a.y) * $0)) }
+        }
+        // An outline of someone else says nothing about this body.
+        let upper = visible.filter { Self.joints.prefix(6).contains($0.key) }
+        guard upper.values.filter(onPerson).count * 2 >= upper.count, !upper.isEmpty else { return self }
+        var copy = self
+        for (hip, knee, ankle) in [(PoseJoint.leftHip, PoseJoint.leftKnee, PoseJoint.leftAnkle), (.rightHip, .rightKnee, .rightAnkle)] {
+            let thigh = shown(points[hip]!, points[knee]!, from: 0.3), shin = shown(points[knee]!, points[ankle]!)
+            if thigh.count + shin.count < 3 { copy.hiddenLegs.insert(hip) }
+        }
+        if copy.hiddenLegs.count == 2 {
+            func middle(_ a: PoseJoint, _ b: PoseJoint) -> CGPoint {
+                CGPoint(x: (points[a]!.x + points[b]!.x) / 2, y: (points[a]!.y + points[b]!.y) / 2)
+            }
+            copy.backShown = Float(max(0.35, shown(middle(.leftShoulder, .rightShoulder), middle(.leftHip, .rightHip)).last ?? 1))
+        }
+        return copy
+    }
+
+    /// The joints inside the photo.
+    var visible: [PoseJoint: CGPoint] {
+        points.filter { (0...1).contains($0.value.x) && (0...1).contains($0.value.y) }
+    }
+
+    /// How far off `seen` is on average, as a share of the body's size. Infinite when there is too little to compare.
+    func miss(_ seen: [PoseJoint: CGPoint], aspect: CGFloat) -> CGFloat {
+        let shared = points.filter { seen[$0.key] != nil }
+        let xs = points.values.map { $0.x * aspect }, ys = points.values.map(\.y)
+        let size = hypot(xs.max()! - xs.min()!, ys.max()! - ys.min()!)
+        guard shared.count >= 3, size > 0 else { return .infinity }
+        let total = shared.reduce(0) { $0 + hypot(($1.value.x - seen[$1.key]!.x) * aspect, $1.value.y - seen[$1.key]!.y) }
+        return total / CGFloat(shared.count) / size
+    }
+
+    /// Vision sometimes calls the left side the right one, mostly from behind. The live camera uses Vision too, so
+    /// this takes on its names and the part to fix lights up on the correct side.
+    func named(like seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Body3D {
+        var swapped = self
+        for index in stride(from: 0, to: Self.joints.count, by: 2) {
+            let left = Self.joints[index], right = Self.joints[index + 1]
+            (swapped.points[left], swapped.points[right]) = (points[right], points[left])
+            (swapped.depth[left], swapped.depth[right]) = (depth[right], depth[left])
+        }
+        swapped.hiddenLegs = Set(hiddenLegs.map { $0 == .leftHip ? .rightHip : .leftHip })
+        return swapped.miss(seen, aspect: aspect) < miss(seen, aspect: aspect) ? swapped : self
+    }
+}
+
+private enum BundledBodies {
+    static let all: [String: [Double]] = {
+        guard let url = Bundle.main.url(forResource: "bodies", withExtension: "json", subdirectory: "PinterestLibrary"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: [Double]].self, from: data)) ?? [:]
+    }()
+}
+
+extension ReferenceAsset {
+    /// Worked out ahead of time by Tools/ReferenceLibrary/bodies.py, with a model too big for the phone.
+    var body: Body3D? { BundledBodies.all[assetName].flatMap(Body3D.init(values:)) }
+}
+
+/// The smooth 3D body drawn over the camera. It lines up with the photo and keeps the real depth of every joint.
+struct PoseBody {
+    enum Part: Float {
+        case torso, leftArm, rightArm, leftLeg, rightLeg, head
+        /// From the body outward. Empty for parts the coaching never points at.
+        var joints: [PoseJoint] { PoseBody.limbs.first { $0.part == self }?.joints ?? [] }
+    }
+    struct Tube {
+        let a, b: SIMD3<Float>
+        let radius: Float
+        let part: Part
+        /// Runs smoothly into the torso, like a shoulder. The rest of a limb stays its own shape.
+        let melts: Bool
+    }
+
+    /// Meters, with Y up and Z toward the camera.
+    private(set) var tubes: [Tube] = []
+    let joints: [PoseJoint: SIMD3<Float>]
+    let pointsPerMeter: Float
+
+    private static let limbs: [(part: Part, joints: [PoseJoint])] = [
+        (.leftArm, [.leftShoulder, .leftElbow, .leftWrist]), (.rightArm, [.rightShoulder, .rightElbow, .rightWrist]),
+        (.leftLeg, [.leftHip, .leftKnee, .leftAnkle]), (.rightLeg, [.rightHip, .rightKnee, .rightAnkle])
+    ]
+
+    static func part(of joint: PoseJoint) -> Part? { limbs.first { $0.joints.contains(joint) }?.part }
+
+    init(_ body: Body3D) {
+        let scale = Float(body.pointsPerMeter)
+        pointsPerMeter = scale
+        func place(_ point: CGPoint, _ depth: Float) -> SIMD3<Float> {
+            SIMD3(Float(point.x) / scale, -Float(point.y) / scale, depth)
+        }
+        let p = Dictionary(uniqueKeysWithValues: body.points.map { ($0.key, place($0.value, body.depth[$0.key] ?? 0)) })
+        joints = p
+
+        func add(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ radius: Float, _ part: Part, melts: Bool = false) {
+            tubes.append(Tube(a: a, b: b, radius: radius, part: part, melts: melts))
+        }
+        let skull = place(body.head, body.headDepth)
+        add(skull, skull, 0.104, .head)
+        let chest = (p[.leftShoulder]! + p[.rightShoulder]!) / 2, hips = (p[.leftHip]! + p[.rightHip]!) / 2
+        let across = simd_normalize(p[.leftShoulder]! - p[.rightShoulder]! + SIMD3(1e-5, 0, 0))
+        let hipLine = simd_normalize(p[.leftHip]! - p[.rightHip]! + SIMD3(1e-5, 0, 0))
+        let collar = simd_mix(chest, hips, SIMD3(repeating: 0.10)), ribs = simd_mix(chest, hips, SIMD3(repeating: 0.12))
+        add(collar + across * 0.085, collar - across * 0.085, 0.074, .torso)
+        let seat = simd_mix(chest, hips, SIMD3(repeating: body.backShown))
+        for side in [Float(-1), 0, 1] { add(ribs + across * 0.07 * side, seat + hipLine * 0.045 * side, 0.075, .torso) }
+
+        for limb in Self.limbs where !body.hiddenLegs.contains(limb.joints[0]) {
+            let arm = limb.part == .leftArm || limb.part == .rightArm
+            let radius: Float = arm ? 0.045 : 0.058
+            let start = simd_mix(p[limb.joints[0]]!, arm ? chest : hips, SIMD3(repeating: arm ? 0.12 : 0.1))
+            let bend = p[limb.joints[1]]!
+            var end = p[limb.joints[2]]!
+            if arm, simd_distance(end, bend) > 0.02 { end += simd_normalize(end - bend) * 0.05 }
+            let into = simd_mix(bend, start, SIMD3(repeating: 0.32)), out = simd_mix(bend, end, SIMD3(repeating: 0.32))
+            var last = simd_mix(start, into, SIMD3(repeating: 0.4))
+            add(start, last, radius, limb.part, melts: true)
+            for step in 0...8 {
+                let t = SIMD3(repeating: Float(step) / 8)
+                let next = simd_mix(simd_mix(into, bend, t), simd_mix(bend, out, t), t)
+                add(last, next, radius, limb.part)
+                last = next
+            }
+            add(last, end, radius, limb.part)
+        }
+    }
+}
+
+/// Draws a `PoseBody` once into an image. The body only changes with the pose or the part to fix, so nothing
+/// runs while the camera is moving.
+final class PoseBodyRenderer: @unchecked Sendable {
+    static let shared = PoseBodyRenderer()
+
+    private struct Uniforms {
+        var origin: SIMD2<Float>, size: SIMD2<UInt32>
+        var pixelsPerMeter: Float, front: Float, back: Float, focus: Float
+        var count: UInt32
+    }
+
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLComputePipelineState
+
+    private init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+              let function = try? device.makeLibrary(source: Self.source, options: nil).makeFunction(name: "body"),
+              let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
+        self.queue = queue
+        self.pipeline = pipeline
+    }
+
+    /// Compiles the shader and draws once, so the first pose doesn't wait for either.
+    static func warmUp() {
+        Task.detached(priority: .utility) {
+            guard let body = Body3D(values: (0..<Body3D.valueCount).map { Double($0 % 7) }) else { return }
+            _ = shared?.render(PoseBody(body), focus: nil, in: CGSize(width: 32, height: 32), scale: 1)
+        }
+    }
+
+    /// The image and where it goes, both in the coordinates the body was built from.
+    func render(_ body: PoseBody, focus: PoseBody.Part?, in size: CGSize, scale: CGFloat) -> (image: CGImage, frame: CGRect)? {
+        let meters = CGFloat(body.pointsPerMeter)
+        let bounds = body.tubes.reduce(CGRect.null) { box, tube in
+            [tube.a, tube.b].reduce(box) {
+                $0.union(CGRect(x: CGFloat($1.x), y: CGFloat(-$1.y), width: 0, height: 0)
+                    .insetBy(dx: -CGFloat(tube.radius + 0.03), dy: -CGFloat(tube.radius + 0.03)))
+            }
+        }
+        let pixels = meters * scale
+        let area = CGRect(x: bounds.minX * pixels, y: bounds.minY * pixels, width: bounds.width * pixels, height: bounds.height * pixels)
+            .intersection(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale)).integral
+        guard !area.isEmpty, area.width.isFinite, area.height.isFinite else { return nil }
+        let width = Int(area.width), height = Int(area.height)
+
+        let tubes = body.tubes.flatMap { [SIMD4($0.a, $0.radius), SIMD4($0.b, $0.part.rawValue + ($0.melts ? 0.5 : 0))] }
+        let depths = body.tubes.flatMap { [$0.a.z + $0.radius, $0.b.z + $0.radius, $0.a.z - $0.radius, $0.b.z - $0.radius] }
+        var uniforms = Uniforms(origin: SIMD2(Float(area.minX), Float(area.minY)), size: SIMD2(UInt32(width), UInt32(height)),
+                                pixelsPerMeter: Float(pixels), front: depths.max()! + 0.03, back: depths.min()! - 0.03,
+                                focus: focus?.rawValue ?? -1, count: UInt32(body.tubes.count))
+        guard let output = queue.device.makeBuffer(length: width * height * 4, options: .storageModeShared),
+              let input = queue.device.makeBuffer(bytes: tubes, length: tubes.count * MemoryLayout<SIMD4<Float>>.stride),
+              let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        encoder.setComputePipelineState(pipeline)
+        encoder.setBuffer(input, offset: 0, index: 0)
+        encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setBuffer(output, offset: 0, index: 2)
+        encoder.dispatchThreadgroups(MTLSize(width: (width + 7) / 8, height: (height + 7) / 8, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        guard commands.status == .completed,
+              let data = CGDataProvider(data: Data(bytes: output.contents(), count: width * height * 4) as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                  space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                  provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        return (image, CGRect(x: area.minX / scale, y: area.minY / scale, width: area.width / scale, height: area.height / scale))
+    }
+
+    // Compiled when first used, so building the app doesn't need Xcode's separate Metal toolchain.
+    private static let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct Tube { float4 a; float4 b; }; // a.w is the radius, b.w the part, plus a half where it melts into the torso
+    struct Uniforms { float2 origin; uint2 size; float pixels; float front; float back; float focus; uint count; };
+
+    float capsule(float3 p, float3 a, float3 b, float r) {
+        float3 ba = b - a, pa = p - a;
+        return length(pa - ba * saturate(dot(pa, ba) / max(dot(ba, ba), 1e-8))) - r;
+    }
+
+    float blend(float a, float b, float k) {
+        float h = max(k - abs(a - b), 0.0) / k;
+        return min(a, b) - h * h * k * 0.25;
+    }
+
+    // Limbs melt into the torso but not into each other, so crossed arms and legs stay readable.
+    float shape(float3 p, constant Tube *tubes, uint count) {
+        float d[6] = {9, 9, 9, 9, 9, 9}, roots[6] = {9, 9, 9, 9, 9, 9};
+        for (uint i = 0; i < count; i++) {
+            int part = int(tubes[i].b.w);
+            float next = capsule(p, tubes[i].a.xyz, tubes[i].b.xyz, tubes[i].a.w);
+            if (fract(tubes[i].b.w) > 0.25) roots[part] = min(roots[part], next);
+            d[part] = part == 0 ? blend(d[0], next, 0.06) : min(d[part], next);
+        }
+        float limbs = 9;
+        for (int i = 1; i < 5; i++) limbs = min(limbs, min(d[i], blend(d[0], roots[i], 0.05)));
+        return min(min(limbs, d[0]), d[5]);
+    }
+
+    kernel void body(constant Tube *tubes [[buffer(0)]], constant Uniforms &u [[buffer(1)]],
+                     device uchar4 *out [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+        if (id.x >= u.size.x || id.y >= u.size.y) return;
+        device uchar4 &pixel = out[id.y * u.size.x + id.x];
+        pixel = uchar4(0);
+        float2 at = (u.origin + float2(id) + 0.5) / u.pixels * float2(1, -1);
+
+        float gap = 9;
+        for (uint i = 0; i < u.count; i++)
+            gap = min(gap, capsule(float3(at, 0), float3(tubes[i].a.xy, 0), float3(tubes[i].b.xy, 0), tubes[i].a.w));
+        if (gap > 0.03) return;
+
+        float3 p = float3(at, u.front);
+        float near = 9, edge = 0.8 / u.pixels;
+        bool hit = false;
+        for (int i = 0; i < 90 && p.z > u.back; i++) {
+            float d = shape(p, tubes, u.count);
+            near = min(near, d);
+            if (d < 0.0008) { hit = true; break; }
+            p.z -= d;
+        }
+        if (!hit && near >= edge) return;
+
+        bool fixing = u.focus >= 0;
+        float3 tint = fixing ? float3(1.15, 1.15, 1.2) : float3(0.28, 0.42, 1.25);
+        float base = fixing ? 0.3 : 0.62;
+        float3 color = tint;
+        float alpha = 1 - near / edge;
+        if (hit) {
+            float2 e = float2(0.002, 0);
+            float3 n = normalize(float3(shape(p + e.xyy, tubes, u.count) - shape(p - e.xyy, tubes, u.count),
+                                        shape(p + e.yxy, tubes, u.count) - shape(p - e.yxy, tubes, u.count),
+                                        shape(p + e.yyx, tubes, u.count) - shape(p - e.yyx, tubes, u.count)));
+            float light = max(0.0, dot(n, normalize(float3(-0.5, 0.8, 0.7)))) * 0.55 + 0.5;
+            float rim = pow(1 - saturate(n.z), 2.5);
+            float crease = clamp(shape(p + n * 0.05, tubes, u.count) / 0.05, 0.55, 1.0);
+            if (fixing) {
+                float mine = 9, others = 9;
+                for (uint i = 0; i < u.count; i++) {
+                    float d = capsule(p, tubes[i].a.xyz, tubes[i].b.xyz, tubes[i].a.w);
+                    if (floor(tubes[i].b.w) == u.focus) mine = min(mine, d); else others = min(others, d);
+                }
+                float heat = saturate((others - mine) / 0.03 + 0.5);
+                tint = mix(tint, float3(0.12, 0.78, 1.25), heat);
+                base = mix(base, 0.88, heat);
+            }
+            // A dark line beside anything clearly in front, and a little more light on what is nearer.
+            float line = 0;
+            for (uint i = 0; i < u.count; i++) {
+                float2 a = tubes[i].a.xy, ba = tubes[i].b.xy - a;
+                float t = saturate(dot(p.xy - a, ba) / max(dot(ba, ba), 1e-8));
+                float beside = length(p.xy - a - ba * t) - tubes[i].a.w;
+                float ahead = mix(tubes[i].a.z, tubes[i].b.z, t) - p.z;
+                line = max(line, smoothstep(0.0, 0.03, ahead) * (1 - smoothstep(0.004, 0.022, beside)));
+            }
+            float depth = mix(0.8, 1.15, saturate((p.z - u.back) / max(u.front - u.back, 0.001)));
+            color = (tint * light * crease * depth + rim * 0.45) * (1 - 0.6 * line);
+            alpha = max(base + (1 - base) * rim, line * 0.85);
+        }
+        pixel = uchar4(float4(saturate(color) * alpha, alpha) * 255);
+    }
+    """
+}

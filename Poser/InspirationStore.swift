@@ -99,6 +99,7 @@ final class InspirationStore: ObservableObject {
             if let originalData { try originalData.write(to: originalURL, options: .atomic) }
             try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
             library = updated
+            ImportedStickers.link(image, to: stickerURL(id))
             if let replacing { deleteFiles([replacing]) }
         } catch {
             try? fileManager.removeItem(at: imageURL)
@@ -112,9 +113,14 @@ final class InspirationStore: ObservableObject {
         let key = item.filename as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
         guard let image = UIImage(contentsOfFile: folder.appendingPathComponent(item.filename).path) else { return nil }
+        ImportedStickers.link(image, to: stickerURL(item.id))
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
         imageCache.setObject(image, forKey: key, cost: cost)
         return image
+    }
+
+    private func stickerURL(_ id: UUID) -> URL {
+        folder.appendingPathComponent("\(id.uuidString).sticker")
     }
 
     /// Original bytes preserve EXIF lens and depth metadata for later shot analysis.
@@ -124,6 +130,7 @@ final class InspirationStore: ObservableObject {
 
     func poseImage(for item: InspirationItem) -> UIImage? {
         if item.subjectIsolated != true, let original = originalData(for: item), let image = UIImage(data: original) {
+            ImportedStickers.link(image, to: stickerURL(item.id))
             return image
         }
         return image(for: item)
@@ -189,7 +196,8 @@ final class InspirationStore: ObservableObject {
         for item in removed {
             let imageURL = folder.appendingPathComponent(item.filename)
             let originalURL = folder.appendingPathComponent("\(item.id.uuidString).original")
-            for url in [imageURL, originalURL] {
+            ImportedStickers.forget(stickerURL(item.id))
+            for url in [imageURL, originalURL, stickerURL(item.id)] {
                 do {
                     try fileManager.removeItem(at: url)
                 } catch let error as CocoaError where error.code == .fileNoSuchFile {

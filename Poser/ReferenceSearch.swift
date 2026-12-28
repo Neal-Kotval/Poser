@@ -110,7 +110,7 @@ struct ImportInspection {
                     || points[.leftAnkle] != nil || points[.rightAnkle] != nil
                 return (box, !legs, points)
             }.sorted { $0.box.midX < $1.box.midX }
-            let people = detected.enumerated().map { index, person in
+            var people = detected.enumerated().map { index, person in
                 let box = person.box.insetBy(dx: -max(0.035, person.box.width * 0.2), dy: -person.box.height * 0.11)
                     .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
                 return Person(id: index, box: box, topHalf: person.topHalf)
@@ -122,10 +122,15 @@ struct ImportInspection {
                 try? handler.perform([maskRequest])
                 if let masks = maskRequest.results?.first {
                     let context = CIContext()
-                    var assigned: Set<Int> = []
+                    var assigned: [Int: Int] = [:]
+                    for person in people.sorted(by: { $0.box.width * $0.box.height > $1.box.width * $1.box.height }) {
+                        if let instance = instance(in: masks, around: detected[person.id].points), !assigned.values.contains(instance) {
+                            assigned[person.id] = instance
+                        }
+                    }
+                    people = withoutStrays(people, cutOut: Set(assigned.keys))
                     for person in people {
-                        guard let instance = instance(in: masks, around: detected[person.id].points),
-                              assigned.insert(instance).inserted,
+                        guard let instance = assigned[person.id],
                               let buffer = try? masks.generateMaskedImage(ofInstances: IndexSet(integer: instance),
                                                                            from: handler, croppedToInstancesExtent: false)
                         else { continue }
@@ -154,6 +159,21 @@ struct ImportInspection {
             }
             return ImportInspection(photo: normalized, people: people, selections: selections, outlines: outlines)
         }.value
+    }
+
+    /// Someone without a cutout of their own is usually a bystander at the edge, or the same person found twice.
+    static func withoutStrays(_ people: [Person], cutOut: Set<Int>) -> [Person] {
+        let found = people.filter { cutOut.contains($0.id) }
+        guard let tallest = found.map(\.box.height).max() else { return people }
+        return people.filter { person in
+            if cutOut.contains(person.id) { return true }
+            let area = person.box.width * person.box.height
+            let covered = found.contains {
+                let shared = $0.box.intersection(person.box)
+                return !shared.isNull && shared.width * shared.height > area * 0.5
+            }
+            return !covered && person.box.height >= tallest * 0.5
+        }
     }
 
     private static func instance(in observation: VNInstanceMaskObservation, around points: [PoseJoint: CGPoint]) -> Int? {

@@ -5,6 +5,25 @@ import Photos
 import Vision
 import ImageIO
 
+/// Reads each pose once and remembers it, so an imported photo can be read before its camera opens.
+@MainActor
+enum PoseReadings {
+    private static var tasks: [(id: UUID, task: Task<PhotoAnalysis?, Never>)] = []
+
+    @discardableResult
+    static func read(_ pose: PoseChoice) -> Task<PhotoAnalysis?, Never> {
+        if let known = tasks.first(where: { $0.id == pose.id }) { return known.task }
+        let task = Task {
+            let result = try? await AnalysisService.analyze(pose.image, body: ReferenceCatalog.asset(id: pose.id)?.body)
+            if result == nil { tasks.removeAll { $0.id == pose.id } }
+            return result
+        }
+        tasks.append((pose.id, task))
+        if tasks.count > 24 { tasks.removeFirst() }
+        return task
+    }
+}
+
 final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
@@ -25,32 +44,59 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var onPhoto: ((UIImage) -> Void)?
     private var photoID: Int64?
     private var frameAspect: CGFloat = 0.75
+    private var framesSeen = 0
+    var preparation: (id: UUID, task: Task<Void, Never>)?
+    /// Belongs to the camera so it can be running before there is a screen to show it on.
+    @MainActor private(set) lazy var preview: PreviewView = {
+        let view = PreviewView()
+        view.layer.videoGravity = .resizeAspectFill
+        view.layer.session = session
+        return view
+    }()
+
+    /// Gets the picture and the pose ready so the camera opens with nothing left to load.
+    @MainActor func warm(_ pose: PoseChoice?) async {
+        start()
+        var posed = pose == nil
+        if let pose {
+            isReadingPose = true
+            preparation = (pose.id, Task {
+                configure(await PoseReadings.read(pose).value)
+                posed = true
+            })
+        }
+        let limit = Date().addingTimeInterval(0.9)
+        while Date() < limit, !(posed && (isLive || isDemo)) {
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+    }
     @Published var isReady = false
+    /// Frames are arriving and the exposure has settled.
+    @Published var isLive = false
     @Published var isDemo = false
     @Published var isCapturing = false
+    @Published var isReadingPose = false
     @Published var isPermissionDenied = false
     @Published var message: String?
     @Published var instruction: CoachInstruction = .checkSetup
     @Published var live: [PoseJoint: CGPoint] = [:]
-    @Published var guide: [PoseJoint: CGPoint] = [:]
+    @Published var guide: Body3D?
     @Published var aspect: CGFloat = 0.75
 
     func configure(_ analysis: PhotoAnalysis?) {
         expiry?.cancel()
+        isReadingPose = false
         instruction = .checkSetup
         live = [:]
-        guide = [:]
+        guide = nil
         coach = nil
         pose = analysis?.poseSkeleton
         targetLock.withLock { target = nil }
-        guard let analysis, let pose, PoseMatcher.compare(reference: pose, live: pose) != nil else { return }
+        guard let analysis else { return }
         let spec = analysis.shotSpec.withSubjectBox(analysis.subjectBox)
         let coach = LiveCoach(spec: spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
-        guide = coach.guideJoints(for: pose)
-        guard guide[.leftShoulder] != nil, guide[.rightShoulder] != nil else {
-            guide = [:]
-            return
-        }
+        guide = coach.guideBody
+        guard let pose, PoseMatcher.compare(reference: pose, live: pose) != nil else { return }
         self.coach = coach
         instruction = .findSubject
         targetLock.withLock { target = (UUID(), coach.targetBox?.midX ?? 0.5) }
@@ -64,7 +110,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     private func receive(_ reading: LiveReading) {
-        guard let coach, let pose else { return }
+        guard let coach else { return }
         guard reading.subjectBox != nil, reading.pose != nil else {
             loseSubject()
             return
@@ -74,7 +120,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let next = coach.update(reading: reading, pitchDegrees: 0, rollDegrees: roll)
         if let ratio = reading.frameAspect, ratio != aspect {
             aspect = ratio
-            guide = coach.guideJoints(for: pose)
+            guide = coach.guideBody
         }
         var joints = reading.joints
         for (joint, point) in reading.joints {
@@ -108,13 +154,14 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         receive(reading)
     }
 
-    func start() {
+    @MainActor func start() {
         #if targetEnvironment(simulator)
         isDemo = true
         isReady = true
         isPermissionDenied = false
         message = nil
         #else
+        let layer = preview.layer
         queue.async { self.wantsToRun = true }
         AVCaptureDevice.requestAccess(for: .video) { [weak self] allowed in
             guard let self else { return }
@@ -153,6 +200,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                         connection.isCameraIntrinsicMatrixDeliveryEnabled = true
                     }
                     self.session.commitConfiguration()
+                    if let connection = layer.connection, connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
                     self.isConfigured = true
                 }
                 if !self.session.isRunning { self.session.startRunning() }
@@ -184,7 +232,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         queue.async {
             self.wantsToRun = false
             if self.session.isRunning { self.session.stopRunning() }
-            DispatchQueue.main.async { self.isReady = false }
+            self.videoQueue.async { self.framesSeen = 0 }
+            DispatchQueue.main.async {
+                self.isReady = false
+                self.isLive = false
+            }
         }
         #endif
     }
@@ -262,6 +314,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if framesSeen < 6 {
+            framesSeen += 1
+            if framesSeen == 6 { DispatchQueue.main.async { self.isLive = true } }
+        }
         guard let current = targetLock.withLock({ target }) else { return }
         if analyzedTargetID != current.id {
             analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
@@ -277,18 +333,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 }
 
 struct CameraPreview: UIViewRepresentable {
-    let session: AVCaptureSession
-    let isReady: Bool
+    let view: PreviewView
 
-    func makeUIView(context: Context) -> PreviewView {
-        let view = PreviewView()
-        view.layer.videoGravity = .resizeAspectFill
-        view.layer.session = session
-        return view
-    }
-    func updateUIView(_ uiView: PreviewView, context: Context) {
-        if isReady { uiView.setNeedsLayout() }
-    }
+    func makeUIView(context: Context) -> PreviewView { view }
+    func updateUIView(_ uiView: PreviewView, context: Context) { }
 }
 
 final class PreviewView: UIView {
@@ -313,7 +361,7 @@ struct ShootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("poser.autoSave") private var autoSave = false
-    @StateObject private var camera = CameraModel()
+    @StateObject private var camera: CameraModel
 
     @State private var pose: PoseChoice?
     @State private var scene: UIImage?
@@ -326,6 +374,9 @@ struct ShootView: View {
     @State private var pile: [CompletedShot] = []
     @State private var pileSticker: UIImage?
     @State private var pileAppearance = 0
+    @State private var dropping: UIImage?
+    @State private var frames = ScreenFrames()
+    @State private var matchesShown = false
     @State private var pending: PendingTake?
     @State private var saveFailed = false
     @State private var confirmDiscard = false
@@ -336,10 +387,13 @@ struct ShootView: View {
     @State private var scoring = false
     @State private var viewfinderSize: CGSize = .zero
 
+    private let waiting: Bool
     private let onBrowse: () -> Void
     private let onClose: (UUID?) -> Void
 
-    init(pose: PoseChoice?, scanImage: UIImage?, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+    init(pose: PoseChoice?, scanImage: UIImage?, camera: CameraModel? = nil, waiting: Bool = false, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+        self.waiting = waiting
+        _camera = StateObject(wrappedValue: camera ?? CameraModel())
         _pose = State(initialValue: pose)
         _scene = State(initialValue: scanImage)
         _isScanning = State(initialValue: scanImage != nil)
@@ -388,11 +442,19 @@ struct ShootView: View {
         .environment(\.colorScheme, .dark)
         .task(id: pose?.id) {
             nextPose = swapOptions.dropFirst().first
-            camera.configure(nil)
-            guard let pose else { return }
-            let result = try? await AnalysisService.analyze(pose.image)
-            guard !Task.isCancelled else { return }
-            camera.configure(result)
+            let ready = camera.preparation
+            camera.preparation = nil
+            if let ready, ready.id == pose?.id {
+                await ready.task.value
+                guard !Task.isCancelled else { return }
+            } else {
+                camera.configure(nil)
+                guard let pose else { return }
+                camera.isReadingPose = true
+                let result = await PoseReadings.read(pose).value
+                guard !Task.isCancelled else { return }
+                camera.configure(result)
+            }
             if let sample { await camera.analyzeSample(sample) }
         }
         .task(id: scene) {
@@ -402,9 +464,11 @@ struct ShootView: View {
         .task(id: latestTake?.id) {
             pileSticker = nil
             guard let latestTake, let photo = shoots.photoThumbnail(for: latestTake) else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
             let sticker = await StickerRenderer.sticker(from: photo)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) { pileSticker = sticker }
+            withAnimation(reduceMotion ? .poserFade : .poserSlap) { pileSticker = sticker }
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) { pileSticker = nil }
@@ -433,7 +497,7 @@ struct ShootView: View {
             if kind == .findSubject { savedBanner = false }
         }
         .onChange(of: instruction) { _, text in
-            if pose != nil, showsViewfinder, UIAccessibility.isVoiceOverRunning {
+            if pose != nil, !waiting, showsViewfinder, UIAccessibility.isVoiceOverRunning {
                 AccessibilityNotification.Announcement(text).post()
             }
         }
@@ -464,6 +528,14 @@ struct ShootView: View {
             Text("You can keep it here and try saving again.")
         }
         .sensoryFeedback(.impact(weight: .light), trigger: pileAppearance)
+        .sensoryFeedback(.impact(weight: .light), trigger: matched) { _, now in now && !waiting }
+        .overlay {
+            if let dropping, let from = frames["finder"], let to = frames["pile"] {
+                ShotDrop(photo: dropping, from: from,
+                         to: CGRect(x: to.midX - 30, y: to.midY - 39, width: 60, height: 78)) { self.dropping = nil }
+                    .id(pileAppearance)
+            }
+        }
     }
 
     private func viewfinder(top: CGFloat) -> some View {
@@ -476,10 +548,12 @@ struct ShootView: View {
                         } else if camera.isDemo, let sample {
                             fill(sample, size: frame.size)
                         } else {
-                            CameraPreview(session: camera.session, isReady: camera.isReady)
+                            CameraPreview(view: camera.preview)
+                                .opacity(camera.isLive ? 1 : 0)
+                                .animation(.easeOut(duration: 0.15), value: camera.isLive)
                         }
-                        if pose != nil, !saveFailed, !camera.guide.isEmpty {
-                            PoseFigure(target: camera.guide, live: camera.live, aspect: camera.aspect,
+                        if pose != nil, !saveFailed, let guide = camera.guide {
+                            PoseFigure(target: guide, live: camera.live, aspect: camera.aspect,
                                        correction: camera.instruction.correction, framing: camera.instruction.kind)
                                 .opacity(matched ? 0 : 1)
                                 .animation(.easeOut(duration: 0.16), value: matched)
@@ -499,6 +573,7 @@ struct ShootView: View {
                 .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
                 .overlay(alignment: .top) { frameControls(top: top) }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewfinderSize = $0 }
+                .tracked("finder", in: frames)
             }
             footer
         }
@@ -507,9 +582,12 @@ struct ShootView: View {
     private var footer: some View {
         let controls = pose != nil && !saveFailed && (camera.message == nil || camera.isReady || camera.isPermissionDenied)
         return VStack(spacing: 0) {
-            Text(instruction)
-                .font(.poser(22, .semibold)).tracking(-0.4)
-                .multilineTextAlignment(.center)
+            HStack(spacing: 10) {
+                if showsReading { ProgressView().tint(.white).accessibilityHidden(true) }
+                Text(instruction)
+                    .font(.poser(22, .semibold)).tracking(-0.4)
+                    .multilineTextAlignment(.center)
+            }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 27)
                 .padding(.horizontal, 20)
@@ -521,7 +599,7 @@ struct ShootView: View {
                 mainButton("Try again") { camera.start() }.padding(.horizontal, 20)
             } else if pose != nil {
                 HStack(spacing: 0) {
-                    takesButton.frame(maxWidth: .infinity)
+                    takesButton.tracked("pile", in: frames).frame(maxWidth: .infinity)
                     shutter.frame(width: 104, height: 104)
                     swapButton.frame(maxWidth: .infinity)
                 }
@@ -536,12 +614,19 @@ struct ShootView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// Library poses are worked out ahead of time, so only imported photos are worth mentioning.
+    private var showsReading: Bool {
+        guard camera.isReadingPose, let pose, !saveFailed, camera.message == nil, !savedBanner else { return false }
+        return ReferenceCatalog.asset(id: pose.id) == nil
+    }
+
     private var instruction: String {
         if saveFailed { return "Couldn’t save this take" }
         if let message = camera.message { return message }
         if pose == nil { return "Point at where you want to shoot" }
         if matched, matchedPoseID == pose?.id { return "Saved. Take a few more" }
         if savedBanner { return "Saved in Shots" }
+        if showsReading { return "Getting your pose ready" }
         return camera.instruction.shootText
     }
 
@@ -549,6 +634,12 @@ struct ShootView: View {
         HStack(alignment: .top) {
             roundButton("close", label: showsScene ? "Close scan" : "Close camera", action: close)
                 .disabled(camera.isCapturing)
+            if let pose, let asset = ReferenceCatalog.asset(id: pose.id) {
+                let saved = likes.isLiked(asset.assetName)
+                roundButton(saved ? "bookmark-on" : "bookmark", label: saved ? "Remove from Saved" : "Save pose") { likes.toggle(asset.assetName) }
+                    .sensoryFeedback(.selection, trigger: saved)
+                    .padding(.leading, 4)
+            }
             Spacer()
             if let pose {
                 Button { showReference = true } label: {
@@ -557,8 +648,9 @@ struct ShootView: View {
                         .rotationEffect(.degrees(4))
                         .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.poser)
                 .accessibilityLabel("See reference photo")
+                .opacity(waiting ? 0 : 1)
             } else if showsScene, !isScanning {
                 roundButton("again", label: "Scan again", action: scanAgain)
             }
@@ -571,13 +663,19 @@ struct ShootView: View {
         Button(action: takePhoto) {
             ZStack {
                 Circle().fill(.white).padding(11)
+                    .scaleEffect(camera.isCapturing && !reduceMotion ? 0.84 : 1)
+                    .animation(.poserPress, value: camera.isCapturing)
                 Circle().strokeBorder(matched ? Color.poserBlue : .white, lineWidth: matched ? 6 : 5)
-                if matched { Circle().stroke(.white, lineWidth: 2.5).padding(-1.25) }
+                if matched {
+                    Circle().stroke(.white, lineWidth: 2.5).padding(-1.25)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 1.25).combined(with: .opacity))
+                }
             }
+            .animation(.poserSlap, value: matched)
             .frame(width: 88, height: 88)
             .opacity(camera.isCapturing ? 0.68 : 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser(depth: 0.93))
         .disabled(!camera.isReady || camera.isCapturing)
         .accessibilityLabel("Take photo")
         .accessibilityIdentifier("takePhoto")
@@ -594,6 +692,7 @@ struct ShootView: View {
                             .frame(width: 110, height: 132)
                             .rotationEffect(.degrees(-7))
                             .offset(x: -8, y: -58)
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
                     } else {
                         ForEach(Array(recent.enumerated().reversed()), id: \.element.id) { index, take in
                             Image(uiImage: shoots.photoThumbnail(for: take) ?? thumbnail).resizable().scaledToFill()
@@ -602,15 +701,16 @@ struct ShootView: View {
                                 .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.white, lineWidth: 4) }
                                 .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
                                 .rotationEffect(.degrees([-1, 6, -8][index]))
+                                .opacity(index == 0 && dropping != nil ? 0 : 1)
                         }
                     }
                 }
                 .frame(width: 76, height: 78)
                 .id(latestTake.id)
-                .transition(reduceMotion ? .opacity : .offset(y: -18).combined(with: .opacity))
+                .transition(.opacity)
                 .contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.poser)
             .disabled(camera.isCapturing)
             .accessibilityLabel("Review takes")
         } else {
@@ -632,7 +732,7 @@ struct ShootView: View {
             .frame(minWidth: 46, minHeight: 76)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser)
         .disabled(camera.isCapturing)
         .accessibilityLabel("Swap pose")
     }
@@ -686,7 +786,7 @@ struct ShootView: View {
             if isScanning {
                 message("Looking around", "Finding poses that fit this place.").frame(minHeight: 144, alignment: .top)
             } else if matches.isEmpty {
-                Image("peck").resizable().scaledToFit().stickerShadow().frame(height: 128)
+                PigeonView(.peck, height: 128)
                     .padding(.top, -74).accessibilityHidden(true)
                 message("Nothing fits this place yet", "Try another angle, or\npick any pose you like.")
                     .frame(minHeight: 162, alignment: .top)
@@ -699,8 +799,10 @@ struct ShootView: View {
             if !isScanning, !matches.isEmpty {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .bottom, spacing: 8) {
-                        ForEach(matches.compactMap { option(for: $0.id) }) { option in
+                        ForEach(Array(matches.compactMap { option(for: $0.id) }.enumerated()), id: \.element.id) { index, option in
                             poseButton(option, width: 114, height: 344, showsTitle: true)
+                                .offset(y: matchesShown || reduceMotion ? 0 : 380)
+                                .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: matchesShown)
                         }
                     }
                     .scrollTargetLayout()
@@ -712,15 +814,14 @@ struct ShootView: View {
                 .scrollClipDisabled()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 42)
+                .onAppear { matchesShown = true }
+                .onDisappear { matchesShown = false }
             }
         }
     }
 
     private var lookingAround: some View {
-        PhaseAnimator(reduceMotion ? ["back"] : ["back", "pigeon"]) { name in
-            Image(name).resizable().scaledToFit().stickerShadow().frame(height: 146).id(name).transition(.identity)
-        } animation: { _ in .linear(duration: 0.01).delay(0.8) }
-        .accessibilityHidden(true)
+        PigeonView(.look, height: 146)
     }
 
     private func scanAgain() {
@@ -745,7 +846,7 @@ struct ShootView: View {
                 Text("Browse poses").font(.poser(17, .semibold))
                     .frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.poser)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 24)
@@ -756,7 +857,7 @@ struct ShootView: View {
             Color.black
                 .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
                 .overlay(alignment: .top) { frameControls(top: top) }
-            Image("nap").resizable().scaledToFit().stickerShadow().frame(height: 150)
+            SleepyPigeon(height: 150)
                 .padding(.top, -124).accessibilityHidden(true)
             message("Camera access is off", "Turn it on in Settings to take shots here.")
                 .padding(.top, 8)
@@ -774,7 +875,7 @@ struct ShootView: View {
                 .background(.black.opacity(reduceTransparency ? 1 : 0.50), in: .circle)
                 .contentShape(.circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser)
         .accessibilityLabel(label)
     }
 
@@ -786,7 +887,7 @@ struct ShootView: View {
                 .frame(maxWidth: .infinity, minHeight: 54)
                 .background(Color.poserBlue, in: .capsule)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser)
         .opacity(disabled ? 0.52 : 1)
         .disabled(disabled)
     }
@@ -849,7 +950,7 @@ struct ShootView: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.poser)
         .accessibilityLabel(option.title)
         .accessibilityAddTraits(pose?.id == option.id ? .isSelected : [])
     }
@@ -902,8 +1003,12 @@ struct ShootView: View {
                                       referenceID: take.reference.id, createdAt: take.date)
             pending = nil
             saveFailed = false
-            let motion: Animation = reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0.16)
-            withAnimation(motion) { pile.insert(shot, at: 0) }
+            if reduceMotion {
+                withAnimation(.easeOut(duration: 0.15)) { pile.insert(shot, at: 0) }
+            } else {
+                dropping = shoots.photoThumbnail(for: shot)
+                pile.insert(shot, at: 0)
+            }
             pileAppearance += 1
             matchedPoseID = take.matched ? take.reference.id : nil
             savedBanner = true

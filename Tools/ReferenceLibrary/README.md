@@ -118,3 +118,7 @@ Scene matching compares a scan with labels made ahead of time. Rerun this whenev
 ```sh
 swift Tools/ReferenceLibrary/scene_labels.swift Poser/PinterestLibrary
 ```
+
+## 3D bodies
+
+The figure in the camera is drawn from `Poser/PinterestLibrary/bodies.json`, made ahead of time by `bodies.py`. Rerun it whenever photos in `Poser/PinterestLibrary` change, after `stickers.swift`, since it uses the cutouts to know who the subject is. Photos people import are read on the phone by the same model, converted by `large_body_model.py`. It's too big for git, so see `Poser/BodyModels/README.md` for adding it. Without it, or when the phone is short on memory, the app uses the smaller `Poser/BodyPose.mlpackage`, made by `body_model.py`. Setup steps are at the top of each script.

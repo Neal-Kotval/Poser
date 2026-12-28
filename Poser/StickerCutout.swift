@@ -8,7 +8,7 @@ struct StickerCutout {
     let frame: CGRect
     let photo: CIImage
 
-    static func make(from input: CIImage, limit: CGFloat, context: CIContext) -> StickerCutout? {
+    static func make(from input: CIImage, limit: CGFloat, context: CIContext) async -> StickerCutout? {
         let extent = input.extent
         guard !extent.isInfinite, extent.width > 0, extent.height > 0 else { return nil }
         let scale = min(1, limit / max(extent.width, extent.height))
@@ -16,7 +16,7 @@ struct StickerCutout {
             .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let size = photo.extent.size
-        guard let mask = SubjectMask.mask(for: photo),
+        guard let mask = await SubjectMask.mask(for: photo, context: context),
               let subject = subjectBounds(mask, size: size, context: context) else { return nil }
 
         let radius = max(2, max(subject.width, subject.height) * 0.016)
@@ -60,16 +60,149 @@ struct StickerCutout {
 }
 
 enum SubjectMask {
-    static func mask(for photo: CIImage) -> CIImage? {
+    private typealias Body = [VNHumanBodyPoseObservation.JointName: VNRecognizedPoint]
+
+    /// The lift finds the subject with crisp edges and whatever they hold, but can drop limbs that are small, backlit or in shadow.
+    /// The segmenter is told where the body is, so it finds those. Together they make the whole person.
+    static func mask(for photo: CIImage, context: CIContext) async -> CIImage? {
         let handler = VNImageRequestHandler(ciImage: photo)
+        let body = mainBody(handler)
+        let joints = body.values.map(\.location)
+        var person: CIImage?
+        if #available(iOS 27.0, macOS 27.0, *) { person = await segment(at: body, in: photo, context: context) }
+        guard let found = subjects(handler) else { return person }
+        let chosen = people(in: found, handler: handler)
+        // The subject can be a passerby near the lens. Look again close up at the person whose pose is copied.
+        if !joints.isEmpty, hits(chosen, in: found, joints) == 0 { return person ?? closeUp(of: joints, in: photo) }
+        guard let lifted = scaled(found, chosen, handler, to: photo.extent) else { return person }
+        guard let person else { return lifted }
+        return lifted.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: person])
+    }
+
+    /// Cuts out whatever the joints sit on. Nil until the system has downloaded the model.
+    @available(iOS 27.0, macOS 27.0, *)
+    private static func segment(at body: Body, in photo: CIImage, context: CIContext) async -> CIImage? {
+        let points = seeds(body)
+        guard let first = points.first, let pixels = context.createCGImage(photo, from: photo.extent) else { return nil }
+        let request = GenerateIterativeSegmentationRequest(seedPoint: first)
+        request.qualityLevel = .accurate
+        let handler = ImageRequestHandler(pixels)
+        do {
+            // The first run has to have a single point. More can only be added after it.
+            var result = try await handler.perform(request)
+            if points.count > 1 {
+                for point in points.dropFirst() { try request.addIncludedPoint(point) }
+                result = try await handler.perform(request)
+            }
+            guard let result else { return nil }
+            // Hardened, so half-sure areas don't show up as haze.
+            let mask = result.pixelBuffer.withUnsafeBuffer { fitted($0, to: photo.extent) }
+                .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 4])
+                .applyingFilter("CIColorClamp")
+            // Specks vanish when the mask shrinks, so growing it back leaves only real body parts.
+            let radius = max(photo.extent.width, photo.extent.height) * 0.004
+            let solid = mask.applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: radius])
+                .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: radius * 2])
+            return mask.applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: solid])
+                .cropped(to: photo.extent)
+        } catch {
+            _ = download
+            return nil
+        }
+    }
+
+    /// Points that are surely on the person, 13 at most because the request takes no more.
+    @available(iOS 27.0, macOS 27.0, *)
+    private static func seeds(_ body: Body) -> [NormalizedPoint] {
+        let limbs: [VNHumanBodyPoseObservation.JointName] = [
+            .leftShoulder, .rightShoulder, .leftHip, .rightHip, .leftElbow, .rightElbow,
+            .leftWrist, .rightWrist, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle
+        ]
+        let found = limbs.compactMap { body[$0] }
+        // Vision can put a hidden hand on a fire hydrant. It is much less sure of that joint than of the rest of the body.
+        let typical = found.map(\.confidence).sorted().dropFirst(found.count / 2).first ?? 0
+        var points = found.filter { $0.confidence >= typical * 0.75 }.map { NormalizedPoint(x: $0.x, y: $0.y) }
+        // The nose alone is on the edge of a face seen from the side, so aim for the middle of the head.
+        let face = [.nose, .leftEye, .rightEye, .leftEar, .rightEar].compactMap { body[$0] }
+        if !face.isEmpty {
+            let count = Double(face.count)
+            points.append(NormalizedPoint(x: face.map(\.x).reduce(0, +) / count, y: face.map(\.y).reduce(0, +) / count))
+        }
+        return points
+    }
+
+    /// Starts once per launch, the first time the model turns out to be missing.
+    @available(iOS 27.0, macOS 27.0, *)
+    static let download = Task(priority: .utility) {
+        try await GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5)).downloadAssets()
+    }
+
+    private static func closeUp(of joints: [CGPoint], in photo: CIImage) -> CIImage? {
+        let frame = photo.extent
+        let points = joints.map { CGPoint(x: frame.minX + $0.x * frame.width, y: frame.minY + $0.y * frame.height) }
+        let x = points.map(\.x), y = points.map(\.y)
+        let body = CGRect(x: x.min()!, y: y.min()!, width: x.max()! - x.min()!, height: y.max()! - y.min()!)
+        let margin = max(body.width, body.height) * 0.3
+        let area = body.insetBy(dx: -margin, dy: -margin).intersection(frame).integral
+        let crop = photo.cropped(to: area).transformed(by: CGAffineTransform(translationX: -area.minX, y: -area.minY))
+        let handler = VNImageRequestHandler(ciImage: crop)
+        let inside = points.map { CGPoint(x: ($0.x - area.minX) / area.width, y: ($0.y - area.minY) / area.height) }
+        guard let found = subjects(handler),
+              let best = found.allInstances.max(by: { hits([$0], in: found, inside) < hits([$1], in: found, inside) }),
+              hits([best], in: found, inside) * 2 >= inside.count,
+              let mask = scaled(found, [best], handler, to: crop.extent) else { return nil }
+        return mask.transformed(by: CGAffineTransform(translationX: area.minX, y: area.minY))
+            .composited(over: CIImage(color: .black).cropped(to: frame))
+    }
+
+    private static func subjects(_ handler: VNImageRequestHandler) -> VNInstanceMaskObservation? {
         let request = VNGenerateForegroundInstanceMaskRequest()
-        guard VisionRunner.perform(request, on: handler) == nil, let found = request.results?.first,
-              let buffer = try? found.generateScaledMaskForImage(forInstances: people(in: found, handler: handler),
-                                                                 from: handler) else { return nil }
+        guard VisionRunner.perform(request, on: handler) == nil else { return nil }
+        return request.results?.first
+    }
+
+    private static func scaled(_ found: VNInstanceMaskObservation, _ chosen: IndexSet, _ handler: VNImageRequestHandler,
+                               to extent: CGRect) -> CIImage? {
+        guard let buffer = try? found.generateScaledMaskForImage(forInstances: chosen, from: handler) else { return nil }
+        return fitted(buffer, to: extent)
+    }
+
+    private static func fitted(_ buffer: CVPixelBuffer, to extent: CGRect) -> CIImage {
         let raw = CIImage(cvPixelBuffer: buffer)
-        return raw.transformed(by: CGAffineTransform(scaleX: photo.extent.width / raw.extent.width,
-                                                     y: photo.extent.height / raw.extent.height))
-            .cropped(to: photo.extent)
+        return raw.transformed(by: CGAffineTransform(scaleX: extent.width / raw.extent.width,
+                                                     y: extent.height / raw.extent.height))
+            .cropped(to: extent)
+    }
+
+    /// Joints of the largest person, the same one the pose comes from. Empty when Vision reads no body.
+    private static func mainBody(_ handler: VNImageRequestHandler) -> Body {
+        let request = VNDetectHumanBodyPoseRequest()
+        VisionRunner.perform(request, on: handler)
+        let people = (request.results ?? []).compactMap { person in
+            (try? person.recognizedPoints(.all))?.filter { $0.value.confidence > 0.3 }
+        }.filter { $0.count >= 5 }
+        func area(_ body: Body) -> CGFloat {
+            let x = body.values.map(\.x), y = body.values.map(\.y)
+            return (x.max()! - x.min()!) * (y.max()! - y.min()!)
+        }
+        guard let main = people.max(by: { area($0) < area($1) }) else { return [:] }
+        // Someone this small is in the background, and the big cutout is the subject after all.
+        return main.values.map(\.y).max()! - main.values.map(\.y).min()! < 0.2 ? [:] : main
+    }
+
+    /// How many of the points land on the chosen instances.
+    private static func hits(_ chosen: IndexSet, in found: VNInstanceMaskObservation, _ points: [CGPoint]) -> Int {
+        let labels = found.instanceMask
+        guard CVPixelBufferLockBaseAddress(labels, .readOnly) == kCVReturnSuccess else { return 0 }
+        defer { CVPixelBufferUnlockBaseAddress(labels, .readOnly) }
+        guard let bytes = CVPixelBufferGetBaseAddress(labels)?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+        let width = CVPixelBufferGetWidth(labels), height = CVPixelBufferGetHeight(labels)
+        let stride = CVPixelBufferGetBytesPerRow(labels)
+        return points.filter { point in
+            let x = min(width - 1, max(0, Int(point.x * CGFloat(width))))
+            let y = min(height - 1, max(0, Int((1 - point.y) * CGFloat(height))))
+            return chosen.contains(Int(bytes[y * stride + x]))
+        }.count
     }
 
     private static func people(in found: VNInstanceMaskObservation, handler: VNImageRequestHandler) -> IndexSet {

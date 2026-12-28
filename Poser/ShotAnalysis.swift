@@ -287,9 +287,19 @@ struct PoseSkeleton {
 }
 
 enum AnalysisService {
-    static func analyze(_ image: UIImage, imageData: Data? = nil) async throws -> PhotoAnalysis {
+    /// An import's saved cutout, made now if it isn't there yet. It tells the body model which person to read.
+    private static func importedCutout(of image: UIImage) async -> BodyReader.Cutout? {
+        guard ImportedStickers.file(for: image) != nil, await StickerRenderer.sticker(from: image) != nil,
+              let sticker = ImportedStickers.sticker(for: image), let picture = sticker.image.uprightCIImage else { return nil }
+        let frame = sticker.frame.applying(CGAffineTransform(scaleX: 1 / sticker.source.width, y: 1 / sticker.source.height))
+        return BodyReader.Cutout(image: picture, frame: frame)
+    }
+
+    /// `body` is the pose worked out ahead of time for a library photo. Without one, the phone reads it itself.
+    static func analyze(_ image: UIImage, imageData: Data? = nil, body known: Body3D? = nil) async throws -> PhotoAnalysis {
         guard let cgImage = image.cgImage else { throw AnalysisError.invalidImage }
         let orientation = CGImagePropertyOrientation(image.imageOrientation)
+        let cutout = known == nil ? await importedCutout(of: image) : nil
         return await Task.detached(priority: .userInitiated) {
             // Decode the same original photo used by ShotSpecEstimator when available, so the
             // displayed skeleton and measured setup refer to the same oriented image.
@@ -310,7 +320,26 @@ enum AnalysisService {
 
             let observations = Array((classify.results ?? []).prefix(15))
             let labels = observations.prefix(8).map(\.identifier)
-            let pose = person.results.flatMap(Pose2DReader.mainPerson)
+            let everyone = VNDetectHumanRectanglesRequest()
+            everyone.upperBodyOnly = false
+            VisionRunner.perform(everyone, on: handler)
+            let uprightAspect = orientation.swapsDimensions
+                ? CGFloat(cgImage.height) / CGFloat(cgImage.width) : CGFloat(cgImage.width) / CGFloat(cgImage.height)
+            let main = person.results.flatMap(Pose2DReader.mainPerson)
+            let subject = (everyone.results ?? []).map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
+                .map { CGRect(x: $0.minX, y: 1 - $0.maxY, width: $0.width, height: $0.height) }
+                ?? main.flatMap { Pose2DReader.box(Pose2DReader.points($0)) }.map { $0.insetBy(dx: -$0.width * 0.1, dy: -$0.height * 0.1) }
+            var body = known ?? subject.flatMap { BodyReader.read(CIImage(cgImage: cgImage).oriented(orientation), person: $0, cutout: cutout) }
+            // Vision also finds passersby and faces on posters, so take whoever the body belongs to.
+            func miss(_ person: VNHumanBodyPoseObservation) -> CGFloat {
+                let seen = Pose2DReader.points(person)
+                return body?.named(like: seen, aspect: uprightAspect).miss(seen, aspect: uprightAspect) ?? .infinity
+            }
+            // The phone's own reading is rougher, so it needs more room before Vision counts as someone else.
+            let limit: CGFloat = known == nil ? 0.3 : 0.15
+            let closest = (person.results ?? []).min { miss($0) < miss($1) }.flatMap { miss($0) < limit ? $0 : nil }
+            let pose = body == nil ? main : closest
+            if let pose { body = body?.named(like: Pose2DReader.points(pose), aspect: uprightAspect) }
             // Decoding the photo another way finds joints that sat right at Vision's limit.
             let secondPass = VNDetectHumanBodyPoseRequest()
             if pose != nil, imageData != nil {
@@ -319,9 +348,13 @@ enum AnalysisService {
             let second = pose.flatMap { first in
                 (secondPass.results ?? []).first { Pose2DReader.isSamePerson(first, $0) }
             }
-            let uprightAspect = orientation.swapsDimensions
-                ? CGFloat(cgImage.height) / CGFloat(cgImage.width) : CGFloat(cgImage.width) / CGFloat(cgImage.height)
-            let poseSkeleton = pose.flatMap { PoseSkeleton.detected(from: $0, aspect: uprightAspect, second: second) }
+            var poseSkeleton = pose.flatMap { PoseSkeleton.detected(from: $0, aspect: uprightAspect, second: second) }
+            var torso = Pose2DReader.torso(pose.map(Pose2DReader.points) ?? [:])
+            if let known = known.flatMap({ _ in body }), PoseMatcher.compare(reference: poseSkeleton, live: poseSkeleton) == nil,
+               let skeleton = PoseSkeleton.normalized(known.visible.mapValues { CGPoint(x: $0.x * uprightAspect, y: $0.y) }) {
+                poseSkeleton = skeleton
+                torso = Pose2DReader.torso(known.visible)
+            }
             let primaryFace = face.results?.max(by: {
                 $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
             })
@@ -372,8 +405,12 @@ enum AnalysisService {
             let light = PhotoLight.measure(image, outline: estimate.spec.silhouette,
                                            subjectBox: estimate.spec.subjectBox, faceBox: faceBox)
             estimate.spec.light = light
-            let torso = Pose2DReader.torso(pose.map(Pose2DReader.points) ?? [:])
             estimate.spec.torsoJoints = torso
+            // Vision can miss someone small or in the dark, and the guide still needs a place to go.
+            estimate.spec.subjectBox = estimate.spec.subjectBox ?? body.flatMap { Pose2DReader.box($0.visible) }
+            let outline = CGMutablePath()
+            outline.addLines(between: estimate.spec.silhouette)
+            estimate.spec.body = estimate.spec.silhouette.count < 3 ? body : body?.trimmed { outline.contains($0) }
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)
