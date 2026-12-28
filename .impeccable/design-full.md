@@ -54,9 +54,9 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 
 **Camera frame.** Tall photo, 640 of 844, with controls below it so feet are never covered. Shots save at the same shape as the frame.
 
-**Pose figure.** Smooth, faceless body: ball head, tube arms and legs, no hands or feet. Blue at about half strength while lining up, so the person stays visible. Once most of the pose matches, the body fades to faint white and only the part to fix is Sky, with an arrow from the real hand or foot to where it goes. Some photos give no usable body, so fall back to the photo reference alone.
+**Pose figure.** Smooth, faceless body: ball head, tube arms and legs, no hands or feet. Blue at about half strength while lining up, so the person stays visible. Once most of the pose matches, the body fades to faint white and only the part to fix is Sky, with an arrow from the real wrist or ankle to where it goes. Some photos give no usable body, so fall back to the photo reference alone.
 
-**Shutter.** White circle with a white ring, on Ink. It only ever takes photos. When matched only the ring turns Blue. It is never disabled, even with no one detected.
+**Shutter.** White circle with a white ring, on Ink. It only ever takes photos. When matched only the ring turns Blue, with a thin white outer edge because Blue on Ink is dim outdoors. It is never disabled, even with no one detected.
 
 **Matched.** The ring turns Blue, the figure clears and the text says "Looks good. Take the shot". The scene never dims, so it cannot look like a capture. The sticker effect is saved for after the shot.
 
@@ -66,7 +66,7 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `docs/graphics/`.
 - **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
 - **Pigeon:** a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist (with camera) on the welcome screen, looking around while a scan runs, pecking when nothing matches, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
-- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on today's shoots in Shots. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
+- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
 - **Peel:** hold a cutout and its corner curls up, then send it as a sticker or save it. See `docs/peel-mockup.png`.
 - **App icon:** the tourist pigeon on Sky, in `docs/app-icon/`. Dark uses the same art on Ink. Tinted uses a flat gray version without the white edge.
@@ -74,9 +74,11 @@ See `docs/graphics-mockup.png`. Files and the renderer (`render.swift`) are in `
 ## Screens
 - **Scan:** the camera, one line, "Scan this place". Nothing drawn on the scene until the scan starts, then the pigeon looks around.
 - **Results:** the place on top, matching poses as large cutouts across the edge of the photo. Swipe for more. "Browse poses" is always offered too.
-- **Poses:** place names, "Saved" first, then a two-column wall of pop-out cards. Tapping a pose opens the camera directly, with no detail page. A small bookmark at the top right of each card saves it, and works without camera access.
+- **Poses:** place names, "Saved" first, then a two-column wall of pop-out cards. Tapping a pose opens the camera directly, with no detail page. The selected place is underlined and the next one is cut off at the edge, so it is clear the row scrolls. A small white bookmark on a dark circle at the top right of each card saves it, and works without camera access. Its 44 point area never opens the camera. In "Saved" the same button removes it, with "Undo".
 - **Camera:** close top left, pose cutout top right (tap to see it large), instruction below the photo, then takes, shutter and "Swap pose".
-- **Shots:** grouped by day, one cover and take count per shoot. A shoot is one pose in one visit, so swapping the pose starts a new one. Older shoots are smaller. No scores.
+- **Shots:** grouped by day, one cover per outing, like "2 poses, 5 takes". Today is larger. No scores.
+- **Outing:** shots less than about an hour apart, whatever the pose and even if the camera was closed in between. The hour is a starting guess to test. Uses the time and pose already saved with each shot. The cover is the best take of the first pose.
+- **Inside an outing:** one section per pose, each with the reference, its takes, its own best and "Shoot again". Going back to a pose adds to its section. An outing with one pose opens its takes directly. Deleting the last take of a pose removes its section, and "Undo" brings back the order and picks.
 
 ## First time opening
 See `docs/onboarding-mockup.png`. No account and no tutorial.
@@ -86,16 +88,16 @@ See `docs/onboarding-mockup.png`. No account and no tutorial.
 4. **Hand over:** the photo being copied fills the frame, "Hand your phone to whoever is shooting", then "Ready". Shown once.
 5. **Camera:** the normal camera with the pose loaded.
 
-If camera access is refused: "Camera access is off", "Open Settings", "Browse poses". The chosen pose is kept, and Poses and Shots still work.
+If camera access is refused: "Camera access is off", "Open Settings", "Browse poses". The chosen pose or scan is kept for when they come back, and Poses and Shots still work.
 
 ## The shoot
 See `docs/shoot-mockup.png`. For two people. Shooting alone is not part of launch.
-- **Who moves:** "Move the phone back" is for the person holding it. "Ask them to move left" is for the person posing, with an arrow in the direction seen on screen. Name body parts, never objects, since live coaching only reads bodies.
-- **Taking a shot:** the sticker drops into the bottom left pile with a light tap of haptics and "Saved in Shots", only once the save worked. The camera stays live and the next instruction returns. If saving fails, keep the photo, say so and offer to retry.
+- **Who moves:** "Move the phone back" is for the person holding it. "Ask them to move this arm out" is for the person posing. If the person is off to one side, the phone turns ("Turn the phone a little right"), never the person, so no one has to work out whose left it is. Turning the body uses "their left". Name body parts, never objects, since live coaching only reads bodies.
+- **Taking a shot:** the sticker drops into the bottom left pile with a light tap of haptics and "Saved in Shots", only once the save worked. The camera stays live and the next instruction returns. After a shot that matched, it says "Saved. Take a few more" until something changes. Quick shots in a row only update the pile. If saving fails, keep the photo, say so and offer to retry.
 - **Lost the person:** clear the old instruction and any match at once, then "Bring them back into view".
 - **No usable body in the photo:** "Use the photo as your guide", with no match shown.
 - **Steady text:** hold an instruction through small wobbles.
-- **Closing:** back to the same list, place, search and scroll position, with "3 takes in Shots" and "View". From a scan, back to its results. After first launch, to Poses.
+- **Closing:** back to the same list, place, search and scroll position, with "5 takes in Shots" and "View", which opens that outing. From a scan, back to its results. After first launch, to Poses.
 - **Swap pose:** a tick marks the current one. Earlier takes are kept.
 - **Small screens and large text:** the photo area shrinks so instructions can wrap.
 
@@ -104,7 +106,7 @@ See `docs/takes-mockup.png`. Shots save to Shots automatically, so nothing here 
 - **Take:** tall photo, close and grid top left, pose cutout top right, strip of takes, then delete, "Pick as best" and share. Swipe the photo or the strip.
 - **Suggestion:** "Closest to the pose" under the closest take only. No score. The person still chooses.
 - **Best take:** the white edge snaps around the person. That cutout is used in Shots. Until one is picked, Shots uses the closest take.
-- **Clear the rest:** the grid selects by tap or drag, then a red "Delete 5 takes", which says so if the best take is included. No confirmation, an "Undo" bar instead, which also brings back the best pick and order. With four or fewer takes, two columns.
+- **Clear the rest:** the grid selects by tap or drag, then a red "Delete 5 takes", which says so if the best take is included. No confirmation, an "Undo" bar instead, which also brings back the best pick and order. The bar takes the delete button's place and nothing there opens the camera. If the take being viewed was deleted, Back shows the nearest one left. With four or fewer takes, two columns.
 
 ## Using your own photo
 See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
@@ -113,15 +115,15 @@ See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
 - **No one there:** "Choose another photo", or "Find poses for this place", which scans the photo.
 - **More than one person:** outline everyone, "Tap the person to copy". Not drawn yet.
 - **Saving:** every photo used is kept in "Saved", next to bookmarked poses.
-- **Several at once:** clear ones go straight to "Saved". "5 poses added, 1 needs a look" opens the rest one at a time: choose another photo, pick the person, or skip.
+- **Several at once:** clear ones go straight to "Saved". The rest wait in "Saved" as "1 photo needs a look" until dealt with. "Review" goes one at a time: choose another photo, pick the person, or skip. Closing keeps it for later.
 
 ## Profile, settings and search
 See `docs/profile-settings-mockup.png`. No account, bio, streak, counts, scores or milestones.
 - **Getting there:** the person's picture at the top right of Shots. No fourth tab.
-- **Profile:** picture, name, "Edit", then the sticker sheet: the best take from each shoot. Saved poses live on Poses only. Share sends the sheet as a picture.
+- **Profile:** picture, name, "Edit", then the sticker sheet: the best take of each pose in each outing. Saved poses live on Poses only. Share shows the whole sheet first, then sends it as a picture.
 - **Edit:** name and picture only. The picture can be one of their stickers or a photo.
 - **Settings:** one page. Also save shots to Photos (off at first), Appearance (System, Light, Dark), shots on this phone, delete everything, how Poser works, send feedback, privacy policy, version.
-- **Delete everything:** asks first because there is no undo, and says how many shots and saved poses go. Photos already in the library stay.
+- **Delete everything:** asks first because there is no undo, and says what goes: shots, saved poses, name and picture, and recent searches. Photos already in the library stay.
 - **Search:** recent searches, then poses by what the body is doing. Places stay on Poses. Needs every pose labeled.
 - **Wording:** say "sticker" in the app, not "cutout".
 
@@ -147,7 +149,7 @@ See `docs/dark-mockup.png` and `docs/dark-camera-mockup.png`. Same layouts, phot
 Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead of snapping under Reduce Motion. Peel, long press and drag to select each need a plain button too.
 
 ## Sharing
-A take offers "Share photo" and "Share sticker", each with a preview, and "Save photo to Photos".
+A take offers "Share photo" and "Share sticker", each with a preview, and "Save photo to Photos". If the sticker can not be cut out, only the photo is offered. If saving to Photos fails, say the shot is still in Poser.
 
 ## Not decided yet
 - How close a body has to be to count as matched. Bodies differ from the reference, so test on a phone.

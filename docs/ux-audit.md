@@ -1,80 +1,66 @@
-# Poser UX audit
+# Poser UX audit, second pass
 
-**Keep the visual direction. Change what happens between picking a pose and handing the phone back.** A friend should be able to take three photos without asking who moves, whether the shutter works yet, or where the photos went.
+Reviewed commit `3dd5c3e` against the [updated spec](../.impeccable/design-full.md) and the five boards linked below. This is a static walkthrough for two people sharing one phone. Gesture timing, outdoor readability and how people interpret the cues still need a prototype.
 
-This is a walkthrough of all nine mockup boards against [DESIGN.md](../DESIGN.md) and the [full design](../.impeccable/design-full.md). The always-dark camera supersedes the earlier white controls. I used the [friend handoff](redesign-research.md) as the primary scenario. The app still has the previous UI, so these are design findings and proposed behaviors. Timing, gesture recognition, accessibility and actual user behavior remain untested.
+**Keep the revised camera. Change the library grouping before building it.** The first shot now stays live, the reference is visible at handoff, Scan describes its action, and closing restores the starting collection. The biggest remaining gap is what the owner sees when they get the phone back.
 
-## Fix before building the camera
+## 1. One cover per camera session, one best take per pose
 
-### 1. Keep the photographer in the camera
+[Library 5 to 7](library-mockup.png) shows two shoots with different settings. That example makes separate covers look useful. Try five poses against the same café wall. Five nearly identical covers fill three rows of Today, repeat the cup five times and force the owner to remember which thumbnail contains which takes. The first audit recommended grouping takes by pose. I'd keep that for comparison and change how those groups appear in Shots.
 
-In [onboarding, frames 5 to 7](onboarding-mockup.png), the owner hands over the phone. One shutter press later, the photographer sees “Your first shot,” “Take another” and “Save to Photos.” They lose the live view, have no visible Done action and could trigger a permission request on someone else's phone. This is exactly when the subject might still be holding the pose.
+**Proposed example**
 
-Keep the viewfinder live. Animate the first take into the bottom-left thumbnail, briefly show “Saved in Shots” after the write succeeds, then restore the cue. Keep the shutter responsive throughout. Move the first-shot celebration and Photos export to the first intentional review. If the write fails, keep the image available for retry and say it wasn't saved.
+Today → one photo labeled “5 poses · 18 takes” → five pose groups, each with its own best take and filmstrip. For a single pose, open the take directly. Reuse the existing grid with pose sections for multiple poses. Keep “Closest to the pose” scoped to one reference. Scores across different references shouldn't decide the cover.
 
-The owner also needs to see the reference before handing over the phone. Let them enlarge it from the handoff screen and close it without advancing. For a returning photographer, the camera itself has to explain the task because Ready appears only once.
-
-### 2. Make every instruction identify who moves
-
-In [the café sequence](redesign-mockup.png), “Take two steps back” could move either person. “Lift the cup a little” addresses the person who can't see the screen. The [live coach](photo-advice.md) measures limb angles. Prop recognition is only described for a later finishing tip.
-
-| Situation | Suggested cue | Feedback |
-| --- | --- | --- |
-| Camera too close | “Move the phone back” | Keep the target steady |
-| Subject needs to move | “Ask them to step left” | Point in the intended screen direction |
-| Wrist too low | “Ask them to raise this hand” | Point at the detected wrist and show where it should go |
-| Good match | “Looks good. Take the shot” | Keep the shutter in place |
-| Tracking lost | “Bring them back into view” | Clear the stale correction |
-| Reference has no usable skeleton | “Use the photo as your guide” | Expandable photo, ordinary shutter, no match promise |
-
-Test mirrored directions face to face. For VoiceOver, name the subject's side when reliable instead of saying “this hand.” Hold a cue through small tracking fluctuations and only announce stable changes. If the person leaves the frame, clear the match immediately.
-
-### 3. Separate a match from a capture
-
-The [dark camera, frame 5](dark-camera-mockup.png) dims the scene, outlines the person and turns the shutter blue. [Picking a best take](takes-mockup.png) uses nearly the same effect. A friend could think the camera already fired, or wait for blue before shooting. Dimming also makes the background harder to check at the exact moment of capture.
-
-Prototype a lighter match state with a ring and the existing text. Reserve the full sticker reveal for review. Give an actual capture distinct feedback through the thumbnail and a light haptic. Compare both versions by asking a first-time photographer when a photo was taken and whether they can shoot early. Keep the shutter available even with no detection.
-
-## Make entry and exit predictable
-
-The [transition board](dark-camera-mockup.png) starts in Poses and ends in Shots. The full spec describes reversing into the source card. The [takes grid](takes-mockup.png) shows Keep shooting without a visible way back to the library. These need one navigation rule.
-
-| Entry | Proposed behavior on close |
+| Action | Expected result |
 | --- | --- |
-| Poses, search, Yours or profile saved poses → camera | Return to that collection with the same filter, query and scroll position, even after taking photos |
-| Camera → scan → results → camera | Return to the same results. Back returns to scan. Closing scan restores the previous tab |
-| First launch → camera | Land in Poses after dismissal. The thumbnail opens the new shoot directly |
-| Camera → thumbnail → take → grid | Back from grid returns to the same take. Close review returns to the live pose |
-| Shots → take → grid | Back returns to the take, then Shots. Offer “Shoot again” as an explicit new shoot |
+| Try A, switch to B without shooting, then shoot C | One cover with A and C. No empty B |
+| Return to A and shoot again | Append to A, preserving its chosen best |
+| Open the thumbnail while shooting | Show the latest take. Grid shows all poses from this session. Close restores the current live pose |
+| Close after 18 successful saves | “18 takes in Shots” and View open that same session |
+| Leave for a different location, then reopen the camera | Start a new session on the first successful save, even with the same pose |
+| Delete the last take of a pose | Remove its section, fall back to a remaining cover, and let Undo restore the original order and picks |
 
-After swapping poses, reverse the card animation only if the matching source is still visible. Otherwise fade. Preserve the prior takes and start a new group on the first capture of the new pose. Returning from review should never reset framing.
+Use the first photographed pose's best as a stable default cover. Keep one sticker per pose on [Profile 2](profile-settings-mockup.png), so grouping doesn't shrink the sticker sheet. Omit place art on mixed categories. The cup describes the reference, so it can't reliably identify an outing.
 
-## Discovery and imports
+**The tradeoff is closing to find another pose.** [Swap pose](dark-camera-mockup.png) shows six choices. If the seventh requires closing, the session splits anyway. Put “Browse all” inside Swap with Saved and search. Dismiss back to the same live camera. Explicit close ends the session. “Shoot again” from the library starts a new one. Test this boundary before adding automatic grouping by time or location.
 
-**Camera currently means scan.** The center camera icon opens a scanner with no shutter. Keep the explicit “Scan this place” button, which avoids accidentally scanning when trying to shoot. Test “Scan” as the label with a framing icon. Offer “Browse poses” both before scanning and alongside populated results. The [empty state](graphics-mockup.png) already has this escape. A plausible but useless set of results needs it too. In the [local evaluation](photo-advice.md), only 26% of suggestions for walls fit. That measures individual picks, not failed scans.
+## 2. “Ask them” solves who moves. Left still needs work.
 
-**Planning shouldn't require camera access.** Tapping a card launches capture, while the bookmark appears in the spec and early camera but disappears in later café frames. Give each Poses card a separate bookmark target. Keep a visible saved state and make it work before camera permission. Preserve one tap anywhere else to shoot. Show “Yours” consistently or reveal it explicitly on first save. Use the same collection name in [profile](profile-settings-mockup.png). Show a way to clear a place filter when searching across places.
+[Shoot 2 to 4](shoot-mockup.png) clearly separates “Move the phone back” from “Ask them to…”. Keep that grammar without a tutorial. The remaining problem happens when the friend repeats the instruction aloud. Facing each other, their lefts are opposite.
 
-**A batch can contain several different problems.** In [own photo, frame 4](own-photo-mockup.png), a temporary message reports a skipped image but doesn't identify it. Import clear matches immediately. Keep unresolved thumbnails available through “Review 2 photos” for missing people or multiple people. Let users pick a person, retry or skip individually. Provide a list alternative to tapping overlapping bodies. Explain whether “Use this pose” also saves a single import. Distinguish removing a bookmark from deleting an imported copy. For upper-body references, suppress lower-body cues and use reference-only mode until partial tracking works.
+- For the horizontal arrow shown, try **“Ask them to move to your left.”** The photographer can say “a little to my left.” Keep the arrow in screen coordinates. Test with the subject facing toward and away from the camera.
+- In frame 4 the bright target floats over the bench. The arrow starts near the head. “Lower this arm” leaves the photographer to connect the hand, elbow and target. Start the arrow at the real wrist and end it at the target. For this image, try **“Ask them to lower the hand by their face”** only if that relationship can be detected. Otherwise use the reliable body side and a simple cue.
+- Frame 6 still shows the hand covering the face despite the correction in frame 4. The café reference has the hand much lower. Redraw the actual correction before judging whether “Looks good” feels earned. If the matcher accepts that difference, decide which deviations matter before tuning the animation.
 
-## Review, deletion and sharing
+## 3. Keep the ring with the words
 
-- **Show shoots within a day.** [Shots](dark-mockup.png) pairs a single place icon with a date and a take count. Try a café and a waterfront shoot on the same day. Use the date as the heading, then one tappable cover and count per shoot. Keep place art with the shoot. Give older stickers enough photo context to distinguish two similar sessions.
-- **Preserve the difference between closest and favorite.** “Closest to the pose” plus “Pick as best” is strong. Keep the user's pick through later captures. Pinch to inspect eyes and expressions. At normal zoom, swipes change takes. While zoomed, drags pan. Keep the suggestion row's height stable so the filmstrip never jumps.
-- **Make destructive selection unmistakable.** “Delete 5 takes” uses the same blue as Keep shooting in the same location. Use the destructive color, show the count, and flag inclusion of the chosen best. Keep Undo available through the grid reflow and restore the prior best and ordering. Specify what happens when the last take is removed. Return to the live pose or Shots according to entry, with Undo still accessible.
-- **Preview what leaves the app.** The profile share icon remains over Saved poses even though it exports the sticker sheet. Show it only on Stickers and preview the sheet. From a take, offer “Share photo” and “Share sticker.” In [Peel](peel-mockup.png), call the export “Save sticker to Photos” and provide a visible cancel action. Keep the peel gesture as a shortcut with a button equivalent. For denied Photos access, make clear the local shot is safe.
+[Shoot 5 to 7](shoot-mockup.png) and [Dark camera 5](dark-camera-mockup.png) work because the guide clears and “Looks good. Take the shot” gives an explicit action. The ring alone doesn't mean “now.” It actually gets darker when ready. Blue against Ink is about 3.23:1, compared with roughly 18.7:1 for white. That's a reason to test in sunlight, not a reason to bring back dimming.
 
-## Visual and interaction checks
+Keep the white center and the text. If people miss the change, try a slightly thicker blue ring with a thin white outer edge. Don't add a second haptic that could feel like capture. Check the sequence **ready → press → saved → still ready**. If the subject holds the pose, immediately repeating “Take the shot” may imply the press failed. Try “Hold that pose” after a successful match capture until something changes. Let rapid saves update the thumbnail count without repeatedly displacing live guidance.
 
-Keep the white edges, the pigeon outside live coaching, the separate instruction area and the dark camera across appearances. The stickers are particularly useful in search, where a silhouette explains a pose faster than its label. The best place to reduce visual emphasis is the live match, where the photographer still needs to judge the real picture.
+The thumbnail in Shoot 6 shows a different scene from the shot in 5. Dark camera 5 to 6 also changes subjects. Use a continuous example so it's possible to verify the last photo, active reference and selected take at a glance.
 
-- The same café image stands in for the reference, live subject and result. This hides the hardest visual problem. Redraw with different people, a different chair height, one occluded arm and a bright window. Show a genuinely wrong pose, the correction and the photo that gets saved. Check that the blue figure doesn't hide the real elbow and that the sticker doesn't cover a face.
-- The six [swap options](dark-camera-mockup.png) lack a visible current selection. Mark it with a check, keep the current pose on dismiss and show the new reference immediately on selection. Let a tap on the corner preview show the full reference including surroundings. If drag and pinch still adjust the guide, give them a visible reset and accessible alternatives.
-- The 640-point preview on an 844-point screen leaves 204 points for cues, controls and bottom inset. Test long cues at accessibility text sizes on a small phone. Allow wrapping and resize the preview without changing the saved crop. Check the 44-point targets around the reference, grid, close, filters and filmstrip. Verify the white controls over both sky and dark clothing.
-- Test with Reduce Motion, Reduce Transparency and VoiceOver. A fade should still reveal the selected reference. Announce capture, selected best and deletion. Give drag selection, long press and peel equivalent single-tap actions.
+## 4. Keep bookmarks in discovery, simplify Saved
 
-## First prototype test
+[Library 1 to 3](library-mockup.png) and [Dark 1](dark-mockup.png) show a worthwhile trade. A visible shortcut lets people plan without opening the camera. The small dark circles generally recede, but the white filled states compete with faces and sticker edges. In Saved every card repeats the same information.
 
-Give a pair of people a phone with one pose selected. Ask for three photos, one with a different pose, then have the owner pick a favorite and export the original. Don't explain the controls. Record who moves on the first cue, any pauses waiting for blue, shutter presses versus photos saved, and whether the owner can find both shoots. Then ask them to undo deletion of the favorite.
+- Keep the corner action in discovery and search results. Give the small glyph a separate 44-point hit area. Verify a near miss doesn't launch the camera while someone is trying to save.
+- In Saved, use a visible Select action for removal and a context menu for individual items. Explain when removing an imported reference deletes Poser's copy. Offer Undo. Keep card tap for shooting.
+- The place row ends cleanly at Grass even though Water is also available. Show a partial next item or another indication of horizontal scrolling. Give the active place a non-color cue in both themes.
 
-Run a second pass with a poor scan, camera access denied and a mixed import. Check that each path preserves the user's work. If solo shooting remains a launch goal as [PRODUCT.md](../PRODUCT.md) suggests, test it separately. The current handoff assumes a second person and shows no way to trigger the shutter from the subject's position.
+## 5. Other interaction gaps worth drawing
+
+| Evidence | What to change |
+| --- | --- |
+| [Library 3 and 4](library-mockup.png) | “1 needs a look” depends on a temporary Review action. Keep unresolved items accessible in Saved after dismissal. Distinguish closing review from skipping that photo. |
+| [Library 6 and 7](library-mockup.png) | Red makes delete clearer, but the grid immediately reflows and puts Shoot again under the same thumb. Prevent a double tap from launching capture. If the previously viewed take was deleted, Back should show its nearest survivor. Keep Undo available there. |
+| [Library 8](library-mockup.png) | The two previews clearly distinguish photo and sticker. Draw the one-photo version when extraction fails, and show that the local take remains safe if Photos export fails. |
+| [Dark 2 and 6](dark-mockup.png) | The silhouette search tiles and empty Shots action work well. Check the search layout with the keyboard open and large text. Make the lower categories scroll above the keyboard. |
+| [Profile and settings 2, 5, 6, 8](profile-settings-mockup.png) | Preview the full sticker sheet before sharing, especially when it extends below the screen. Clarify whether “Delete everything” also resets the profile and recent searches. On permission return, restore the selected pose or scan. |
+
+## Next prototype test
+
+Give a pair the phone without explaining the controls. Ask them to save a pose, take a photo before the guide matches, then follow the left and arm cues. Ask when they think a photo was taken. Observe whether the correct person moves, which direction they move first and whether the photographer waits for blue.
+
+Then have them try five poses at one café, including one outside the six suggestions, and return to the first. Compare five covers against one grouped cover using the same photos. Ask the owner to find the second pose, pick a favorite, export the original and undo a deletion. Track wrong covers opened, lost takes, extra taps and whether the owner can predict where the next shot will go.
