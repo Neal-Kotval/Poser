@@ -502,9 +502,11 @@ struct StickerCard: View {
 
     private var motion: Animation { reduceMotion ? .poserFade : .poserFly }
 
+    private var drop: CGFloat { open || reduceMotion || !slides ? pull : (frame?.height ?? 240) + 80 }
+
     var body: some View {
         content
-            .offset(y: open || reduceMotion || !slides ? pull : (frame?.height ?? 240) + 80)
+            .offset(y: drop)
             .opacity(open ? 1 : slides && !reduceMotion && frame != nil ? 1 : 0)
             .overlay(alignment: .topLeading) { flyer }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { now in
@@ -564,6 +566,11 @@ struct StickerCard: View {
                 .rotationEffect(.degrees(open ? 0 : start.angle))
                 .offset(x: open ? seat.midX : start.center.x - frame.minX, y: open ? seat.midY + pull : start.center.y - frame.minY - shift + startShift)
                 .offset(x: -start.size.width / 2, y: -start.size.height / 2)
+                .mask(alignment: .topLeading) {
+                    PhotoWindow(progress: open ? 1 : 0)
+                        .frame(width: slot.width, height: slot.height)
+                        .offset(x: Self.inset, y: Self.inset + drop)
+                }
                 .opacity(landed ? 0 : 1)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -636,6 +643,20 @@ struct StickerCard: View {
             RoundedRectangle(cornerRadius: 32).fill(Color.poserSheet)
                 .shadow(color: .black.opacity(0.18), radius: 24, y: 8)
         }
+    }
+}
+
+/// Wide open while a sticker is in the air, and closed to the photo's edge before it settles.
+private struct PhotoWindow: Shape {
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let room = 1000 * max(0, 1 - progress / 0.95)
+        return Path(roundedRect: rect.insetBy(dx: -room, dy: -room), cornerRadius: 20, style: .continuous)
     }
 }
 
