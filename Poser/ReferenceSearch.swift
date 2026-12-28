@@ -96,25 +96,15 @@ struct ImportInspection {
     let selections: [Int: UIImage]
     let outlines: [Int: UIImage]
 
+    private typealias Found = (box: CGRect, topHalf: Bool, points: [PoseJoint: CGPoint])
+
     static func inspect(_ image: UIImage, includeOutlines: Bool) async throws -> ImportInspection {
         try await Task.detached(priority: .userInitiated) {
             let normalized = image.resized(maxDimension: 1400)
             guard let pixels = normalized.cgImage else { throw InspirationStoreError.imageEncodingFailed }
-            let request = VNDetectHumanBodyPoseRequest()
             let handler = VNImageRequestHandler(cgImage: pixels)
-            try handler.perform([request])
-            let detected = (request.results ?? []).compactMap { observation -> (box: CGRect, topHalf: Bool, points: [PoseJoint: CGPoint])? in
-                let points = Pose2DReader.points(observation)
-                guard let box = Pose2DReader.box(points) else { return nil }
-                let legs = points[.leftKnee] != nil || points[.rightKnee] != nil
-                    || points[.leftAnkle] != nil || points[.rightAnkle] != nil
-                return (box, !legs, points)
-            }.sorted { $0.box.midX < $1.box.midX }
-            var people = detected.enumerated().map { index, person in
-                let box = person.box.insetBy(dx: -max(0.035, person.box.width * 0.2), dy: -person.box.height * 0.11)
-                    .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-                return Person(id: index, box: box, topHalf: person.topHalf)
-            }
+            let detected = try posed(in: pixels, using: handler)
+            var people = detected.enumerated().map { Person(id: $0.offset, box: $0.element.box, topHalf: $0.element.topHalf) }
             var selections: [Int: UIImage] = [:]
             var outlines: [Int: UIImage] = [:]
             if includeOutlines, !people.isEmpty {
@@ -159,6 +149,52 @@ struct ImportInspection {
             }
             return ImportInspection(photo: normalized, people: people, selections: selections, outlines: outlines)
         }.value
+    }
+
+    /// Everyone whose pose can be copied. Vision says who is there and the 3D model says whether their pose is in the photo.
+    private static func posed(in pixels: CGImage, using handler: VNImageRequestHandler) throws -> [Found] {
+        let joints = VNDetectHumanBodyPoseRequest(), whole = VNDetectHumanRectanglesRequest(), upper = VNDetectHumanRectanglesRequest()
+        let faces = VNDetectFaceRectanglesRequest(), labels = VNClassifyImageRequest()
+        whole.upperBodyOnly = false
+        upper.upperBodyOnly = true
+        try handler.perform([joints])
+        for request in [whole, upper, faces, labels] { VisionRunner.perform(request, on: handler) }
+        func boxes(_ request: VNImageBasedRequest) -> [CGRect] {
+            (request.results as? [VNDetectedObjectObservation] ?? []).map(\.boundingBox)
+                .map { CGRect(x: $0.minX, y: 1 - $0.maxY, width: $0.width, height: $0.height) }
+        }
+        let bodies = (joints.results ?? []).map(Pose2DReader.points).compactMap(Pose2DReader.box)
+            .map { $0.insetBy(dx: -max(0.035, $0.width * 0.2), dy: -$0.height * 0.11).intersection(CGRect(x: 0, y: 0, width: 1, height: 1)) }
+        let spotted = agreed(whole: boxes(whole), upper: boxes(upper), bodies: bodies, faces: boxes(faces),
+                             labeled: (labels.results ?? []).contains { $0.identifier == "people" && $0.confidence >= 0.35 })
+        let found = spotted.sorted { $0.height > $1.height }.prefix(6).compactMap { box -> Found? in
+            // Kept without a body, so the person is told the model failed and not that no one is there.
+            guard let body = BodyReader.read(CIImage(cgImage: pixels), person: box) else { return (box, false, [:]) }
+            // The model draws a whole body even for a pair of legs, and then the head and shoulders end up outside the photo.
+            let top = [body.head, body.points[.leftShoulder]!, body.points[.rightShoulder]!]
+            guard top.filter(CGRect(x: 0, y: 0, width: 1, height: 1).contains).count >= 2 else { return nil }
+            let legs = [PoseJoint.leftKnee, .rightKnee].contains { body.visible[$0].map(box.contains) == true }
+            return (box, !legs, body.visible)
+        }
+        let tallest = found.map(\.box.height).max() ?? 0
+        return found.filter { $0.box.height >= tallest * 0.5 }.sorted { $0.box.midX < $1.box.midX }
+    }
+
+    /// Where at least two of Vision's detectors see a person. Each one alone is fooled by dogs, clocks or fire hydrants.
+    static func agreed(whole: [CGRect], upper: [CGRect], bodies: [CGRect], faces: [CGRect], labeled: Bool) -> [CGRect] {
+        func meets(_ a: CGRect, _ b: CGRect) -> Bool {
+            let shared = a.intersection(b)
+            return !shared.isNull && shared.width * shared.height > 0.3 * min(a.width * a.height, b.width * b.height)
+        }
+        var spots: [CGRect] = []
+        // Overlapping boxes are one person seen by two detectors, but two people hugging when the same detector drew both.
+        for boxes in [whole, upper, bodies] {
+            spots += boxes.filter { box in !spots.contains { meets($0, box) } }
+        }
+        return spots.filter { spot in
+            let seen = [whole + upper, bodies, faces].map { $0.contains { meets($0, spot) } } + [labeled]
+            return seen.filter { $0 }.count >= 2
+        }
     }
 
     /// Someone without a cutout of their own is usually a bystander at the edge, or the same person found twice.

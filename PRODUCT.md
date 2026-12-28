@@ -44,7 +44,7 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 - `DESIGN.md`: redesign target. `Poser/Design.swift`: tokens and components the current code uses.
 - `Poser/PinterestLibrary/`: 816 bundled reference photos + `catalog.json`.
 - `Poser/HomeView.swift`, `Poser/Camera.swift`, `Poser/ProfileView.swift`: full working SwiftUI implementation.
-- No live social backend, user accounts, or real engagement metrics exist.
+- Account screens exist (Apple, Google, email, usernames) but aren't connected to Firebase yet. Accounts are optional. No live social backend or real engagement metrics exist.
 
 ## Product Principles
 

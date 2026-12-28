@@ -42,7 +42,7 @@ struct HomeView: View {
     }
 
     private enum Intro: String {
-        case welcome, places, poses, complete
+        case welcome, login, places, poses, account, complete
     }
 
     private struct Launch: Identifiable {
@@ -83,6 +83,8 @@ struct HomeView: View {
         let inspect: ImportInspection?
         let photo: UIImage
         let quick: Bool
+        /// Someone is in the photo, but reading their body gave nothing to copy.
+        var noModel = false
     }
 
     private struct Notice: Identifiable {
@@ -100,6 +102,7 @@ struct HomeView: View {
     @StateObject private var inspiration = InspirationStore()
     @StateObject private var profile = UserProfileStore()
     @StateObject private var bookmarks = ReferenceLikeStore()
+    @StateObject private var accounts = AccountStore.standard
 
     @AppStorage("poser.onboarding") private var intro: Intro = .welcome
     @AppStorage("poser.sawWelcome") private var sawWelcome = false
@@ -215,6 +218,8 @@ struct HomeView: View {
                     switch intro {
                     case .places: placesIntro
                     case .poses: posesIntro
+                    case .login where accounts.offered: loginIntro
+                    case .account where accounts.offered: accountIntro
                     default: welcome
                     }
                 } else {
@@ -269,10 +274,13 @@ struct HomeView: View {
             }, onShow: { shownCover = $0 }, onClose: { openedShot = nil })
             .modifier(ZoomFrom(id: reduceMotion ? nil : shownCover ?? link.id, namespace: cameraTransition))
         }
-        .fullScreenCover(isPresented: $showingProfile) {
+        .fullScreenCover(isPresented: $showingProfile, onDismiss: openQueuedLaunch) {
             ProfileSheet {
                 showingProfile = false
                 showPoses()
+            } onShoot: { pose in
+                afterReview = Launch(pose: pose)
+                showingProfile = false
             } onSignOut: {
                 restartIntro()
                 showingProfile = false
@@ -306,6 +314,7 @@ struct HomeView: View {
         .environmentObject(inspiration)
         .environmentObject(profile)
         .environmentObject(bookmarks)
+        .environmentObject(accounts)
         .task(configureDemo)
         .task {
             // The first camera opened after a launch should not have to wait for the newest imports.
@@ -963,7 +972,12 @@ struct HomeView: View {
             .ignoresSafeArea(edges: .top)
         }
         .safeAreaInset(edge: .bottom) {
-            primary("Get started") { leaveWelcome() }
+            VStack(spacing: 4) {
+                primary("Get started") { leaveWelcome(to: .places) }
+                if accounts.offered, accounts.account == nil {
+                    secondary("I have an account") { leaveWelcome(to: .login) }
+                }
+            }
                 .rises(welcomeShown)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 4)
@@ -993,10 +1007,10 @@ struct HomeView: View {
         sawWelcome = true
     }
 
-    private func leaveWelcome() {
+    private func leaveWelcome(to next: Intro) {
         guard intro == .welcome else { return }
         sawWelcome = true
-        advance(to: .places, with: Self.crowd.map(\.asset))
+        advance(to: next, with: Self.crowd.map(\.asset))
     }
 
     /// People already on screen fly to their spot on the next one, or off the side when they have none.
@@ -1010,7 +1024,9 @@ struct HomeView: View {
         let screen = UIScreen.main.bounds
         landed = false
         flights = people.compactMap { asset in
-            guard let sticker = asset.sticker, let from = frames["crowd-\(asset.assetName)"] else { return nil }
+            guard let sticker = asset.sticker,
+                  let from = next == .account ? pickSpot(asset) : frames["crowd-\(asset.assetName)"],
+                  from.intersects(screen) else { return nil }
             return Flight(id: asset.assetName, image: sticker.image, from: from,
                           to: from.offsetBy(dx: (from.midX < screen.midX ? -1 : 1) * screen.width, dy: -60), fades: true)
         }
@@ -1018,7 +1034,13 @@ struct HomeView: View {
         Task {
             try? await Task.sleep(for: .milliseconds(50))
             for index in flights.indices {
-                guard next == .poses, let spot = pickSpot(people.first { $0.assetName == flights[index].id }) else { continue }
+                let person = people.first { $0.assetName == flights[index].id }
+                let spot = switch next {
+                case .poses: pickSpot(person)
+                case .login, .account: accountPeople.contains { $0.assetName == flights[index].id } ? frames["crowd-\(flights[index].id)"] : nil
+                default: CGRect?.none
+                }
+                guard let spot else { continue }
                 flights[index].to = spot
                 flights[index].fades = false
             }
@@ -1036,7 +1058,7 @@ struct HomeView: View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(Self.crowd.enumerated()), id: \.element.asset.id) { index, person in
                 if let sticker = person.asset.sticker {
-                    Image(uiImage: sticker.image).resizable().interpolation(.high).scaledToFit()
+                    StickerArt(image: sticker.image).scaledToFit()
                         .stickerShadow()
                         .frame(height: person.height * scale)
                         .opacity(crowdShown ? 1 : 0)
@@ -1181,7 +1203,7 @@ struct HomeView: View {
         return HStack(alignment: .bottom, spacing: spacing) {
             ForEach(Array(people.enumerated()), id: \.element.asset.id) { index, person in
                 let middle = people[..<index].reduce(left + person.size.width / 2) { $0 + $1.size.width + spacing }
-                Image(uiImage: person.image).resizable().interpolation(.high)
+                StickerArt(image: person.image, width: person.size.width)
                     .stickerShadow()
                     .frame(width: person.size.width, height: person.size.height)
                     .tracked("crowd-\(person.asset.assetName)", in: frames)
@@ -1221,7 +1243,7 @@ struct HomeView: View {
         let columns = textSize.isAccessibilitySize ? 2 : 3
         return ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                introHeader("Tap poses you’d try", "They go in Saved.") { finishIntro([]) }
+                introHeader("Tap poses you’d try", "They go in Saved.") { leavePoses([]) }
                 ForEach(introChoices, id: \.id) { place in
                     VStack(alignment: .leading, spacing: 30) {
                         HStack(spacing: 10) {
@@ -1260,7 +1282,7 @@ struct HomeView: View {
         .safeAreaInset(edge: .bottom) {
             if !pickedPoses.isEmpty {
                 introButton(pickedPoses.count == 1 ? "Save 1 pose" : "Save \(pickedPoses.count) poses", shown: true) {
-                    finishIntro(introChoices.flatMap(\.poses).filter { pickedPoses.contains($0.assetName) })
+                    leavePoses(introChoices.flatMap(\.poses).filter { pickedPoses.contains($0.assetName) })
                 }
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
@@ -1378,10 +1400,71 @@ struct HomeView: View {
         intro = .welcome
     }
 
-    private func finishIntro(_ picks: [ReferenceAsset]) {
+    private func leavePoses(_ picks: [ReferenceAsset]) {
         guard intro == .poses else { return }
         for pose in picks { bookmarks.setSaved(pose.assetName, true) }
         suggested = ReferenceCatalog.similar(to: picks).map { String($0.assetName.dropFirst(4)) }.joined(separator: ",")
+        pickedPoses = picks.map(\.assetName)
+        if accounts.offered, accounts.account == nil {
+            advance(to: .account, with: accountPeople)
+        } else {
+            finishIntro(picks, from: pickSpot)
+        }
+    }
+
+    /// The first few poses they picked, or people from their places when they skipped.
+    private var accountPeople: [ReferenceAsset] {
+        let picks = Self.introPoses.values.joined().filter { pickedPoses.contains($0.assetName) }
+            .sorted { pickedPoses.firstIndex(of: $0.assetName) ?? 0 < pickedPoses.firstIndex(of: $1.assetName) ?? 0 }
+        let local = favoritePlaces.compactMap { Self.introPoses[$0]?.first }
+        return Array((!picks.isEmpty ? picks : !local.isEmpty ? local : Self.introAssets).filter { $0.sticker != nil }.prefix(3))
+    }
+
+    private var loginIntro: some View {
+        AccountFlow(loggingIn: true, leaveTitle: "Cancel", shown: stepShown, page: Intro.login.rawValue, perch: perch) {
+            stepShown = false
+            perch.fly(to: Intro.welcome.rawValue, animated: !reduceMotion)
+            withAnimation(.poserFade) { intro = .welcome }
+        } onDone: { isNew in
+            if isNew { advance(to: .places, with: []) } else { finishIntro([]) }
+        } art: { accountCrowd(on: .login) }
+            .modifier(IntroEntrance(shown: $stepShown, flying: !flights.isEmpty))
+    }
+
+    private var accountIntro: some View {
+        AccountFlow(shown: stepShown, page: Intro.account.rawValue, perch: perch) {
+            finishIntro(savedPicks) { frames["crowd-\($0.assetName)"] }
+        } onDone: { _ in
+            finishIntro(savedPicks)
+        } art: { accountCrowd(on: .account) }
+            .modifier(IntroEntrance(shown: $stepShown, flying: !flights.isEmpty))
+    }
+
+    private var savedPicks: [ReferenceAsset] { Self.introPoses.values.joined().filter { pickedPoses.contains($0.assetName) } }
+
+    private func accountCrowd(on page: Intro) -> some View {
+        let height: CGFloat = 270
+        let people = accountPeople
+        let width: CGFloat = switch people.count { case 1: 190; case 2: 140; default: 100 }
+        return HStack(alignment: .bottom, spacing: -14) {
+            ForEach(people) { asset in
+                if let sticker = asset.sticker {
+                    let fit = sticker.image.size.fitted(in: CGRect(x: 0, y: 0, width: width, height: height))
+                    StickerArt(image: sticker.image, width: fit.width).stickerShadow()
+                        .frame(width: fit.width, height: fit.height)
+                        .tracked("crowd-\(asset.assetName)", in: frames)
+                        .opacity(isFlying(asset) ? 0 : 1)
+                }
+            }
+            PerchSpot(page: page.rawValue, height: 104, perch: perch)
+        }
+        .frame(height: height, alignment: .bottom)
+        .opacity(stepShown ? 1 : 0)
+        .accessibilityHidden(true)
+    }
+
+    private func finishIntro(_ picks: [ReferenceAsset], from spot: (ReferenceAsset) -> CGRect? = { _ in nil }) {
+        guard intro != .complete else { return }
         openPlace = ""
         destination = .poses
         searching = false
@@ -1398,7 +1481,7 @@ struct HomeView: View {
         let screen = UIScreen.main.bounds
         landed = false
         flights = picks.compactMap { asset in
-            guard let sticker = asset.sticker, let from = pickSpot(asset), from.intersects(screen) else { return nil }
+            guard let sticker = asset.sticker, let from = spot(asset), from.intersects(screen) else { return nil }
             return Flight(id: asset.assetName, image: sticker.image, from: from, to: from, fades: true)
         }
         intro = .complete
@@ -1592,7 +1675,10 @@ struct HomeView: View {
                 if inspection?.people.count == 1 {
                     let photo = inspection?.photo ?? image
                     Task { _ = await StickerRenderer.sticker(from: photo) }
-                    PoseReadings.read(PoseChoice(id: item.id, image: inspection?.photo ?? image))
+                    Task {
+                        guard await !hasModel(item.id, photo) else { return }
+                        try? inspiration.setNeedsReview(true, for: item)
+                    }
                 }
                 if quick {
                     // Opening while the picker is still closing leaves the screen without its safe area, or not opening at all.
@@ -1669,20 +1755,30 @@ struct HomeView: View {
         }
     }
 
-    private func finishPhoto(_ review: Review, person: ImportInspection.Person) {
-        guard let result = review.inspect else { return }
+    private func hasModel(_ id: UUID, _ image: UIImage) async -> Bool {
+        await PoseReadings.read(PoseChoice(id: id, image: image)).value?.shotSpec.body != nil
+    }
+
+    private func finishPhoto(_ review: Review, person: ImportInspection.Person) async {
+        guard !importBusy, let result = review.inspect else { return }
+        importBusy = true
+        defer { importBusy = false }
         do {
             let image = result.image(for: person)
-            let saved: InspirationItem?
+            var item = review.item
             if result.people.count > 1 {
-                saved = try inspiration.add(image, source: .photoLibrary, originalData: inspiration.originalData(for: review.item),
-                                            replacing: review.item, subjectIsolated: true)
-            } else {
-                saved = try inspiration.accept(review.item)
+                item = try inspiration.add(image, source: .photoLibrary, originalData: inspiration.originalData(for: review.item),
+                                           needsReview: true, replacing: review.item, subjectIsolated: true)
             }
-            guard let saved else { return }
+            let found = await hasModel(item.id, image)
+            // Closed while it was being read, so it stays with the photos that need a look.
+            guard self.review?.id == review.id else { return }
+            guard found else {
+                self.review = Review(item: item, inspect: result, photo: image, quick: review.quick, noModel: true)
+                return
+            }
+            guard let saved = try inspiration.setNeedsReview(false, for: item) else { return }
             Task { _ = await StickerRenderer.sticker(from: image) }
-            PoseReadings.read(PoseChoice(id: saved.id, image: image))
             if review.quick {
                 afterReview = Launch(pose: PoseChoice(id: saved.id, image: image))
                 closeReview()
@@ -1706,7 +1802,7 @@ struct HomeView: View {
         Group {
             if let review {
                 PhotoImportScreen(review: review, importBusy: importBusy, replacement: $replacementPhotos,
-                                  onClose: closeReview, onAccept: { finishPhoto(review, person: $0) },
+                                  onClose: closeReview, onAccept: { person in Task { await finishPhoto(review, person: person) } },
                                   onScan: { scanPhoto(review) }, onSkip: {
                     do {
                         try inspiration.remove(review.item)
@@ -1740,7 +1836,7 @@ struct HomeView: View {
 
         @State private var selected: Int?
 
-        private var people: [ImportInspection.Person] { review.inspect?.people ?? [] }
+        private var people: [ImportInspection.Person] { review.noModel ? [] : review.inspect?.people ?? [] }
         private var person: ImportInspection.Person? {
             people.count == 1 ? people.first : people.first { $0.id == selected }
         }
@@ -1753,7 +1849,11 @@ struct HomeView: View {
                     VStack(spacing: 22) {
                         photo
                             .frame(height: max(185, geometry.size.height + geometry.safeAreaInsets.top
-                                + geometry.safeAreaInsets.bottom - (detail == nil && review.quick ? 204 : 264)))
+                                + geometry.safeAreaInsets.bottom - (people.isEmpty ? 306 : detail == nil && review.quick ? 204 : 264)))
+                        if people.isEmpty {
+                            PigeonView(.land, review.noModel || review.inspect == nil ? .peck : .look, height: 150)
+                                .padding(.top, -124)
+                        }
                         VStack(spacing: 6) {
                             Text(title)
                                 .font(.poser(22, .semibold))
@@ -1812,7 +1912,8 @@ struct HomeView: View {
 
         private var title: String {
             if review.inspect == nil { return "Couldn’t check this photo" }
-            if people.isEmpty { return "Couldn’t find a person" }
+            if review.noModel { return "Couldn’t make a 3D model" }
+            if people.isEmpty { return "Couldn’t spot a pose" }
             if person == nil { return "Tap the person to copy" }
             return person?.topHalf == true ? "Only the top half is showing" : "Got the pose"
         }
@@ -1821,9 +1922,8 @@ struct HomeView: View {
             if review.inspect == nil {
                 return review.quick ? "Choose another photo or try a place scan." : "Choose another photo, or skip this one."
             }
-            if people.isEmpty {
-                return review.quick ? "Try one with a person, or find poses that fit this place." : "Pick a different one, or leave it out."
-            }
+            if review.noModel { return "This pose is a tricky one. A clearer photo with more of their body should work." }
+            if people.isEmpty { return "We couldn’t find anyone to copy. Try a photo that shows more of the person." }
             if person?.topHalf == true { return "You can still copy the head and arms." }
             return nil
         }
@@ -1844,7 +1944,7 @@ struct HomeView: View {
                         Image(uiImage: review.photo)
                             .resizable().frame(width: width, height: height)
                             .accessibilityLabel("Imported photo")
-                        if review.inspect?.outlines.isEmpty == false { Color.black.opacity(0.42) }
+                        if !people.isEmpty, review.inspect?.outlines.isEmpty == false { Color.black.opacity(0.42) }
                         ForEach(people) { person in
                             if let outline = review.inspect?.outlines[person.id] {
                                 Image(uiImage: outline).resizable()
@@ -1924,6 +2024,18 @@ struct HomeView: View {
                     .contentShape(Capsule())
             }
         }
+    }
+}
+
+private struct IntroEntrance: ViewModifier {
+    @Binding var shown: Bool
+    let flying: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .animation(reduceMotion ? nil : .poserRise, value: shown)
+            .onAppear { if !flying { shown = true } }
     }
 }
 

@@ -249,8 +249,9 @@ struct Peel {
     /// Cuts the person out and lays the sticker over them. Nil when there is no one to cut out.
     func load(_ url: URL, in frame: CGRect, top: CGFloat) async -> Sticker? {
         guard let made = await StickerRenderer.cutout(at: url) else { return nil }
+        let edged = await StickerEdge.draw(made.image, width: made.place(in: frame).width)
         let ready = await Task.detached(priority: .userInitiated) { () -> (MTLTexture, [Peel.Point])? in
-            guard let art = made.image.cgImage, let texture = StickerInk.shared?.texture(art) else { return nil }
+            guard let art = (edged?.room == 0 ? edged?.image : nil)?.cgImage ?? made.image.cgImage, let texture = StickerInk.shared?.texture(art) else { return nil }
             return (texture, Peel.edge(of: art))
         }.value
         guard let ready else { return nil }
@@ -334,7 +335,7 @@ private struct PeelBed: View {
 
     var body: some View {
         let place = sticker.place(in: frame)
-        Image(uiImage: sticker.image).resizable().renderingMode(.template)
+        StickerArt(image: sticker.image, width: place.width, template: true)
             .foregroundStyle(Color(white: 0.9).shadow(.inner(color: .black.opacity(0.28), radius: 5, y: 2)))
             .frame(width: place.width, height: place.height)
             .position(x: place.midX, y: place.midY)
@@ -458,7 +459,7 @@ struct PeelView: View {
     @State private var photo: UIImage?
     @State private var sticker: Sticker?
     @AppStorage("poser.hasPeeled") private var hasPeeled = false
-    @State private var held: HeldSticker?
+    @State private var draft: PageDraft?
     @State private var landed = false
     @State private var shown: Bool
     @State private var off = false
@@ -528,19 +529,16 @@ struct PeelView: View {
     }
 
     private var page: some View {
-        StickerBoard(held: $held, peeling: landed ? nil : shot.id) {
+        StickerBoard(draft: $draft, peeling: landed ? nil : shot.id, onSaved: {
+            Task {
+                // Long enough to see it stick.
+                try? await Task.sleep(for: .milliseconds(450))
+                close()
+            }
+        }) {
             ProfileHeader()
         } blank: {
             EmptyView()
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if landed, held == nil, let sticker {
-                HStack(spacing: 12) {
-                    FilledAction("Done", action: close)
-                    ShareStickerCircle(image: sticker.image)
-                }
-                .modifier(StickerBar())
-            }
         }
     }
 
@@ -622,9 +620,9 @@ struct PeelView: View {
         hasPeeled = true
         guard !landed, let home = stage.peel?.home else { return }
         landed = true
-        held = HeldSticker(shot: store.shots.first { $0.id == shot.id } ?? shot, image: sticker.image, center: CGPoint(x: home.midX, y: home.midY),
-                           size: CGSize(width: home.width / HeldSticker.raise, height: home.height / HeldSticker.raise),
-                           angle: Double(Peel.turn) * 180 / .pi, justPeeled: true)
+        draft = PageDraft(store.placed, arrival: .init(id: shot.id, image: sticker.image, center: CGPoint(x: home.midX, y: home.midY),
+                                                       size: CGSize(width: home.width / PageDraft.raise, height: home.height / PageDraft.raise),
+                                                       angle: Double(Peel.turn) * 180 / .pi))
     }
 
     private func skip() {

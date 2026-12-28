@@ -25,7 +25,7 @@ struct ShotsView: View {
                             .accessibilityAddTraits(.isHeader)
                         Spacer()
                         Button(action: onProfile) {
-                            ProfileAvatar(image: profile.avatarImage, sticker: profile.avatarIsSticker, initials: profile.initials, size: 46)
+                            ProfileAvatar(profile, size: 46)
                         }
                         .buttonStyle(.poser)
                         .accessibilityLabel("Profile")
@@ -228,7 +228,7 @@ private struct ShotCover: View {
     }
 }
 
-private struct ShotPicture: View {
+struct ShotPicture: View {
     let shot: CompletedShot
     let wide: Bool
     @EnvironmentObject private var store: ShootStore
@@ -248,12 +248,12 @@ private extension View {
         task(id: wide) {
             guard wide, let image, let picture = image.cgImage else { return }
             let visible = image.size.width / ShotRows.aspect(1) / image.size.height
-            let person = await Task.detached(priority: .userInitiated) { () -> CGRect? in
+            let person = await VisionLine.run { () -> CGRect? in
                 let request = VNDetectHumanRectanglesRequest()
                 request.upperBodyOnly = false
                 try? VNImageRequestHandler(cgImage: picture).perform([request])
                 return request.results?.map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
-            }.value
+            }
             guard let person, !Task.isCancelled else { return }
             withAnimation(.poserFade) { top.wrappedValue = ShotRows.top(person: (1 - person.maxY)...(1 - person.minY), visible: visible) }
         }
@@ -882,7 +882,7 @@ private struct TakePage: View {
                 }
                 if let sticker {
                     let place = sticker.place(in: CGRect(origin: .zero, size: page.size))
-                    Image(uiImage: sticker.image).resizable()
+                    StickerArt(image: sticker.image, width: place.width)
                         .frame(width: place.width, height: place.height)
                         .position(x: place.midX, y: place.midY)
                         .transition(reduceMotion ? .opacity : .scale(scale: 1.02).combined(with: .opacity))
@@ -1048,7 +1048,7 @@ struct ShotSharePreview: View {
                         .clipShape(RoundedRectangle(cornerRadius: 18))
                         .frame(maxWidth: .infinity)
                     if let sticker {
-                        Image(uiImage: sticker).resizable().scaledToFit()
+                        StickerArt(image: sticker).scaledToFit()
                             .stickerShadow()
                             .frame(height: 224)
                             .frame(maxWidth: .infinity)
@@ -1133,82 +1133,72 @@ struct SaveButton: View {
     }
 }
 
-private struct ProfileAvatar: View {
-    let image: UIImage?
-    var sticker = false
-    let initials: String
-    let size: CGFloat
-    var selected = false
-
-    var body: some View {
-        Circle().fill(Color.poserAvatar)
-            .overlay {
-                if let image, !sticker {
-                    Image(uiImage: image).resizable().scaledToFill().clipShape(Circle())
-                } else if image == nil {
-                    Text(initials).font(.poser(size > 60 ? 28 : 17, .semibold))
-                        .foregroundStyle(Color.poserInk)
-                        .minimumScaleFactor(0.45).lineLimit(1)
-                }
-            }
-            .frame(width: size, height: size)
-            .overlay {
-                if selected { Circle().stroke(Color.poserLink, lineWidth: 3).padding(-4.5) }
-            }
-            .overlay(alignment: .bottom) {
-                if let image, sticker {
-                    Color.clear
-                        .frame(width: size, height: size * 1.16)
-                        .overlay(alignment: .top) {
-                            Image(uiImage: image).resizable().stickerShadow()
-                                .frame(width: size * 1.05, height: size * 1.05 * image.size.height / max(1, image.size.width))
-                                .offset(x: -size * 0.03)
-                        }
-                        .clipShape(.rect(bottomLeadingRadius: size / 2, bottomTrailingRadius: size / 2))
-                }
-            }
-            .accessibilityHidden(true)
-    }
-}
-
 struct ProfileHeader: View {
     var onEdit: (() -> Void)?
+    var onJoin: (() -> Void)?
     @EnvironmentObject private var profile: UserProfileStore
+    @EnvironmentObject private var accounts: AccountStore
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 18) {
-            ProfileAvatar(image: profile.avatarImage, sticker: profile.avatarIsSticker, initials: profile.initials, size: 92)
+            Button { onEdit?() } label: { ProfileAvatar(profile, size: 92).contentShape(Circle()) }
+                .buttonStyle(.poser)
+                .allowsHitTesting(onEdit != nil)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(profile.profile.displayName).font(.poser(34, .bold)).tracking(-0.7)
                     .accessibilityAddTraits(.isHeader)
-                Button { onEdit?() } label: {
-                    Text("Edit").font(.poser(15, .semibold))
-                        .padding(.horizontal, 14).frame(minHeight: 32)
-                        .background(Color.poserTile, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                if let username = accounts.account?.username {
+                    Text("@\(username)").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { actions }
+                    VStack(alignment: .leading, spacing: 0) { actions }
                 }
                 .buttonStyle(.poser)
-                .accessibilityLabel("Edit name and picture")
                 .opacity(onEdit == nil ? 0 : 1)
                 .disabled(onEdit == nil)
                 .accessibilityHidden(onEdit == nil)
             }
         }
     }
+
+    @ViewBuilder private var actions: some View {
+        Button { onEdit?() } label: { pill("Edit") }
+            .accessibilityLabel(accounts.account == nil ? "Edit name and picture" : "Edit name, username and picture")
+        if accounts.account != nil, accounts.account?.username == nil {
+            Button { onEdit?() } label: { pill("Add username") }
+        } else if accounts.offered, accounts.account == nil {
+            Button { onJoin?() } label: { pill("Make an account") }
+        }
+    }
+
+    private func pill(_ title: String) -> some View {
+        Text(title).font(.poser(15, .semibold)).lineLimit(1)
+            .padding(.horizontal, 14).frame(minHeight: 32)
+            .background(Color.poserTile, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+    }
 }
 
 struct ProfileSheet: View {
     let onBrowse: () -> Void
+    let onShoot: (PoseChoice) -> Void
     let onSignOut: () -> Void
     @EnvironmentObject private var profile: UserProfileStore
     @EnvironmentObject private var store: ShootStore
+    @EnvironmentObject private var accounts: AccountStore
     @Environment(\.dismiss) private var dismiss
     @State private var edit = false
+    @State private var joining = false
     @State private var share = false
     @State private var settings = false
-    @State private var held: HeldSticker?
+    @State private var draft: PageDraft?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var peel: CompletedShot?
+    @State private var adding = false
+    @State private var next: CompletedShot?
 
     private var bestTakes: [CompletedShot] { store.outings.flatMap { $0.poses.map(\.best) } }
 
@@ -1216,13 +1206,27 @@ struct ProfileSheet: View {
         NavigationStack {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
-                    if held != nil {
-                        ReviewCircle("Put it back", symbol: "close") { withAnimation(.poserFade) { held = nil } }
-                        Spacer()
+                    if draft != nil {
+                        ReviewCircle("Cancel changes", symbol: "close") {
+                            withAnimation(reduceMotion ? .poserFade : .poserRise) { draft = nil }
+                        }
+                        Text("Drag or pinch any sticker").font(.poser(17, .semibold))
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                            .frame(maxWidth: .infinity)
+                            .padding(.trailing, 56)
                     } else {
                         ReviewCircle("Close profile", symbol: "back") { dismiss() }
                         Spacer()
                         if !store.placed.isEmpty {
+                            Button { withAnimation(.poserFade) { draft = PageDraft(store.placed) } } label: {
+                                Text("Arrange").font(.poser(15, .semibold))
+                                    .lineLimit(1).minimumScaleFactor(0.6)
+                                    .padding(.horizontal, 16).frame(height: 46)
+                                    .background(Color.poserTile, in: Capsule())
+                            }
+                            .buttonStyle(.poser)
+                            .accessibilityHint("Move, resize, turn or remove your stickers")
+                            ReviewCircle("Add a sticker", symbol: "plus") { adding = true }
                             ReviewCircle("Share your stickers", symbol: "share") { share = true }
                         }
                         ReviewCircle("Settings", symbol: "settings") { settings = true }
@@ -1231,16 +1235,28 @@ struct ProfileSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 9)
 
-                StickerBoard(held: $held) {
-                    ProfileHeader { edit = true }
-                        .disabled(held != nil)
+                StickerBoard(draft: $draft, onShoot: onShoot) {
+                    ProfileHeader(onEdit: draft == nil ? { edit = true } : nil, onJoin: { joining = true })
                 } blank: {
                     emptyPage
                 }
             }
             .navigationBarHidden(true)
             .navigationDestination(isPresented: $settings) { PoserSettings(onSignOut: onSignOut) }
-            .sheet(isPresented: $edit) { EditStickerProfile(shots: bestTakes, initialName: profile.profile.displayName) }
+            .fullScreenCover(isPresented: $edit) { ProfileEditor(shots: bestTakes, profile: profile, username: accounts.account?.username) }
+            .fullScreenCover(isPresented: $joining) { AccountCover() }
+            .sheet(isPresented: $adding, onDismiss: {
+                if let next { withoutSlide { peel = next } }
+                next = nil
+            }) {
+                StickerSource(shots: bestTakes.filter { $0.placement == nil }) { shot in
+                    next = shot
+                    adding = false
+                } onBrowse: {
+                    adding = false
+                    onBrowse()
+                }
+            }
             .sheet(isPresented: $share) { StickerSheetPreview(shots: store.placed) }
             .fullScreenCover(item: $peel) { shot in
                 PeelView(shot: shot)
@@ -1259,7 +1275,9 @@ struct ProfileSheet: View {
             Text(bestTakes.isEmpty ? "Take a shot, then peel yourself off it." : "Peel one off a photo and stick it here.")
                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
             FilledAction(bestTakes.isEmpty ? "Pick a pose" : "Peel your first sticker") {
-                if let shot = bestTakes.first { withoutSlide { peel = shot } } else { onBrowse() }
+                if bestTakes.count > 1 { adding = true }
+                else if let shot = bestTakes.first { withoutSlide { peel = shot } }
+                else { onBrowse() }
             }
             .frame(maxWidth: 350)
             .padding(.top, 12)
@@ -1270,142 +1288,15 @@ struct ProfileSheet: View {
     }
 }
 
-private struct EditStickerProfile: View {
+private struct StickerSheetPreview: View {
+    private func drawnWidth(_ image: UIImage, _ place: StickerPlacement) -> CGFloat {
+        image.size.fitted(in: CGRect(origin: .zero, size: place.size)).width
+    }
+
     let shots: [CompletedShot]
     @EnvironmentObject private var profile: UserProfileStore
     @EnvironmentObject private var store: ShootStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var name: String
-    @State private var avatar: UIImage?
-    @State private var selected: UUID?
-    @State private var sticker = false
-    @State private var picked: PhotosPickerItem?
-    @State private var loading = false
-    @State private var editError: String?
-    @State private var loadID = UUID()
-
-    init(shots: [CompletedShot], initialName: String) {
-        self.shots = shots
-        _name = State(initialValue: initialName)
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                Text("Your name and picture").font(.poser(20, .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                ProfileAvatar(image: avatar ?? profile.avatarImage, sticker: avatar == nil ? profile.avatarIsSticker : sticker,
-                              initials: profile.initials, size: 140)
-                    .padding(.top, 24)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 7.5) {
-                        ForEach(shots) { shot in
-                            if let image = store.photoThumbnail(for: shot) {
-                                let url = store.photoURL(for: shot)
-                                Button {
-                                    let request = UUID()
-                                    loadID = request
-                                    loading = true
-                                    Task {
-                                        let cutout = await StickerRenderer.cutout(at: url)?.image
-                                        guard loadID == request else { return }
-                                        loading = false
-                                        if let cutout {
-                                            avatar = cutout
-                                            selected = shot.id
-                                            sticker = true
-                                        } else {
-                                            editError = "This photo couldn’t be made into a sticker."
-                                        }
-                                    }
-                                } label: {
-                                    StickerPick(image: image, url: url, selected: selected == shot.id)
-                                }
-                                .buttonStyle(.poser)
-                                .accessibilityLabel("Use sticker from \(shotDay(shot.createdAt))")
-                                .accessibilityAddTraits(selected == shot.id ? .isSelected : [])
-                            }
-                        }
-                        PhotosPicker(selection: $picked, matching: .images) {
-                            Icon(name: "plus")
-                                .frame(width: 64, height: 64).background(Color.poserTile, in: Circle())
-                        }
-                        .buttonStyle(.poser)
-                        .accessibilityLabel("Choose profile photo")
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    .padding(.bottom, 6)
-                }
-                .scrollIndicators(.hidden)
-                .padding(.horizontal, -20)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Name").font(.poser(15, .medium)).foregroundStyle(Color.poserSecondary)
-                    TextField("Name", text: $name)
-                        .textContentType(.name)
-                        .font(.poser(17, .medium))
-                        .padding(.horizontal, 18).frame(minHeight: 54)
-                        .background(Color.poserTile, in: RoundedRectangle(cornerRadius: 16))
-                        .onChange(of: name) { if name.count > UserProfile.nameLimit { name = String(name.prefix(UserProfile.nameLimit)) } }
-                }
-                FilledAction(loading ? "Loading…" : "Done") {
-                    do {
-                        try profile.edit(name: name, avatar: avatar, sticker: sticker)
-                        dismiss()
-                    } catch {
-                        editError = "Your profile couldn’t be saved. Try again."
-                    }
-                }
-                .disabled(loading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .opacity(loading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 34)
-            .padding(.bottom, 4)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .foregroundStyle(Color.poserInk)
-        .presentationBackground(Color.poserSheet)
-        .presentationCornerRadius(36)
-        .presentationDetents([.height(556), .large])
-        .presentationDragIndicator(.visible)
-        .task(id: picked) {
-            guard let picked else { return }
-            let request = UUID()
-            loadID = request
-            loading = true
-            let data = try? await picked.loadTransferable(type: Data.self)
-            guard !Task.isCancelled, loadID == request else { return }
-            loading = false
-            if let image = data.flatMap(UIImage.init(data:)) {
-                avatar = image
-                selected = nil
-                sticker = false
-            } else {
-                editError = "This photo couldn’t be opened. Choose another photo."
-            }
-        }
-        .alert(editError ?? "", isPresented: Binding(get: { editError != nil }, set: { if !$0 { editError = nil } })) {
-            Button("OK") { editError = nil }
-        }
-    }
-}
-
-private struct StickerPick: View {
-    let image: UIImage
-    let url: URL
-    let selected: Bool
-    @State private var sticker: UIImage?
-
-    var body: some View {
-        ProfileAvatar(image: sticker ?? image, sticker: sticker != nil, initials: "", size: 64, selected: selected)
-            .task(id: url) { sticker = await StickerRenderer.cutout(at: url)?.image }
-    }
-}
-
-private struct StickerSheetPreview: View {
-    let shots: [CompletedShot]
-    @EnvironmentObject private var store: ShootStore
+    @EnvironmentObject private var accounts: AccountStore
     @State private var sheet: UIImage?
     @State private var data: Data?
     @State private var loaded = false
@@ -1448,17 +1339,46 @@ private struct StickerSheetPreview: View {
                 guard !Task.isCancelled else { return }
                 images[shot.id] = await StickerRenderer.cutout(at: store.photoURL(for: shot))?.image ?? store.photoThumbnail(for: shot)
             }
+            // The page is drawn in one go, so every edge has to be ready first.
+            for shot in shots {
+                guard let image = images[shot.id], let place = shot.placement else { continue }
+                _ = await StickerEdge.draw(image, width: drawnWidth(image, place))
+            }
+            if profile.avatarIsSticker, let image = profile.avatarImage {
+                let place = profile.profile.look?.place ?? .filling(image.size, sticker: true)
+                _ = await StickerEdge.draw(image, width: place.width * 92, edge: ProfileAvatar.edge(92))
+            }
             loaded = true
             guard !Task.isCancelled, !images.isEmpty else { return }
-            let renderer = ImageRenderer(content: StickerPage(placed: shots) { shot in
-                if let image = images[shot.id] {
-                    Image(uiImage: image).resizable().scaledToFit().stickerShadow()
+            // Whole points, or the last row of pixels is left half empty.
+            let height = (StickerPlacement.pageHeight(shots.compactMap(\.placement)) + 188).rounded(.up)
+            let renderer = ImageRenderer(content: VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 18) {
+                    ProfileAvatar(profile, size: 92)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(profile.profile.displayName).font(.poser(34, .bold)).tracking(-0.7)
+                            .lineLimit(2).minimumScaleFactor(0.5)
+                        if let username = accounts.account?.username {
+                            Text("@\(username)").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .frame(width: StickerPlacement.pageWidth, height: 112, alignment: .bottomLeading)
+                StickerPage(placed: shots) { shot in
+                    if let image = images[shot.id], let place = shot.placement {
+                        StickerArt(image: image, width: drawnWidth(image, place)).scaledToFit().stickerShadow()
+                    }
                 }
             }
+            .foregroundStyle(Color.poserInk)
             .padding(.vertical, 28)
+            .frame(height: height, alignment: .top)
             .background(.white)
-            .clipped())
-            renderer.scale = min(2, 9000 / (StickerPlacement.pageHeight(shots.compactMap(\.placement)) + 56))
+            .clipped()
+            .environment(\.colorScheme, .light)
+            .environment(\.dynamicTypeSize, .large))
+            renderer.scale = min(2, 9000 / height)
             renderer.isOpaque = true
             sheet = renderer.uiImage
             data = sheet?.pngData()
@@ -1467,13 +1387,14 @@ private struct StickerSheetPreview: View {
 }
 
 enum DeletionSummary {
-    static func text(shots: Int, saved: Int, pending: Int) -> String {
+    static func text(shots: Int, saved: Int, pending: Int, signedIn: Bool = false) -> String {
         var parts: [String] = []
         if shots > 0 { parts.append(shots == 1 ? "1 shot" : "\(shots) shots") }
         if saved > 0 { parts.append(saved == 1 ? "1 saved pose" : "\(saved) saved poses") }
         if pending > 0 { parts.append(pending == 1 ? "1 photo that needs a look" : "\(pending) photos that need a look") }
-        parts.append("your name, picture and stickers")
-        return "This removes \(parts.joined(separator: ", ")), recent searches and favorite places. Photos you saved to your library stay there. You can’t undo this."
+        parts.append(signedIn ? "your picture and stickers" : "your name, picture and stickers")
+        let account = signedIn ? " You’ll still have your account." : ""
+        return "This removes \(parts.joined(separator: ", ")), recent searches and favorite places. Photos you saved to your library stay there.\(account) You can’t undo this."
     }
 }
 
@@ -1483,25 +1404,38 @@ private struct PoserSettings: View {
     @EnvironmentObject private var profile: UserProfileStore
     @EnvironmentObject private var inspiration: InspirationStore
     @EnvironmentObject private var likes: ReferenceLikeStore
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var accounts: AccountStore
     @AppStorage("poser.appearance") private var appearance = "system"
     @AppStorage("poser.autoSave") private var autoSave = false
     @AppStorage("poser.recentSearches") private var recent = Data()
     @State private var confirming = false
     @State private var failed = false
+    @State private var joining = false
+    @State private var leaving = false
+    @State private var problem: String?
 
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
     private var storage: String { ByteCountFormatter.string(fromByteCount: store.storageSize(), countStyle: .file) }
 
     var body: some View {
-        ScrollView {
+        SettingsPage(title: "Settings") {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Settings").font(.poser(34, .bold)).tracking(-0.7)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.top, 14)
+                if accounts.offered {
+                    heading("Account").padding(.top, 22)
+                    if let account = accounts.account {
+                        NavigationLink { AccountSettings() } label: {
+                            SettingsLink(account.username.map { "@\($0)" } ?? account.email ?? account.method.title)
+                        }
+                        Button { leaving = true } label: {
+                            SettingsRow { Text("Sign out"); Spacer() }
+                        }
+                    } else {
+                        Button { joining = true } label: { SettingsLink("Make an account or log in") }
+                    }
+                }
                 heading("General").padding(.top, 22)
-                row { Toggle("Also save shots to Photos", isOn: $autoSave).tint(.poserBlue) }
-                row {
+                SettingsRow { Toggle("Also save shots to Photos", isOn: $autoSave).tint(.poserBlue) }
+                SettingsRow {
                     Text("Appearance").accessibilityHidden(true)
                     Spacer()
                     // The menu grows out of its label, so the label is only the value and the row stays put.
@@ -1529,14 +1463,11 @@ private struct PoserSettings: View {
                 NavigationLink {
                     SettingsText(title: "Shots on this phone",
                                  text: "\(storage) used by your shots and their pose references. Manage individual takes in Shots.")
-                } label: { link("Shots on this phone", value: storage) }
-                Button(action: onSignOut) {
-                    row { Text("Sign out"); Spacer() }
-                }
+                } label: { SettingsLink("Shots on this phone", value: storage) }
                 Button { confirming = true } label: {
-                    row { Text("Delete everything").foregroundStyle(Color.poserDelete); Spacer() }
+                    SettingsRow { Text("Delete everything").foregroundStyle(Color.poserDelete); Spacer() }
                 }
-                Text("Your shots and saved poses stay on this phone, even if you sign out.")
+                Text("Your shots and saved poses stay on this phone\(accounts.offered ? ", with or without an account" : "").")
                     .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
                     .padding(.top, 10)
 
@@ -1544,14 +1475,14 @@ private struct PoserSettings: View {
                 NavigationLink {
                     SettingsText(title: "How Poser works",
                                  text: "Pick a pose or scan a place for ideas. Line up the photo with the pose you chose, then take as many shots as you like. In Shots, pick a best take for each pose, then peel the sticker off it and put it anywhere on your page.")
-                } label: { link("How Poser works") }
+                } label: { SettingsLink("How Poser works") }
                 if let feedback = URL(string: "https://github.com/Neal-Kotval/Poser/issues/new") {
-                    Link(destination: feedback) { link("Send feedback on GitHub") }
+                    Link(destination: feedback) { SettingsLink("Send feedback on GitHub") }
                 }
                 NavigationLink {
                     SettingsText(title: "Privacy policy",
-                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.")
-                } label: { link("Privacy policy") }
+                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. You can delete your account in Settings." : "")")
+                } label: { SettingsLink("Privacy policy") }
 
                 VStack(spacing: 2) {
                     SleepyPigeon(height: 84)
@@ -1559,6 +1490,75 @@ private struct PoserSettings: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 20)
+            }
+        }
+        .fullScreenCover(isPresented: $joining) { AccountCover() }
+        .alert("Sign out?", isPresented: $leaving) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign out", action: signOut)
+        } message: {
+            Text("Your shots, saved poses and stickers stay on this phone.")
+        }
+        .alert("Couldn’t sign out", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK") { problem = nil }
+        } message: {
+            Text(problem ?? "")
+        }
+        .alert("Delete everything?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive, action: clear)
+        } message: {
+            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, pending: inspiration.pending.count, signedIn: accounts.account != nil))
+        }
+        .alert("Some data couldn’t be deleted", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try Delete everything again to remove the remaining data.")
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.poser(20, .semibold)).foregroundStyle(Color.poserInk)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func signOut() {
+        Task {
+            do {
+                try await accounts.signOut()
+                onSignOut()
+            } catch {
+                problem = AccountError.message(for: error)
+            }
+        }
+    }
+
+    private func clear() {
+        var incomplete = false
+        for erase in [store.clearShots, inspiration.clearSaved, profile.clearProfile] {
+            do { try erase() }
+            catch { incomplete = true }
+        }
+        if let name = accounts.account?.name { profile.updateDisplayName(name) }
+        likes.clearSaved()
+        for key in ["poser.places", "poser.suggested"] { UserDefaults.standard.removeObject(forKey: key) }
+        recent = (try? JSONEncoder().encode([String]())) ?? Data()
+        failed = incomplete
+    }
+}
+
+struct SettingsPage<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(.poser(34, .bold)).tracking(-0.7)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 14)
+                content()
             }
             .buttonStyle(.poser)
             .padding(.horizontal, 20)
@@ -1577,51 +1577,37 @@ private struct PoserSettings: View {
                 .background(Color.poserPage)
         }
         .navigationBarHidden(true)
-        .alert("Delete everything?", isPresented: $confirming) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive, action: clear)
-        } message: {
-            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, pending: inspiration.pending.count))
-        }
-        .alert("Some data couldn’t be deleted", isPresented: $failed) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Try Delete everything again to remove the remaining data.")
-        }
     }
+}
 
-    private func heading(_ title: String) -> some View {
-        Text(title).font(.poser(20, .semibold)).foregroundStyle(Color.poserInk)
-            .accessibilityAddTraits(.isHeader)
-    }
+struct SettingsRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
 
-    private func row(@ViewBuilder _ content: () -> some View) -> some View {
+    var body: some View {
         HStack(spacing: 6, content: content)
             .frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
             .overlay(alignment: .bottom) { Color.poserLine.frame(height: 1).offset(y: 1) }
             .padding(.bottom, 1)
             .contentShape(Rectangle())
     }
+}
 
-    private func link(_ title: String, value: String? = nil) -> some View {
-        row {
+struct SettingsLink: View {
+    let title: String
+    let value: String?
+
+    init(_ title: String, value: String? = nil) {
+        self.title = title
+        self.value = value
+    }
+
+    var body: some View {
+        SettingsRow {
             Text(title)
             Spacer()
             if let value { Text(value).font(.poser(17)).foregroundStyle(Color.poserSecondary) }
             Icon(name: "next", size: 18).foregroundStyle(Color(white: 0.56))
         }
-    }
-
-    private func clear() {
-        var incomplete = false
-        for erase in [store.clearShots, inspiration.clearSaved, profile.clearProfile] {
-            do { try erase() }
-            catch { incomplete = true }
-        }
-        likes.clearSaved()
-        for key in ["poser.places", "poser.suggested"] { UserDefaults.standard.removeObject(forKey: key) }
-        recent = (try? JSONEncoder().encode([String]())) ?? Data()
-        failed = incomplete
     }
 }
 

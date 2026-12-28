@@ -329,7 +329,7 @@ enum AnalysisService {
             let subject = (everyone.results ?? []).map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
                 .map { CGRect(x: $0.minX, y: 1 - $0.maxY, width: $0.width, height: $0.height) }
                 ?? main.flatMap { Pose2DReader.box(Pose2DReader.points($0)) }.map { $0.insetBy(dx: -$0.width * 0.1, dy: -$0.height * 0.1) }
-            let body = known ?? subject.flatMap { BodyReader.read(CIImage(cgImage: cgImage).oriented(orientation), person: $0, cutout: cutout) }
+            let body = known ?? (subject ?? cutout?.frame).flatMap { BodyReader.read(CIImage(cgImage: cgImage).oriented(orientation), person: $0, cutout: cutout) }
             // Vision also finds passersby and faces on posters, so take whoever the body belongs to.
             func miss(_ person: VNHumanBodyPoseObservation) -> CGFloat {
                 let seen = Pose2DReader.points(person)
@@ -349,10 +349,11 @@ enum AnalysisService {
             }
             var poseSkeleton = pose.flatMap { PoseSkeleton.detected(from: $0, aspect: uprightAspect, second: second) }
             var torso = Pose2DReader.torso(pose.map(Pose2DReader.points) ?? [:])
-            if let known, PoseMatcher.compare(reference: poseSkeleton, live: poseSkeleton) == nil,
-               let skeleton = PoseSkeleton.normalized(known.visible.mapValues { CGPoint(x: $0.x * uprightAspect, y: $0.y) }) {
+            // An import’s own 3D body stands in only when Vision has no joints for that person.
+            if let solid = known ?? (pose == nil ? body : nil), PoseMatcher.compare(reference: poseSkeleton, live: poseSkeleton) == nil,
+               let skeleton = PoseSkeleton.normalized(solid.visible.mapValues { CGPoint(x: $0.x * uprightAspect, y: $0.y) }) {
                 poseSkeleton = skeleton
-                torso = Pose2DReader.torso(known.visible)
+                torso = Pose2DReader.torso(solid.visible)
             }
             let primaryFace = face.results?.max(by: {
                 $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height

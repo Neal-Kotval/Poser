@@ -9,8 +9,21 @@ struct UserProfile: Codable, Equatable {
     var displayName: String
     var avatarFilename: String?
     var bio: String?
+    var look: AvatarLook?
+
+    static func initials(_ name: String) -> String {
+        let letters = name.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap { $0.first.map(String.init) }
+        return letters.isEmpty ? "P" : letters.joined().uppercased()
+    }
 
     static let `default` = UserProfile(displayName: "Photographer", avatarFilename: nil, bio: nil)
+}
+
+/// How the picture sits in its circle, and the shot it came from.
+struct AvatarLook: Codable, Equatable {
+    var place: AvatarPlace?
+    var tint = AvatarTint.plain
+    var shot: UUID?
 }
 
 enum StorePersistence {
@@ -64,13 +77,7 @@ final class UserProfileStore: ObservableObject {
 
     var avatarIsSticker: Bool { profile.avatarFilename?.hasSuffix(".png") == true }
 
-    var initials: String {
-        let parts = profile.displayName
-            .split(whereSeparator: { $0.isWhitespace })
-            .prefix(2)
-        let letters = parts.compactMap { $0.first.map(String.init) }
-        return letters.isEmpty ? "P" : letters.joined().uppercased()
-    }
+    var initials: String { UserProfile.initials(profile.displayName) }
 
     func updateDisplayName(_ name: String) {
         let singleLine = name.components(separatedBy: .newlines).joined(separator: " ")
@@ -94,21 +101,30 @@ final class UserProfileStore: ObservableObject {
         avatarImage = nil
     }
 
-    func edit(name: String, avatar: UIImage?, sticker: Bool) throws {
+    enum Picture {
+        case keep, initials, photo(UIImage), sticker(UIImage)
+    }
+
+    func edit(name: String, picture: Picture = .keep, look: AvatarLook) throws {
         var updated = profile
         let singleLine = name.components(separatedBy: .newlines).joined(separator: " ")
         let trimmed = singleLine.trimmingCharacters(in: .whitespaces)
         if !trimmed.isEmpty { updated.displayName = String(trimmed.prefix(UserProfile.nameLimit)) }
-        if let avatar {
-            try writeAvatar(avatar, sticker: sticker, profile: updated)
-        } else {
+        updated.look = look
+        switch picture {
+        case .photo(let image): try writeAvatar(image, sticker: false, profile: updated)
+        case .sticker(let image): try writeAvatar(image, sticker: true, profile: updated)
+        case .keep:
             try save(updated)
             profile = updated
+        case .initials:
+            let previous = profile.avatarFilename
+            updated.avatarFilename = nil
+            try save(updated)
+            profile = updated
+            avatarImage = nil
+            removeAvatar(previous)
         }
-    }
-
-    func updateAvatar(_ image: UIImage, sticker: Bool = false) throws {
-        try writeAvatar(image, sticker: sticker, profile: profile)
     }
 
     private func writeAvatar(_ image: UIImage, sticker: Bool, profile updated: UserProfile) throws {
@@ -117,18 +133,12 @@ final class UserProfileStore: ObservableObject {
         let previous = profile.avatarFilename
         let basename = "avatar.\(ext)"
         let filename = previous == basename ? "avatar-\(UUID().uuidString).\(ext)" : basename
-        let fit = 800 / max(image.size.width, image.size.height, 1)
-        let size = sticker ? CGSize(width: image.size.width * fit, height: image.size.height * fit) : CGSize(width: 400, height: 400)
+        // Kept whole, so it can be moved around in the circle again later.
+        let fit = min(1, 1200 / max(image.size.width, image.size.height, 1))
+        let size = CGSize(width: max(1, (image.size.width * fit).rounded()), height: max(1, (image.size.height * fit).rounded()))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            let width = size.width / max(image.size.width, 1)
-            let height = size.height / max(image.size.height, 1)
-            let scale = sticker ? min(width, height) : max(width, height)
-            let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let origin = CGPoint(x: (size.width - drawSize.width) / 2, y: (size.height - drawSize.height) / 2)
-            image.draw(in: CGRect(origin: origin, size: drawSize))
-        }
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
         guard let data = sticker ? rendered.pngData() : rendered.jpegData(compressionQuality: 0.85) else {
             throw InspirationStoreError.imageEncodingFailed
         }
@@ -144,9 +154,12 @@ final class UserProfileStore: ObservableObject {
         }
         profile = newProfile
         avatarImage = rendered
-        if let previous, previous != filename, !previous.contains("/"), previous.hasPrefix("avatar") {
-            try? FileManager.default.removeItem(at: folder.appendingPathComponent(previous))
-        }
+        if previous != filename { removeAvatar(previous) }
+    }
+
+    private func removeAvatar(_ filename: String?) {
+        guard let filename, !filename.contains("/"), filename.hasPrefix("avatar") else { return }
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(filename))
     }
 
     private func save(_ profile: UserProfile) throws {

@@ -189,6 +189,8 @@ actor StickerRenderer {
     private let cache = NSCache<UIImage, Entry>()
     private let shots = NSCache<NSURL, Entry>()
     private var running: [URL: Task<Sticker?, Never>] = [:]
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     private final class Entry {
         let sticker: Sticker?
@@ -245,10 +247,106 @@ actor StickerRenderer {
         return sticker
     }
 
+    /// Vision blocks its thread while it waits for work on the same small pool, so a screen full of cutouts would lock up for good.
+    /// They run one at a time, newest first, because that is the one someone just tapped.
+    private func waitForTurn() async {
+        if busy { await withCheckedContinuation { waiting.append($0) } }
+        busy = true
+    }
+
+    private func endTurn() {
+        if let next = waiting.popLast() { next.resume() } else { busy = false }
+    }
+
     private func cutout(_ preview: UIImage, preferForeground: Bool = false) async -> Sticker? {
+        await waitForTurn()
+        defer { endTurn() }
         guard let input = preview.uprightCIImage,
               let result = await StickerCutout.make(from: input, limit: 1200, context: context, preferForeground: preferForeground) else { return nil }
         return Sticker(image: UIImage(cgImage: result.image), frame: result.frame, source: result.photo.extent.size)
+    }
+}
+
+/// Stickers with the same white edge on screen, whatever size they are drawn at.
+enum StickerEdge {
+    static let width: CGFloat = 3
+
+    final class Drawn {
+        let image: UIImage
+        let room: CGFloat
+        init(_ image: UIImage, room: CGFloat) { (self.image, self.room) = (image, room) }
+    }
+
+    private final class Sizes { var drawn: [Int: Drawn] = [:] }
+
+    private static let queue = DispatchQueue(label: "poser.sticker-edge", qos: .userInitiated)
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+    private static let lock = NSLock()
+    private static let cache: NSCache<UIImage, Sizes> = {
+        let cache = NSCache<UIImage, Sizes>()
+        cache.countLimit = 40
+        return cache
+    }()
+
+    private static func key(_ width: CGFloat, _ edge: CGFloat) -> Int { Int(width.rounded()) * 100 + Int(edge * 10) }
+
+    static func ready(_ image: UIImage, width: CGFloat, edge: CGFloat = width) -> Drawn? {
+        lock.withLock { cache.object(forKey: image)?.drawn[key(width, edge)] }
+    }
+
+    static func draw(_ image: UIImage, width: CGFloat, edge: CGFloat = width) async -> Drawn? {
+        if let drawn = ready(image, width: width, edge: edge) { return drawn }
+        return await withCheckedContinuation { done in
+            queue.async {
+                if let drawn = ready(image, width: width, edge: edge) { return done.resume(returning: drawn) }
+                guard let art = image.cgImage,
+                      let made = StickerCutout.edged(art, width: width, edge: edge, density: 3, context: context) else { return done.resume(returning: nil) }
+                let drawn = Drawn(UIImage(cgImage: made.image), room: made.room)
+                lock.withLock {
+                    let sizes = cache.object(forKey: image) ?? Sizes()
+                    // Resizing one sticker by hand would otherwise keep every size it passed through.
+                    if sizes.drawn.count > 3 { sizes.drawn = [:] }
+                    sizes.drawn[key(width, edge)] = drawn
+                    cache.setObject(sizes, forKey: image)
+                }
+                done.resume(returning: drawn)
+            }
+        }
+    }
+}
+
+/// Lays out exactly like the sticker's own picture. Give it a width when that is known, so it is right from the first frame.
+struct StickerArt: View {
+    let image: UIImage
+    var width: CGFloat?
+    var edge = StickerEdge.width
+    var template = false
+    @State private var measured: CGFloat = 0
+    @State private var last: (source: UIImage, drawn: StickerEdge.Drawn)?
+
+    private struct Size: Equatable {
+        let image: UIImage
+        let width: CGFloat
+        let edge: CGFloat
+    }
+
+    var body: some View {
+        let width = (width ?? measured).rounded()
+        let drawn = StickerEdge.ready(image, width: width, edge: edge) ?? (last?.source === image ? last?.drawn : nil)
+        picture(image)
+            .opacity(drawn == nil ? 1 : 0)
+            .overlay { if let drawn { picture(drawn.image).padding(-drawn.room) } }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if self.width == nil { measured = $0 } }
+            .task(id: Size(image: image, width: width, edge: edge)) {
+                guard width > 0 else { return }
+                if last?.source === image { try? await Task.sleep(for: .milliseconds(80)) }
+                guard !Task.isCancelled, let made = await StickerEdge.draw(image, width: width, edge: edge), !Task.isCancelled else { return }
+                last = (image, made)
+            }
+    }
+
+    private func picture(_ image: UIImage) -> some View {
+        Image(uiImage: image).resizable().renderingMode(template ? .template : .original).interpolation(.high)
     }
 }
 
@@ -262,7 +360,7 @@ struct StickerView: View {
     var body: some View {
         Group {
             if let sticker = asset?.sticker?.image ?? made ?? ImportedStickers.sticker(for: image)?.image {
-                Image(uiImage: sticker).resizable().interpolation(.high).scaledToFit().stickerShadow()
+                StickerArt(image: sticker).scaledToFit().stickerShadow()
             } else {
                 Image(uiImage: image).resizable().scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -296,7 +394,7 @@ struct ReferencePhoto: View {
                 GeometryReader { photo in
                     if let sticker = asset?.sticker ?? ImportedStickers.sticker(for: image) {
                         let spot = sticker.place(in: CGRect(origin: .zero, size: photo.size))
-                        Image(uiImage: sticker.image).resizable().interpolation(.high)
+                        StickerArt(image: sticker.image, width: spot.width)
                             .frame(width: spot.width, height: spot.height)
                             .position(x: spot.midX, y: spot.midY)
                     }
@@ -369,6 +467,7 @@ struct PopoutCard: View {
     @State private var sharp: UIImage?
     @State private var loaded: UIImage?
     @State private var person: CGPath?
+    @State private var size = CGSize.zero
 
     var body: some View {
         GeometryReader { geometry in
@@ -385,6 +484,7 @@ struct PopoutCard: View {
         .contentShape(.interaction, Rectangle())
         .contentShape(.contextMenuPreview, CardOutline(sticker: asset?.sticker ?? made ?? ImportedStickers.sticker(for: image), person: person))
         .accessibilityHidden(true)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .task(id: image) {
             // Coming back to a card that already has its picture must not clear it.
             guard loaded !== image else { return }
@@ -395,7 +495,7 @@ struct PopoutCard: View {
                 let photo = await Task.detached(priority: .userInitiated) { asset.feedImage }.value
                 guard !Task.isCancelled else { return }
                 sharp = photo
-                person = await Self.trace(asset.sticker)
+                person = await Self.trace(asset.sticker, in: size)
                 guard !Task.isCancelled else { return }
                 loaded = image
                 return
@@ -404,14 +504,16 @@ struct PopoutCard: View {
             let result = await StickerRenderer.shared.render(image)
             guard !Task.isCancelled else { return }
             withAnimation(known ? nil : .easeOut(duration: 0.18)) { made = result }
-            person = await Self.trace(result)
+            person = await Self.trace(result, in: size)
             guard !Task.isCancelled else { return }
             loaded = image
         }
     }
 
-    private static func trace(_ sticker: Sticker?) async -> CGPath? {
-        guard let image = sticker?.image else { return nil }
+    private static func trace(_ sticker: Sticker?, in card: CGSize) async -> CGPath? {
+        guard let sticker else { return nil }
+        let drawn = await StickerEdge.draw(sticker.image, width: sticker.frame.width * placement(sticker, in: card).scale)
+        let image = (drawn?.room == 0 ? drawn?.image : nil) ?? sticker.image
         return await Task.detached(priority: .utility) { CardOutline.trace(image) }.value
     }
 
@@ -448,7 +550,7 @@ struct PopoutCard: View {
             .frame(width: card.width, height: card.height, alignment: .topLeading)
             .clipShape(RoundedRectangle(cornerRadius: 20))
             .overlay(alignment: .topLeading) {
-                Image(uiImage: sticker.image).resizable()
+                StickerArt(image: sticker.image, width: sticker.frame.width * scale)
                     .frame(width: sticker.frame.width * scale, height: sticker.frame.height * scale)
                     .stickerShadow()
                     .offset(x: x + sticker.frame.minX * scale, y: y + sticker.frame.minY * scale)

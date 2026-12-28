@@ -48,7 +48,7 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 - Shadows only under cutouts and controls that sit on photos.
 
 ## Components
-**Cutout sticker.** Person cut out of a photo with an even white edge and a small soft shadow. If the cutout is poor, show the plain photo card instead.
+**Cutout sticker.** Person cut out of a photo with an even white edge and a small soft shadow. The edge is 3 pt on screen at every sticker size, so stickers side by side always match; only very small profile pictures use less. If the cutout is poor, show the plain photo card instead.
 
 **Pop-out card.** A rounded photo with the person's cutout rising out of the top. Used in Poses and for the best take in Shots.
 
@@ -65,10 +65,10 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 ## Graphics
 Files and renderers are in `docs/graphics/`: `render.swift` for the place objects, `pigeon.swift` for the pigeon's clips, stills and app icon, and `poses.swift` for the Browse by pose tiles. `docs/graphics-mockup.png` shows the older pigeon.
 - **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
-- **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, looking around while a scan runs, pecking when nothing matches, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
+- **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, looking around while a scan runs, pecking when nothing matches or a photo gives no 3D model, looking around when a photo has no one in it, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
 - **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
-- **Peel:** hold a cutout and its corner curls up. Pull it off, the photo drops away and the sticker lands in your hand over your own page. "Stick it" puts it down with a slap, then "Done". Sharing is a small button next to both.
+- **Peel:** hold a cutout and its corner curls up. Pull it off, the photo drops away and the sticker lands on your own page, already selected in arrange mode. "Done" sticks it down with a slap and closes. Sharing is a small button next to it.
 - **App icon:** the tourist pigeon on Sky, in `docs/app-icon/`. Dark uses the same art on Ink. Tinted uses a flat gray version without the white edge.
 
 ## Screens
@@ -81,15 +81,16 @@ Files and renderers are in `docs/graphics/`: `render.swift` for the place object
 - **Inside an outing:** one section per pose, each with the reference, its takes, its own best and "Shoot again". Going back to a pose adds to its section. An outing with one pose opens its takes directly. Deleting the last take of a pose removes its section, and "Undo" brings back the order and picks.
 
 ## First time opening
-`docs/onboarding-mockup.png` shows the older flow with one pose pick. No account and no tutorial.
-1. **Welcome:** a crowd of cutouts, "Copy a pose you like", "Get started".
+`docs/onboarding-mockup.png` shows the older flow with one pose pick. The account step is optional, and there is no tutorial.
+1. **Welcome:** a crowd of cutouts, "Copy a pose you like", "Get started", and "I have an account", which logs in and goes straight to Poses.
 2. **Where do you take photos?** The five place objects, pick any number. The pigeon starts alone, and someone from each picked place jumps out from behind its object to join it, while the others shuffle over. "Next" appears after the first pick.
 3. **Tap poses you'd try:** the same people fly onto their own photo cards, in a section per picked place with its name and object. Photos, not bare cutouts, so the place is clear. Tap any number, then "Save 3 poses".
-4. **Poses:** the picks fly into Saved. Picked places come first in the row, in the order they were tapped, and the app opens on the first one. Each place starts with the poses whose 3D bodies are closest to the picks.
+4. **Make an account:** up to three of the picked people fly over and stand with the pigeon. Apple, Google or email, or "Not now". New people then pick a username and name, which can also wait. Hidden for anyone already logged in.
+5. **Poses:** the picks fly into Saved. Picked places come first in the row, in the order they were tapped, and the app opens on the first one. Each place starts with the poses whose 3D bodies are closest to the picks.
 
 It is one pigeon the whole way: it lands on Welcome, flies to its spot on each page, takes a photo when a pose is tapped, stands at the bottom while the poses are scrolled, and flies off at the end.
 
-Both questions have "Skip". Only ask what visibly changes the app, so no name, age, goals or experience. The first tap on a pose then brings up:
+Both questions have "Skip". Only ask what visibly changes the app, so no age, goals or experience. A name is only asked for with a username. The first tap on a pose then brings up:
 - **Camera access:** the chosen pose, one reason, "Continue", then the iOS prompt.
 - **Hand over:** the photo being copied fills the frame, "Hand your phone to whoever is shooting", then "Ready". Shown once.
 - **Camera:** the normal camera with the pose loaded.
@@ -121,17 +122,20 @@ See `docs/takes-mockup.png`. Shots save to Shots automatically, so nothing here 
 See `docs/own-photo-mockup.png`. The plus on Poses takes up to 10 photos.
 - **Found:** the white edge snaps around the person, "Got the pose", "Use this pose".
 - **Top half only:** says so, and still lets you copy the head and arms. Live coaching on half a body is untested.
-- **No one there:** "Choose another photo", or "Find poses for this place", which scans the photo.
+- **No one there:** the pigeon lands on the photo's bottom edge and looks around. "Couldn't spot a pose" (never "no one's here", since we might have missed them), "Choose another photo", or "Find poses for this place", which scans the photo. Animals, objects and people whose head and shoulders are out of frame, like passersby behind a photo of food, count as no one and never get a 3D figure.
+- **Someone there, but no 3D model:** the same screen with the pigeon pecking, "Couldn't make a 3D model".
 - **More than one person:** outline everyone, "Tap the person to copy". Not drawn yet.
 - **Saving:** every photo used is kept in "Saved", next to bookmarked poses.
 - **Several at once:** clear ones go straight to "Saved". The rest wait in "Saved" as "1 photo needs a look" until dealt with. "Review" goes one at a time: choose another photo, pick the person, or skip. Closing keeps it for later.
 
 ## Profile, settings and search
-See `docs/profile-settings-mockup.png`. No account, bio, streak, counts, scores or milestones.
+See `docs/profile-settings-mockup.png`, which was drawn before accounts. No bio, streak, counts, scores or milestones.
 - **Getting there:** the person's picture at the top right of Shots. No fourth tab.
-- **Profile:** picture, name, "Edit", then the sticker page. It starts empty and only holds stickers the person peeled and stuck there. Move, resize and turn them freely, overlapping is fine, last one stuck is on top. Tapping one picks it up to move, share or remove. One sticker per photo, and deleting the photo removes it. Saved poses live on Poses only. Share shows the whole sheet first, then sends it as a picture.
-- **Edit:** name and picture only. The picture can be one of their stickers or a photo.
-- **Settings:** one page. Also save shots to Photos (off at first), Appearance (System, Light, Dark), shots on this phone, sign out (back to Welcome, clears the first-run answers and keeps shots, saved poses and profile), delete everything, how Poser works, send feedback, privacy policy, version.
+- **Profile:** picture, name, "Edit", then the sticker page. It starts empty and only holds stickers the person peeled and stuck there. Tapping a sticker opens a small card at the bottom: the sticker flies down into the photo it was peeled from and leaves an empty spot, next to the day, time, how it ranked among its takes, the pose and "Try this pose". The other stickers fade but stay tappable, and tapping one switches the card. Tapping the photo makes it bigger. Tapping empty space or swiping down closes it and the sticker flies home. "Arrange", or holding any sticker, starts arrange mode: every sticker can be dragged, pinched and turned, one after another, and the last one touched is lifted, on top, and can be shared or removed. Empty space scrolls. "Done" saves the whole page and the close button puts everything back. Overlapping is fine. One sticker per photo, and deleting the photo removes it. The plus lists the poses that aren't on the page yet, and picking one goes straight to peeling it. Saved poses live on Poses only. Share shows the whole sheet first, with the person's name and picture on top, then sends it as a picture.
+- **Edit:** name and picture only, full screen, from "Edit" or the picture itself. The picture is big at the top and moves, zooms and turns right in its circle, with no separate crop step. It starts with the whole head and hair on top of the circle, about the same size in every picture, and the body reaching the bottom. The head may rise out of the circle; once it would be cut off flat, the whole picture stays inside instead.
+- **Picture choices:** initials, a library photo, or any sticker. Library photos are cut out too, with "Sticker" and "Photo" to switch. Six flat background colors: plain, blue, yellow, orange, green, pink. They hide for a plain photo, which covers the circle.
+- **Settings:** one page. Also save shots to Photos (off at first), Appearance (System, Light, Dark), shots on this phone, delete everything, how Poser works, send feedback, privacy policy, version.
+- **Account:** first in Settings. Logged out, it is one row, "Make an account or log in". Logged in, it is the @username, which opens email, how they log in, change password (email only) and delete account, then "Sign out". Signing out asks first, goes back to Welcome, clears the first-run answers and keeps shots, saved poses and profile. The profile shows the @username under the name, and Edit changes it. Logged out, "Make an account" sits next to Edit.
 - **Delete everything:** asks first because there is no undo, and says what goes: shots, saved poses, name and picture, and recent searches. Photos already in the library stay.
 - **Search:** recent searches, then poses by what the body is doing. Places stay on Poses. Needs every pose labeled.
 - **Wording:** say "sticker" in the app, not "cutout".

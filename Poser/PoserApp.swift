@@ -5,7 +5,7 @@ struct PoserApp: App {
     #if DEBUG
     init() {
         guard ProcessInfo.processInfo.arguments.contains("-PoserShowWelcome") else { return }
-        for key in ["poser.onboarding", "poser.sawWelcome", "poser.didHandOver", "poser.places", "poser.suggested"] { UserDefaults.standard.removeObject(forKey: key) }
+        for key in ["poser.onboarding", "poser.sawWelcome", "poser.didHandOver", "poser.places", "poser.suggested"] + DemoAccounts.keys { UserDefaults.standard.removeObject(forKey: key) }
     }
     #endif
 

@@ -57,4 +57,34 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertEqual(ImportInspection.withoutStrays([left, right], cutOut: [0]).count, 2)
         XCTAssertEqual(ImportInspection.withoutStrays([left, right], cutOut: []).count, 2)
     }
+
+    func testImportNeedsTwoDetectorsToAgreeOnAPerson() {
+        let body = CGRect(x: 0.3, y: 0.2, width: 0.3, height: 0.6), around = CGRect(x: 0.25, y: 0.15, width: 0.4, height: 0.7)
+        let face = CGRect(x: 0.4, y: 0.2, width: 0.08, height: 0.08), elsewhere = CGRect(x: 0.8, y: 0.2, width: 0.15, height: 0.6)
+        func agreed(whole: [CGRect] = [], bodies: [CGRect] = [], faces: [CGRect] = [], labeled: Bool = false) -> [CGRect] {
+            ImportInspection.agreed(whole: whole, upper: [], bodies: bodies, faces: faces, labeled: labeled)
+        }
+        XCTAssertEqual(agreed(whole: [around], bodies: [body]), [around], "one person, not two")
+        XCTAssertEqual(agreed(bodies: [body], faces: [face]), [body])
+        XCTAssertEqual(agreed(whole: [around], labeled: true), [around], "from behind, with no joints")
+        XCTAssertEqual(agreed(bodies: [body]), [], "a dog has joints too")
+        XCTAssertEqual(agreed(whole: [elsewhere], bodies: [body]), [], "two mistakes in different places")
+        XCTAssertEqual(agreed(labeled: true), [])
+        let hugging = body.offsetBy(dx: 0.12, dy: 0)
+        XCTAssertEqual(agreed(whole: [body, hugging], bodies: [body]).count, 2, "two people hugging")
+    }
+
+    @MainActor
+    func testPhotoWithoutAModelGoesBackToReview() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = InspirationStore(folder: folder)
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+        let item = try store.add(photo, source: .photoLibrary)
+        try store.setNeedsReview(true, for: item)
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(InspirationStore(folder: folder).pending.map(\.id), [item.id])
+        XCTAssertEqual(try store.setNeedsReview(false, for: item)?.id, item.id)
+        XCTAssertEqual(store.items.map(\.id), [item.id])
+    }
 }

@@ -231,7 +231,7 @@ struct PigeonView: View {
 
     /// A page that has not been laid out yet starts the trip once it says where to stand.
     func fly(to page: String, animated: Bool) {
-        guard self.page != page else { return }
+        guard self.page != page || !shown else { return }
         self.page = page
         traveling = animated && shown
         play(traveling ? [.fly, .look, .idle] : [.land, .look, .idle])
@@ -340,7 +340,7 @@ struct FlightLayer: View {
             let origin = geometry.frame(in: .global).origin
             ForEach(Array(flights.enumerated()), id: \.element.id) { index, flight in
                 let rect = landed ? flight.to : flight.from
-                Image(uiImage: flight.image).resizable().interpolation(.high).stickerShadow()
+                StickerArt(image: flight.image, width: flight.to.width).stickerShadow()
                     .frame(width: rect.width, height: rect.height)
                     .opacity(landed && flight.fades ? 0 : 1)
                     .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
@@ -487,7 +487,7 @@ struct HandoverView: View {
             case .corner: sticker.image.size.fitted(in: corner)
             case .start, .closed: spot.offsetBy(dx: 0, dy: travel)
             }
-            Image(uiImage: sticker.image).resizable().interpolation(.high).stickerShadow()
+            StickerArt(image: sticker.image, width: spot.width).stickerShadow()
                 .frame(width: spot.width, height: spot.height)
                 .scaleEffect(at.width / max(spot.width, 1))
                 .rotationEffect(.degrees(phase == .corner ? 4 : 0))

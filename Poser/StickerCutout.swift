@@ -19,8 +19,8 @@ struct StickerCutout {
         guard let mask = await SubjectMask.mask(for: photo, context: context, preferForeground: preferForeground),
               let subject = subjectBounds(mask, size: size, context: context) else { return nil }
 
-        let radius = max(2, max(subject.width, subject.height) * 0.016)
-        let crop = subject.insetBy(dx: -radius - 3, dy: -radius - 3).integral
+        let radius = max(2, max(subject.width, subject.height) * edgeShare)
+        let crop = subject.insetBy(dx: -radius - edgeRoom, dy: -radius - edgeRoom).integral
         let expanded = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: radius])
         let border = CIImage(color: .white).cropped(to: crop).applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: crop), kCIInputMaskImageKey: expanded
@@ -31,6 +31,31 @@ struct StickerCutout {
         guard let cgImage = context.createCGImage(result, from: crop) else { return nil }
         let frame = CGRect(x: crop.minX, y: size.height - crop.maxY, width: crop.width, height: crop.height)
         return StickerCutout(image: cgImage, frame: frame, photo: photo)
+    }
+
+    private static let edgeShare: CGFloat = 0.016
+    private static let edgeRoom: CGFloat = 3
+
+    /// The same sticker with its white edge `edge` points wide when it is drawn `width` points wide, because the saved edge grows with the person.
+    /// `room` is how far a wider edge reaches past the sticker on every side, in points. Nil for a plain photo.
+    static func edged(_ image: CGImage, width: CGFloat, edge: CGFloat, density: CGFloat, context: CIContext) -> (image: CGImage, room: CGFloat)? {
+        guard width > 0, ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) else { return nil }
+        let size = CGSize(width: image.width, height: image.height), longest = max(size.width, size.height)
+        let scale = min(width * density / size.width, 1.5, 1600 / longest)
+        let points = size.width * scale / width
+        let saved = max(2, (longest - edgeRoom * 2) / (1 + edgeShare * 2) * edgeShare) * scale
+        let change = edge * points - saved
+        let room = change > 0 ? change.rounded(.up) + 1 : 0
+        let art = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
+        let area = CGRect(x: 0, y: 0, width: (size.width * scale).rounded(), height: (size.height * scale).rounded()).insetBy(dx: -room, dy: -room)
+        let clear = CIImage(color: .clear).cropped(to: area.insetBy(dx: -abs(change) - 2, dy: -abs(change) - 2))
+        let solid = art.composited(over: clear)
+        let shape = abs(change) < 0.5 ? solid : solid.applyingFilter(change > 0 ? "CIMorphologyMaximum" : "CIMorphologyMinimum",
+                                                                    parameters: [kCIInputRadiusKey: abs(change)])
+        let result = art.composited(over: CIImage(color: .white).cropped(to: area)).applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: clear, kCIInputMaskImageKey: shape
+        ])
+        return context.createCGImage(result, from: area).map { ($0, room / points) }
     }
 
     private static func subjectBounds(_ mask: CIImage, size: CGSize, context: CIContext) -> CGRect? {

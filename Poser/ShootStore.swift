@@ -133,10 +133,11 @@ final class ShootStore: ObservableObject {
         shots.filter { $0.placement != nil }.sorted { ($0.placement?.order ?? 0) < ($1.placement?.order ?? 0) }
     }
 
-    func place(_ shotID: UUID, at placement: StickerPlacement?) throws {
-        var placement = placement
-        placement?.order = (placed.last?.placement?.order ?? 0) + 1
-        try update(shotID) { $0.placement = placement }
+    /// Saves the whole page at once. Anything not on it goes back to being just a photo.
+    func arrange(_ page: [UUID: StickerPlacement]) throws {
+        var updated = shots
+        for i in updated.indices { updated[i].placement = page[updated[i].id] }
+        try persist(updated)
     }
 
     private func persist(_ updated: [CompletedShot]) throws {

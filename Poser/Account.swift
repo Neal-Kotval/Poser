@@ -1,0 +1,200 @@
+import Foundation
+
+struct Account: Codable, Equatable {
+    enum Method: String, Codable {
+        case apple, google, password
+
+        var title: String {
+            switch self {
+            case .apple: "Apple"
+            case .google: "Google"
+            case .password: "Email and password"
+            }
+        }
+    }
+
+    var id: String
+    var method: Method
+    var email: String?
+    var name: String?
+    /// Empty until they pick one, which is also how a new account is told from a returning one.
+    var username: String?
+}
+
+enum AccountError: Error, Equatable {
+    /// They closed the Apple or Google sheet, so there is nothing to say.
+    case cancelled
+    case wrongLogin, emailInUse, badEmail, weakPassword, otherMethod, usernameTaken, needsFreshLogin, offline, tooManyTries, unknown
+
+    var message: String? {
+        switch self {
+        case .cancelled: nil
+        case .wrongLogin: "That email and password don’t match. Try again or reset your password."
+        case .emailInUse: "This email already has an account. Log in instead."
+        case .badEmail: "Check the email address and try again."
+        case .weakPassword: "Choose a stronger password."
+        case .otherMethod: "This email is already used with another way to log in. Try Apple or Google."
+        case .usernameTaken: "That username is taken. Try another."
+        case .needsFreshLogin: "Sign out and log in again first, then come back here."
+        case .offline: "You’re offline. Connect to the internet and try again."
+        case .tooManyTries: "Too many tries. Wait a few minutes and try again."
+        case .unknown: "Something went wrong. Try again."
+        }
+    }
+
+    static func message(for error: Error) -> String? { (error as? AccountError ?? .unknown).message }
+}
+
+enum Username {
+    static let shortest = 3
+    static let longest = 20
+
+    static func clean(_ text: String) -> String {
+        String(text.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }.prefix(longest))
+    }
+}
+
+/// What the screens need from Firebase. Every failure should be thrown as an `AccountError`.
+@MainActor protocol AccountService {
+    /// Who is signed in right now, read when the app opens.
+    var current: Account? { get }
+    /// Shows the Apple or Google sheet, and makes an account if there isn't one.
+    func signIn(with method: Account.Method) async throws -> Account
+    func signUp(email: String, password: String) async throws -> Account
+    func logIn(email: String, password: String) async throws -> Account
+    func resetPassword(email: String) async throws
+    func isFree(username: String) async throws -> Bool
+    /// Claims the username in the same step, because two people can both be told it is free.
+    func save(name: String, username: String?) async throws -> Account
+    func changePassword(from current: String, to new: String) async throws
+    func signOut() async throws
+    func deleteAccount() async throws
+}
+
+@MainActor final class AccountStore: ObservableObject {
+    @Published private(set) var account: Account?
+    private let service: AccountService?
+
+    init(service: AccountService?) {
+        self.service = service
+        account = service?.current
+    }
+
+    /// Return the Firebase service here. Without one, the app hides everything about accounts.
+    static var standard: AccountStore {
+        #if DEBUG
+        AccountStore(service: DemoAccounts())
+        #else
+        AccountStore(service: nil)
+        #endif
+    }
+
+    var offered: Bool { service != nil }
+
+    private func live() throws -> AccountService {
+        guard let service else { throw AccountError.unknown }
+        return service
+    }
+
+    func signIn(with method: Account.Method) async throws -> Account { try await enter { try await $0.signIn(with: method) } }
+    func signUp(email: String, password: String) async throws -> Account { try await enter { try await $0.signUp(email: email, password: password) } }
+    func logIn(email: String, password: String) async throws -> Account { try await enter { try await $0.logIn(email: email, password: password) } }
+
+    private func enter(_ work: (AccountService) async throws -> Account) async throws -> Account {
+        let entered = try await work(live())
+        account = entered
+        return entered
+    }
+
+    func save(name: String, username: String?) async throws {
+        guard let account, name != account.name || username != account.username else { return }
+        self.account = try await live().save(name: name, username: username)
+    }
+
+    func resetPassword(email: String) async throws { try await live().resetPassword(email: email) }
+    func isFree(username: String) async throws -> Bool { try await live().isFree(username: username) }
+    func changePassword(from current: String, to new: String) async throws { try await live().changePassword(from: current, to: new) }
+
+    func signOut() async throws {
+        try await live().signOut()
+        account = nil
+    }
+
+    func deleteAccount() async throws {
+        try await live().deleteAccount()
+        account = nil
+    }
+}
+
+#if DEBUG
+/// Stands in for Firebase so every screen can be tried. Nothing leaves the phone and passwords are never kept.
+/// "poser" and "nathan" are taken, and the password "wrong" always fails.
+@MainActor final class DemoAccounts: AccountService {
+    static let keys = ["poser.demoAccount", "poser.demoSignedIn"]
+    private let defaults: UserDefaults
+    private let delay: Duration
+
+    init(defaults: UserDefaults = .standard, delay: Duration = .milliseconds(700)) {
+        self.defaults = defaults
+        self.delay = delay
+    }
+
+    private var saved: Account? {
+        get { defaults.data(forKey: Self.keys[0]).flatMap { try? JSONDecoder().decode(Account.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.keys[0]) }
+    }
+
+    var current: Account? { defaults.bool(forKey: Self.keys[1]) ? saved : nil }
+
+    private func enter(_ account: Account) -> Account {
+        saved = account
+        defaults.set(true, forKey: Self.keys[1])
+        return account
+    }
+
+    func signIn(with method: Account.Method) async throws -> Account {
+        try await Task.sleep(for: delay)
+        if let saved, saved.method == method { return enter(saved) }
+        return enter(Account(id: UUID().uuidString, method: method, email: "sam@example.com", name: "Sam"))
+    }
+
+    func signUp(email: String, password: String) async throws -> Account {
+        try await Task.sleep(for: delay)
+        guard saved?.email != email else { throw AccountError.emailInUse }
+        return enter(Account(id: UUID().uuidString, method: .password, email: email))
+    }
+
+    func logIn(email: String, password: String) async throws -> Account {
+        try await Task.sleep(for: delay)
+        guard let saved, saved.method == .password, saved.email == email, password != "wrong" else { throw AccountError.wrongLogin }
+        return enter(saved)
+    }
+
+    func resetPassword(email: String) async throws { try await Task.sleep(for: delay) }
+
+    func isFree(username: String) async throws -> Bool {
+        try await Task.sleep(for: delay)
+        return !["poser", "nathan"].contains(username)
+    }
+
+    func save(name: String, username: String?) async throws -> Account {
+        guard var account = current else { throw AccountError.needsFreshLogin }
+        if let username, username != account.username, try await !isFree(username: username) { throw AccountError.usernameTaken }
+        account.name = name
+        account.username = username
+        return enter(account)
+    }
+
+    func changePassword(from current: String, to new: String) async throws {
+        try await Task.sleep(for: delay)
+        if current == "wrong" { throw AccountError.wrongLogin }
+    }
+
+    func signOut() async throws { defaults.set(false, forKey: Self.keys[1]) }
+
+    func deleteAccount() async throws {
+        try await Task.sleep(for: delay)
+        for key in Self.keys { defaults.removeObject(forKey: key) }
+    }
+}
+#endif

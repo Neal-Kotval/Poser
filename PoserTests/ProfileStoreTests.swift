@@ -29,7 +29,7 @@ final class ProfileStoreTests: XCTestCase {
             UIColor.systemTeal.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 80, height: 80))
         }
-        try store.updateAvatar(image)
+        try store.edit(name: "Sam", picture: .photo(image), look: AvatarLook())
 
         let reopened = UserProfileStore(folder: folder)
         XCTAssertNotNil(reopened.avatarImage)
@@ -41,16 +41,88 @@ final class ProfileStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = UserProfileStore(folder: folder)
 
-        try store.edit(name: "  Sam\nLee  ", avatar: sampleImage(), sticker: true)
+        let look = AvatarLook(place: AvatarPlace(x: 0.1, y: -0.2, width: 2, angle: 12), tint: .yellow, shot: UUID())
+        try store.edit(name: "  Sam\nLee  ", picture: .sticker(sampleImage()), look: look)
         let reopened = UserProfileStore(folder: folder)
         XCTAssertEqual(reopened.profile.displayName, "Sam Lee")
         XCTAssertEqual(reopened.profile.avatarFilename, "avatar.png")
         XCTAssertNotNil(reopened.avatarImage)
 
+        XCTAssertEqual(reopened.profile.look, look)
+
+        try reopened.edit(name: "Sam", picture: .initials, look: AvatarLook(tint: .pink))
+        XCTAssertNil(UserProfileStore(folder: folder).avatarImage)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("avatar.png").path))
+
         try reopened.clearProfile()
         XCTAssertEqual(UserProfileStore(folder: folder).profile, .default)
         XCTAssertNil(reopened.avatarImage)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testProfilesSavedBeforePicturesCouldMoveStillOpen() throws {
+        let old = Data(#"{"displayName":"Sam","avatarFilename":"avatar.jpg"}"#.utf8)
+        let profile = try JSONDecoder().decode(UserProfile.self, from: old)
+        XCTAssertEqual(profile.displayName, "Sam")
+        XCTAssertNil(profile.look)
+    }
+
+    func testAPhotoAlwaysCoversItsCircle() {
+        for image in [CGSize(width: 300, height: 400), CGSize(width: 400, height: 300)] {
+            var place = AvatarPlace.filling(image, sticker: false)
+            for (move, zoom) in [(CGSize(width: 3, height: 3), 2.0), (CGSize(width: -9, height: -9), 1), (.zero, 0.01)] {
+                place = place.adjusted(move: move, zoom: zoom, turn: 20, image, sticker: false)
+                let height = place.width * image.height / image.width
+                XCTAssertLessThanOrEqual(place.x - place.width / 2, -0.4999)
+                XCTAssertGreaterThanOrEqual(place.x + place.width / 2, 0.4999)
+                XCTAssertLessThanOrEqual(place.y - height / 2, -0.4999)
+                XCTAssertGreaterThanOrEqual(place.y + height / 2, 0.4999)
+                XCTAssertEqual(place.angle, 0)
+            }
+        }
+    }
+
+    func testAStickersEdgeIsTheSameWidthAtEverySize() async throws {
+        // A black square person, 500 wide, with the edge the cutout saves.
+        let saved: CGFloat = 8, side = 500 + (saved + 3) * 2
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { page in
+            UIColor.white.setFill()
+            page.fill(CGRect(x: 3, y: 3, width: side - 6, height: side - 6))
+            UIColor.black.setFill()
+            page.fill(CGRect(x: 3 + saved, y: 3 + saved, width: 500, height: 500))
+        }
+        for width: CGFloat in [80, 200, 600] {
+            let made = await StickerEdge.draw(image, width: width)
+            let drawn = try XCTUnwrap(made), art = try XCTUnwrap(drawn.image.cgImage)
+            var row = [UInt8](repeating: 0, count: art.width * 4)
+            let context = CGContext(data: &row, width: art.width, height: 1, bitsPerComponent: 8, bytesPerRow: art.width * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(art, in: CGRect(x: 0, y: -art.height / 2, width: art.width, height: art.height))
+            let white = (0..<art.width / 2).filter { row[$0 * 4] > 127 }.count
+            XCTAssertEqual(CGFloat(white) * (width + drawn.room * 2) / CGFloat(art.width), StickerEdge.width, accuracy: 0.5, "\(width)")
+        }
+    }
+
+    func testAStickerShowsTheWholeHeadAndReachesTheBottom() {
+        let image = CGSize(width: 400, height: 1000), tall = 2.5
+        let faces: [CGRect] = [CGRect(x: 0.6, y: 0.05, width: 0.2, height: 0.08), CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.6)]
+        for face in faces {
+            let place = AvatarPlace.framing(face: face, body: nil, in: image, sticker: true)
+            XCTAssertTrue(place.popsOut(image))
+            XCTAssertEqual(place.x + (face.midX - 0.5) * place.width, 0, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(place.y + place.width * tall / 2, 0.4999)
+        }
+        XCTAssertEqual(AvatarPlace.framing(face: faces[0], body: nil, in: image, sticker: true).width * tall * 0.08, 0.32, accuracy: 0.001)
+        XCTAssertEqual(AvatarPlace.framing(face: nil, body: nil, in: image, sticker: true), .filling(image, sticker: true))
+    }
+
+    func testAPhotoCentersTheFace() {
+        let image = CGSize(width: 1000, height: 1000)
+        let place = AvatarPlace.framing(face: CGRect(x: 0.4, y: 0.4, width: 0.1, height: 0.1), body: nil, in: image, sticker: false)
+        XCTAssertEqual(place.width * 0.1, 0.36, accuracy: 0.001)
+        XCTAssertEqual(place.x + (0.45 - 0.5) * place.width, 0, accuracy: 0.001)
     }
 
     func testShotsShowOneBestTakePerPosePerCalendarDay() throws {
@@ -128,18 +200,55 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertTrue(store.placed.isEmpty)
 
         let spot = StickerPlacement(x: 90, y: 130, width: 100, height: 200, angle: 4)
-        try store.place(first.id, at: spot)
-        try store.place(second.id, at: spot)
-        try store.place(first.id, at: spot)
+        var page = PageDraft(store.placed)
+        for id in [first.id, second.id, first.id] {
+            if page.places[id] == nil { page.places[id] = spot }
+            page.select(id)
+        }
+        try store.arrange(page.places)
         XCTAssertEqual(ShootStore(folder: folder).placed.map(\.id), [second.id, first.id])
 
         try store.delete([first.id])
         XCTAssertEqual(store.placed.map(\.id), [second.id])
         try store.undoDeletion()
         XCTAssertEqual(store.placed.map(\.id), [second.id, first.id])
-        try store.place(first.id, at: nil)
+        page = PageDraft(store.placed)
+        page.select(first.id)
+        page.removeSelected()
+        XCTAssertEqual(store.placed.count, 2)
+        try store.arrange(page.places)
         XCTAssertEqual(store.placed.map(\.id), [second.id])
         XCTAssertEqual(store.shots.count, 2)
+    }
+
+    func testTheCardShowsTheWholeStickerInItsPhoto() {
+        let slot = CGSize(width: 150, height: 200), source = CGSize(width: 900, height: 1200)
+        for frame in [CGRect(x: 256, y: 425, width: 411, height: 791), CGRect(x: 20, y: 30, width: 90, height: 260), CGRect(x: 0, y: 0, width: 900, height: 1200)] {
+            let (photo, sticker) = StickerCard.spots(Sticker(image: UIImage(), frame: frame, source: source), in: slot)
+            XCTAssertTrue(photo.insetBy(dx: -0.01, dy: -0.01).contains(CGRect(origin: .zero, size: slot)), "no gaps")
+            XCTAssertTrue(CGRect(origin: .zero, size: slot).insetBy(dx: -4, dy: -4).contains(sticker), "only the white edge may pass the photo: \(sticker)")
+        }
+    }
+
+    func testArrangingMovesOnlyTheStickerThatWasTouched() {
+        let low = UUID(), high = UUID()
+        var page = PageDraft([])
+        page.places = [low: StickerPlacement(x: 100, y: 200, width: 100, height: 300, angle: 90, order: 1),
+                       high: StickerPlacement(x: 200, y: 200, width: 100, height: 100, angle: 0, order: 2)]
+        func hit(_ x: CGFloat, _ y: CGFloat) -> UUID? {
+            StickerPlacement.hit(CGPoint(x: x, y: y), among: page.places.map { ($0.key, $0.value) })
+        }
+        XCTAssertEqual(hit(200, 200), high)
+        XCTAssertEqual(hit(-20, 200), low, "turned on its side")
+        XCTAssertNil(hit(100, 320))
+
+        let before = page.places[high]
+        page.select(low)
+        page.adjust(CGSize(width: 40, height: 10), 100, 5)
+        XCTAssertEqual(page.places[high], before)
+        XCTAssertEqual(page.places[low]?.center, CGPoint(x: 140, y: 210))
+        XCTAssertEqual(page.places[low]?.height ?? 0, StickerPlacement.sides.upperBound, accuracy: 0.01)
+        XCTAssertEqual(hit(200, 200), low, "touched last, so on top")
     }
 
     func testShotsSavedBeforeStickersCouldBePlacedStillOpen() throws {

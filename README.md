@@ -2,7 +2,9 @@
 
 An iPhone camera that helps you recreate a photo you like. Pick a reference (or scan where you are to find one that fits), then follow live arrows until your friend, the pose, and the framing line up.
 
-Everything runs on the phone. There is no server, account, or API key.
+Everything runs on the phone. There is no server or API key yet.
+
+**Accounts:** the screens are built but not connected. Write a type that follows `AccountService` in `Poser/Account.swift` using Firebase, then return it from `AccountStore.standard`. Until then, debug builds use a stand-in that keeps a pretend account on the phone, and release builds hide everything about accounts.
 
 ## How it works
 

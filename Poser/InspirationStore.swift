@@ -169,10 +169,11 @@ final class InspirationStore: ObservableObject {
         }
     }
 
-    func accept(_ item: InspirationItem) throws -> InspirationItem? {
+    @discardableResult
+    func setNeedsReview(_ needsReview: Bool, for item: InspirationItem) throws -> InspirationItem? {
         guard let index = library.firstIndex(where: { $0.id == item.id }) else { return nil }
         var updated = library
-        updated[index].needsReview = false
+        updated[index].needsReview = needsReview
         try persist(updated)
         return updated[index]
     }
