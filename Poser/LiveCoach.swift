@@ -135,8 +135,9 @@ final class LiveFrameAnalyzer {
     }
 
     /// Returns nil when throttled. Enable `isCameraIntrinsicMatrixDeliveryEnabled` on the video
-    /// connection so distances use the real lens instead of an assumed one.
-    func analyze(_ sampleBuffer: CMSampleBuffer, targetX: CGFloat = 0.5,
+    /// connection so distances use the real lens instead of an assumed one. References are taken to be
+    /// unzoomed, so a zoomed frame is measured as if it were too: filling the frame alike counts as equally far.
+    func analyze(_ sampleBuffer: CMSampleBuffer, targetX: CGFloat = 0.5, isZoomed: Bool = false,
                  orientation: CGImagePropertyOrientation = .right) -> LiveReading? {
         let now = Date()
         guard now.timeIntervalSince(lastRun) >= minimumInterval,
@@ -148,7 +149,7 @@ final class LiveFrameAnalyzer {
         let frameSize = orientation.swapsDimensions ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
         let delivered = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
                                         attachmentModeOut: nil) as? Data
-        let focalPixels = delivered.flatMap(LensModel.focalPixels(fromIntrinsics:))
+        let focalPixels = (isZoomed ? nil : delivered.flatMap(LensModel.focalPixels(fromIntrinsics:)))
             ?? LensModel.focalLengthPixels(imageSize: frameSize, equivalentMM: LensModel.phoneMainEquivalentMM)
         let intrinsics = LensModel.intrinsicsData(width: width, height: height, focalPixels: focalPixels)
         // Keep the sample buffer's camera metadata when the device supplies it. Vision can use

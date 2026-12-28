@@ -41,3 +41,14 @@ Welcome, places, poses, then the wall. Camera access and handing the phone over 
 | [Pi](https://mobbin.com/screens/76e49796-4cae-470f-838c-e2dbb339cc88) | Delete warning is one sentence and two buttons | Same, and says what gets removed |
 | [Grubhub](https://mobbin.com/screens/07039ae1-f8d2-4897-b858-474af42ba271) | Recent searches above picture tiles | Tiles by body position |
 | [Popcorn](https://mobbin.com/screens/579eece5-4656-4aa5-8345-c059da87745c) | One line and "Open Settings" when access is off | Same, plus "Browse poses" |
+
+## Camera controls
+
+Built with the corner button. See `camera-controls-mockup.png`. Many of these apps use Apple's own camera screen, so the matching layouts show what people are used to, not separate design choices.
+
+| Seen in | What it does | For Poser |
+|---|---|---|
+| [Telegram](https://mobbin.com/screens/c942764a-d9b8-42e0-b5cf-c2fca36b0389), [Snapchat](https://mobbin.com/screens/80e55b6c-b0f7-45df-8f07-eb63ff75c232), [Dot](https://mobbin.com/screens/d51b1942-7abd-43a7-bd75-125460e9f81c) | Zoom choices in the bottom center, on or just above the shutter | Same levels, but the center is where feet go |
+| [Halide](https://mobbin.com/screens/6f125777-159c-4e85-a3e2-8cc37873b563) | One round 1x button off to the side | One round button in the bottom right corner of the photo |
+| [Shopee](https://mobbin.com/screens/66f80df2-a6fc-48dd-8594-f14f6f43d822) | Seven tools down the side of the camera | Only zoom is visible, the rest are gestures |
+| [VSCO](https://mobbin.com/screens/5a9f57b1-8000-49ea-8989-5a1ab9f733b1) | A vertical slider on the photo for effect strength | Brightness slides up and down, only after a tap |

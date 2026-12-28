@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 import CoreMotion
 import Photos
 import Vision
@@ -24,12 +25,15 @@ enum PoseReadings {
     }
 }
 
-final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
+final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCapturePhotoOutputReadinessCoordinatorDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "poser.camera")
     private let videoQueue = DispatchQueue(label: "poser.camera.vision")
+    private let photoQueue = DispatchQueue(label: "poser.camera.photos", qos: .userInitiated)
+    private lazy var readiness = AVCapturePhotoOutputReadinessCoordinator(photoOutput: output)
+    private var device: AVCaptureDevice?
     private let motion = CMMotionManager()
     private let targetLock = NSLock()
     private var target: (id: UUID, x: CGFloat)?
@@ -41,9 +45,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var lastSwing = Date.distantPast
     private var wantsToRun = false
     private var isConfigured = false
-    private var onPhoto: ((UIImage) -> Void)?
-    private var photoID: Int64?
-    private var frameAspect: CGFloat = 0.75
+    private var developing: [Int64: (aspect: CGFloat, completion: (UIImage) -> Void)] = [:] {
+        didSet { photosDeveloping = developing.count }
+    }
+    /// Where focus follows the person, and nil while someone has tapped to choose it.
+    private var followed: CGPoint? = CameraModel.center
     private var framesSeen = 0
     var preparation: (id: UUID, task: Task<Void, Never>)?
     /// Belongs to the camera so it can be running before there is a screen to show it on.
@@ -75,6 +81,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var isLive = false
     @Published var isDemo = false
     @Published var isCapturing = false
+    @Published private(set) var photosDeveloping = 0
+    @Published private(set) var zoom: CGFloat = 1
     @Published var isReadingPose = false
     @Published var isPermissionDenied = false
     @Published var message: String?
@@ -82,6 +90,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var live: [PoseJoint: CGPoint] = [:]
     @Published var guide: Body3D?
     @Published var aspect: CGFloat = 0.75
+
+    /// Full-size photos wait in memory, so a long burst pauses until some are saved.
+    var canShoot: Bool { isReady && !isCapturing && photosDeveloping < 4 }
 
     func configure(_ analysis: PhotoAnalysis?) {
         expiry?.cancel()
@@ -105,6 +116,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private func loseSubject() {
         guard let coach, !live.isEmpty || instruction.kind != .findSubject else { return }
         live = [:]
+        if followed != nil { follow(Self.center) }
         instruction = .lostSubject
         self.coach = LiveCoach(spec: coach.spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
     }
@@ -131,6 +143,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             }
         }
         live = joints
+        if let box = reading.subjectBox {
+            let face = joints[.nose] ?? CGPoint(x: box.midX, y: box.minY + box.height * (reading.isFaceOnly ? 0.5 : 0.15))
+            if let followed, hypot(face.x - followed.x, face.y - followed.y) > 0.08 { follow(face) }
+        }
         instruction = next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next
         guard !isDemo else { return }
         expiry?.cancel()
@@ -196,6 +212,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                     self.videoOutput.alwaysDiscardsLateVideoFrames = true
                     self.videoOutput.setSampleBufferDelegate(self, queue: self.videoQueue)
                     self.session.addOutput(self.videoOutput)
+                    if self.output.isResponsiveCaptureSupported {
+                        self.output.isResponsiveCaptureEnabled = true
+                        if self.output.isFastCapturePrioritizationSupported { self.output.isFastCapturePrioritizationEnabled = true }
+                    }
                     if let connection = self.videoOutput.connection(with: .video),
                        connection.isCameraIntrinsicMatrixDeliverySupported {
                         connection.isCameraIntrinsicMatrixDeliveryEnabled = true
@@ -203,6 +223,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                     self.session.commitConfiguration()
                     if let connection = layer.connection, connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
                     self.isConfigured = true
+                    self.device = camera
+                    DispatchQueue.main.async {
+                        self.readiness.delegate = self
+                        self.setZoom(self.zoom)
+                        self.follow(Self.center)
+                    }
                 }
                 if !self.session.isRunning { self.session.startRunning() }
                 let running = self.session.isRunning && !self.session.isInterrupted
@@ -243,19 +269,21 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     }
 
     func capture(aspect: CGFloat, sample: UIImage?, completion: @escaping (UIImage) -> Void) {
-        guard isReady, !isCapturing else { return }
+        guard canShoot else { return }
         message = nil
-        isCapturing = true
-        frameAspect = aspect
-        onPhoto = completion
-        #if targetEnvironment(simulator)
-        finish(sample)
-        #else
         let settings = AVCapturePhotoSettings()
-        photoID = settings.uniqueID
+        let id = settings.uniqueID
+        developing[id] = (aspect, completion)
+        #if targetEnvironment(simulator)
+        finish(id, sample)
+        #else
+        readiness.startTrackingCaptureRequest(using: settings)
         queue.async {
             guard self.session.isRunning, let connection = self.output.connection(with: .video), connection.isActive else {
-                DispatchQueue.main.async { self.finish(nil) }
+                DispatchQueue.main.async {
+                    self.readiness.stopTrackingCaptureRequest(using: id)
+                    self.finish(id, nil)
+                }
                 return
             }
             if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
@@ -264,40 +292,104 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         #endif
     }
 
+    func readinessCoordinator(_ coordinator: AVCapturePhotoOutputReadinessCoordinator,
+                              captureReadinessDidChange captureReadiness: AVCapturePhotoOutput.CaptureReadiness) {
+        isCapturing = captureReadiness != .ready && captureReadiness != .sessionNotRunning
+    }
+
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let image = error == nil ? photo.fileDataRepresentation().flatMap(UIImage.init(data:)) : nil
         let id = photo.resolvedSettings.uniqueID
-        DispatchQueue.main.async {
-            guard self.photoID == id else { return }
-            self.finish(image)
-        }
+        DispatchQueue.main.async { self.finish(id, image) }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
         guard error != nil else { return }
         let id = settings.uniqueID
-        DispatchQueue.main.async {
-            guard self.photoID == id else { return }
-            self.finish(nil)
-        }
+        DispatchQueue.main.async { self.finish(id, nil) }
     }
 
-    private func finish(_ image: UIImage?) {
-        let completion = onPhoto
-        onPhoto = nil
-        photoID = nil
+    private func finish(_ id: Int64, _ image: UIImage?) {
+        guard let photo = developing[id] else { return }
         guard let image else {
-            isCapturing = false
+            developing[id] = nil
             message = "Couldn’t take the photo. Try again."
             return
         }
-        let ratio = frameAspect
-        queue.async {
-            let cropped = Self.crop(image, aspect: ratio)
+        photoQueue.async {
+            let cropped = Self.crop(image, aspect: photo.aspect)
             DispatchQueue.main.async {
-                self.isCapturing = false
-                completion?(cropped)
+                guard self.developing.removeValue(forKey: id) != nil else { return }
+                photo.completion(cropped)
             }
+        }
+    }
+
+    func setZoom(_ value: CGFloat, smoothly: Bool = false) {
+        zoom = min(max(value, 1), 5)
+        let factor = zoom
+        adjust { camera in
+            let factor = min(factor, camera.activeFormat.videoMaxZoomFactor)
+            if smoothly { camera.ramp(toVideoZoomFactor: factor, withRate: 8) }
+            else {
+                if camera.isRampingVideoZoom { camera.cancelVideoZoomRamp() }
+                camera.videoZoomFactor = factor
+            }
+        }
+    }
+
+    /// `point` is in the preview's own coordinates.
+    @MainActor func focus(at point: CGPoint) {
+        followed = nil
+        aim(at: preview.layer.captureDevicePointConverted(fromLayerPoint: point), chosen: true)
+    }
+
+    func brighten(_ stops: Float) {
+        adjust { $0.setExposureTargetBias(min(max(stops, $0.minExposureTargetBias), $0.maxExposureTargetBias)) }
+    }
+
+    func followPerson() {
+        guard followed == nil else { return }
+        follow(Self.center)
+    }
+
+    private func follow(_ point: CGPoint) {
+        followed = point
+        aim(at: Self.sensorPoint(point), chosen: false)
+    }
+
+    private static let center = CGPoint(x: 0.5, y: 0.5)
+
+    /// The sensor lies on its side while the phone is upright.
+    static func sensorPoint(_ upright: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(upright.y, 0), 1), y: min(max(1 - upright.x, 0), 1))
+    }
+
+    private func aim(at point: CGPoint, chosen: Bool) {
+        adjust { camera in
+            // Faces would otherwise win over the spot someone tapped.
+            if camera.isFocusModeSupported(.continuousAutoFocus) {
+                camera.automaticallyAdjustsFaceDrivenAutoFocusEnabled = !chosen
+                if chosen { camera.isFaceDrivenAutoFocusEnabled = false }
+                if camera.isFocusPointOfInterestSupported { camera.focusPointOfInterest = point }
+                camera.focusMode = chosen && camera.isFocusModeSupported(.autoFocus) ? .autoFocus : .continuousAutoFocus
+            }
+            if camera.isExposureModeSupported(.continuousAutoExposure) {
+                camera.automaticallyAdjustsFaceDrivenAutoExposureEnabled = !chosen
+                if chosen { camera.isFaceDrivenAutoExposureEnabled = false }
+                if camera.isExposurePointOfInterestSupported { camera.exposurePointOfInterest = point }
+                camera.exposureMode = .continuousAutoExposure
+            }
+            camera.setExposureTargetBias(0)
+            camera.isSubjectAreaChangeMonitoringEnabled = chosen
+        }
+    }
+
+    private func adjust(_ change: @escaping (AVCaptureDevice) -> Void) {
+        queue.async {
+            guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
+            change(device)
+            device.unlockForConfiguration()
         }
     }
 
@@ -324,7 +416,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
             analyzedTargetID = current.id
         }
-        guard let reading = analyzer.analyze(sampleBuffer, targetX: current.x) else { return }
+        let isZoomed = connection.inputPorts.contains { (($0.input as? AVCaptureDeviceInput)?.device.videoZoomFactor ?? 1) > 1 }
+        guard let reading = analyzer.analyze(sampleBuffer, targetX: current.x, isZoomed: isZoomed) else { return }
         DispatchQueue.main.async {
             guard self.isReady, self.targetLock.withLock({ self.target?.id }) == current.id,
                   Date().timeIntervalSince(self.lastSwing) >= 0.3 else { return }
@@ -377,7 +470,7 @@ struct ShootView: View {
     @State private var dropping: UIImage?
     @State private var frames = ScreenFrames()
     @State private var matchesShown = false
-    @State private var pending: PendingTake?
+    @State private var pending: [PendingTake] = []
     @State private var saveFailed = false
     @State private var confirmDiscard = false
     @State private var photosFailed = false
@@ -386,6 +479,8 @@ struct ShootView: View {
     @State private var bannerTask: Task<Void, Never>?
     @State private var scoring = false
     @State private var viewfinderSize: CGSize = .zero
+    @State private var focusMark: FocusMark?
+    @State private var pinchStart: CGFloat?
 
     private let waiting: Bool
     private let onBrowse: () -> Void
@@ -415,8 +510,16 @@ struct ShootView: View {
         let fullImage: () -> UIImage?
     }
 
+    private struct FocusMark: Equatable {
+        let point: CGPoint
+        var stops: CGFloat = 0
+        var dragStart: CGFloat?
+    }
+
     private var showsScene: Bool { pose == nil && scene != nil }
     private var showsViewfinder: Bool { !showsScene && review == nil }
+    /// Leaving now would lose a photo that isn't saved yet.
+    private var isBusy: Bool { camera.isCapturing || camera.photosDeveloping > 0 }
     private var matched: Bool { camera.instruction.kind == .hold }
     private var sample: UIImage? { UIImage(named: "InspirationPortrait") }
     private var latestTake: CompletedShot? {
@@ -477,7 +580,19 @@ struct ShootView: View {
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.interruptionEndedNotification, object: camera.session).receive(on: RunLoop.main)) { _ in
             updateCamera()
         }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.subjectAreaDidChangeNotification).receive(on: RunLoop.main)) { _ in
+            if focusMark == nil { camera.followPerson() }
+        }
         #endif
+        .onCameraCaptureEvent(isEnabled: showsViewfinder && camera.isReady && !waiting && !saveFailed && !showSwap && !showReference) { event in
+            if event.phase == .ended { takePhoto() }
+        }
+        .onChange(of: pose == nil) { _, scanning in if scanning { camera.setZoom(1) } }
+        .task(id: focusMark) {
+            guard let focusMark, focusMark.dragStart == nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self.focusMark = nil
+        }
         .onChange(of: showsViewfinder) { _, _ in updateCamera() }
         .onChange(of: scenePhase) { _, _ in updateCamera() }
         .onChange(of: camera.instruction.kind) { _, kind in
@@ -508,7 +623,7 @@ struct ShootView: View {
         .alert("Discard this unsaved take?", isPresented: $confirmDiscard) {
             Button("Keep take", role: .cancel) { }
             Button("Discard", role: .destructive) {
-                pending = nil
+                pending = []
                 saveFailed = false
                 close()
             }
@@ -531,10 +646,10 @@ struct ShootView: View {
             GeometryReader { frame in
                 ZStack(alignment: .bottom) {
                     ZStack {
-                        if saveFailed, let pending {
+                        if saveFailed, let pending = pending.first {
                             fill(pending.image, size: frame.size)
                         } else if camera.isDemo, let sample {
-                            fill(sample, size: frame.size)
+                            fill(sample, size: frame.size).scaleEffect(camera.zoom)
                         } else {
                             CameraPreview(view: camera.preview)
                                 .opacity(camera.isLive ? 1 : 0)
@@ -546,7 +661,19 @@ struct ShootView: View {
                                 .opacity(matched ? 0 : 1)
                                 .animation(.easeOut(duration: 0.16), value: matched)
                         }
+                        if let focusMark, !saveFailed {
+                            FocusReticle(point: focusMark.point, stops: focusMark.stops, size: frame.size).transition(.opacity)
+                        }
                     }
+                    .animation(.easeOut(duration: 0.15), value: focusMark == nil)
+                    .contentShape(.rect)
+                    .gesture(SpatialTapGesture().onEnded { tap in
+                        guard camera.isReady, !saveFailed else { return }
+                        focusMark = FocusMark(point: tap.location)
+                        camera.focus(at: tap.location)
+                    })
+                    .simultaneousGesture(pinch)
+                    .simultaneousGesture(brighten, isEnabled: focusMark != nil)
                     if camera.isDemo && !saveFailed {
                         Text("Sample preview")
                             .font(.poser(13, .medium))
@@ -560,11 +687,54 @@ struct ShootView: View {
                 .background(.black)
                 .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
                 .overlay(alignment: .top) { frameControls(top: top) }
+                .overlay(alignment: .bottomTrailing) {
+                    if pose != nil, !saveFailed { zoomButton.padding(16) }
+                }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewfinderSize = $0 }
                 .tracked("finder", in: frames)
             }
             footer
         }
+    }
+
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                guard pose != nil, camera.isReady, !saveFailed else { return }
+                let start = pinchStart ?? camera.zoom
+                pinchStart = start
+                camera.setZoom(start * value.magnification)
+            }
+            .onEnded { _ in pinchStart = nil }
+    }
+
+    private var brighten: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard pinchStart == nil, var mark = focusMark else { return }
+                let start = mark.dragStart ?? mark.stops
+                mark.dragStart = start
+                mark.stops = min(max(start - value.translation.height / 120, -2), 2)
+                focusMark = mark
+                camera.brighten(Float(mark.stops))
+            }
+            .onEnded { _ in focusMark?.dragStart = nil }
+    }
+
+    private var zoomButton: some View {
+        let zoom = (camera.zoom * 10).rounded() / 10
+        return Button { camera.setZoom(zoom == 1 ? 2 : 1, smoothly: !reduceMotion) } label: {
+            Text("\(zoom.formatted())×").font(.poser(15, .semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .padding(.horizontal, 4)
+                .frame(width: 46, height: 46)
+                .background(.black.opacity(reduceTransparency ? 1 : 0.50), in: .circle)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.poser)
+        .accessibilityLabel("Zoom")
+        .accessibilityValue("\(zoom.formatted()) times")
+        .accessibilityIdentifier("zoom")
     }
 
     private var footer: some View {
@@ -592,7 +762,7 @@ struct ShootView: View {
                     swapButton.frame(maxWidth: .infinity)
                 }
             } else {
-                mainButton("Scan this place", disabled: !camera.isReady || camera.isCapturing) { takePhoto() }
+                mainButton("Scan this place", disabled: !camera.canShoot || isBusy) { takePhoto() }
                     .padding(.horizontal, 20)
             }
         }
@@ -621,7 +791,7 @@ struct ShootView: View {
     private func frameControls(top: CGFloat) -> some View {
         HStack(alignment: .top) {
             roundButton("close", label: showsScene ? "Close scan" : "Close camera", action: close)
-                .disabled(camera.isCapturing)
+                .disabled(isBusy)
             if let pose, let asset = ReferenceCatalog.asset(id: pose.id) {
                 let saved = likes.isLiked(asset.assetName)
                 roundButton(saved ? "bookmark-on" : "bookmark", label: saved ? "Remove from Saved" : "Save pose") { likes.toggle(asset.assetName) }
@@ -661,10 +831,9 @@ struct ShootView: View {
             }
             .animation(.poserSlap, value: matched)
             .frame(width: 88, height: 88)
-            .opacity(camera.isCapturing ? 0.68 : 1)
         }
         .buttonStyle(.poser(depth: 0.93))
-        .disabled(!camera.isReady || camera.isCapturing)
+        .disabled(!camera.canShoot)
         .accessibilityLabel("Take photo")
         .accessibilityIdentifier("takePhoto")
     }
@@ -690,7 +859,7 @@ struct ShootView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.poser)
-            .disabled(camera.isCapturing)
+            .disabled(isBusy)
             .accessibilityLabel("Review takes")
         } else {
             Color.clear.frame(width: 76, height: 76).accessibilityHidden(true)
@@ -956,8 +1125,8 @@ struct ShootView: View {
     }
 
     private func close() {
-        guard !camera.isCapturing else { return }
-        if pending != nil { confirmDiscard = true }
+        guard !isBusy else { return }
+        if !pending.isEmpty { confirmDiscard = true }
         else if pose != nil, scene != nil {
             pose = nil
             matchedPoseID = nil
@@ -967,13 +1136,13 @@ struct ShootView: View {
     }
 
     private func takePhoto() {
-        guard viewfinderSize.width > 0, viewfinderSize.height > 0 else { return }
+        guard viewfinderSize.width > 0, viewfinderSize.height > 0, !saveFailed, pose != nil || !isBusy else { return }
         let selected = pose
         let date = Date()
         let wasMatched = matched
         camera.capture(aspect: viewfinderSize.width / viewfinderSize.height, sample: sample) { image in
             if let selected {
-                pending = PendingTake(image: image, reference: selected, date: date, matched: wasMatched)
+                pending.append(PendingTake(image: image, reference: selected, date: date, matched: wasMatched))
                 savePending()
             } else {
                 isScanning = true
@@ -983,12 +1152,17 @@ struct ShootView: View {
     }
 
     private func savePending() {
-        guard let take = pending else { return }
+        while let take = pending.first {
+            guard save(take) else { return }
+            pending.removeFirst()
+        }
+        saveFailed = false
+    }
+
+    private func save(_ take: PendingTake) -> Bool {
         do {
             let shot = try shoots.add(photo: take.image, reference: take.reference.image,
                                       referenceID: take.reference.id, createdAt: take.date)
-            pending = nil
-            saveFailed = false
             if reduceMotion {
                 withAnimation(.easeOut(duration: 0.15)) { pile.insert(shot, at: 0) }
             } else {
@@ -1015,10 +1189,12 @@ struct ShootView: View {
                 }
             }
             if autoSave {
-                PhotoLibrarySaver.save(take.image) { success in photosFailed = !success }
+                PhotoLibrarySaver.save(take.image) { success in if !success { photosFailed = true } }
             }
+            return true
         } catch {
             saveFailed = true
+            return false
         }
     }
 
@@ -1038,6 +1214,32 @@ struct ShootView: View {
         guard !Task.isCancelled else { return }
         matches = result.filter { $0.score >= 0.22 }
         isScanning = false
+    }
+}
+
+private struct FocusReticle: View {
+    let point: CGPoint
+    let stops: CGFloat
+    let size: CGSize
+
+    var body: some View {
+        let x = min(max(point.x, 50), size.width - 50), y = min(max(point.y, 60), size.height - 60)
+        ZStack {
+            RoundedRectangle(cornerRadius: 14).strokeBorder(.white, lineWidth: 2)
+                .frame(width: 88, height: 88)
+                .position(x: x, y: y)
+            VStack(spacing: 6) {
+                Capsule().frame(width: 2, height: 46 - stops * 20)
+                Image(systemName: "sun.max.fill").font(.system(size: 16)).frame(height: 16)
+                Capsule().frame(width: 2, height: 46 + stops * 20)
+            }
+            .frame(width: 24, height: 120)
+            .position(x: x + (x + 80 > size.width ? -64 : 64), y: y)
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.6), radius: 1, y: 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

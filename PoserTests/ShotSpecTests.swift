@@ -440,6 +440,40 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(camera.instruction.kind, .checkSetup, "nothing claims to be coaching")
     }
 
+    @MainActor func testShotsTakenInARowAllArrive() async throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Uses the simulator's sample photo")
+        #else
+        let camera = CameraModel()
+        camera.start()
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400)).image { _ in }
+        let arrived = expectation(description: "every photo")
+        arrived.expectedFulfillmentCount = 3
+        var order: [Int] = []
+        for number in 0..<3 {
+            XCTAssertTrue(camera.canShoot)
+            camera.capture(aspect: 0.5, sample: photo) { image in
+                XCTAssertEqual(image.size.width / image.size.height, 0.5, accuracy: 0.01)
+                order.append(number)
+                arrived.fulfill()
+            }
+        }
+        await fulfillment(of: [arrived], timeout: 5)
+        XCTAssertEqual(order, [0, 1, 2])
+        XCTAssertEqual(camera.photosDeveloping, 0)
+        #endif
+    }
+
+    @MainActor func testZoomStaysInRangeAndFocusPointsTurnWithTheSensor() {
+        let camera = CameraModel()
+        camera.setZoom(0.4)
+        XCTAssertEqual(camera.zoom, 1)
+        camera.setZoom(9)
+        XCTAssertEqual(camera.zoom, 5)
+        XCTAssertEqual(CameraModel.sensorPoint(CGPoint(x: 1, y: 0)), .zero, "upright top right is the sensor's top left")
+        XCTAssertEqual(CameraModel.sensorPoint(CGPoint(x: 0.25, y: 0.1)), CGPoint(x: 0.1, y: 0.75))
+    }
+
     func testThePhoneReadsABodyFromAPhoto() throws {
         // A library photo whose pose is known, read as if it had been imported.
         let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == "pin-802837071096370520" }), known = try XCTUnwrap(asset.body)
