@@ -245,10 +245,11 @@ struct HomeView: View {
                 openedShot = nil
                 afterReview = Launch(pose: pose)
             }, onClose: { openedShot = nil })
+            .modifier(ZoomFrom(id: reduceMotion ? nil : link.id, namespace: cameraTransition))
         }
         .fullScreenCover(isPresented: $showingProfile) { ProfileSheet() }
         .fullScreenCover(item: $peeledShot) { shot in
-            if let photo = shoots.photo(for: shot) { PeelView(photo: photo) }
+            PeelView(shot: shot)
         }
         .fullScreenCover(isPresented: $showingReview, onDismiss: openQueuedLaunch) {
             reviewScreen
@@ -303,7 +304,7 @@ struct HomeView: View {
                 .allowsHitTesting(destination == .poses)
                 .accessibilityHidden(destination != .poses)
             if destination == .shots {
-                ShotsView(onOpen: { openedShot = ShotLink(id: $0.id) }, onPeel: { shot in withoutSlide { peeledShot = shot } },
+                ShotsView(transition: cameraTransition, onOpen: { openedShot = ShotLink(id: $0.id) }, onPeel: { shot in withoutSlide { peeledShot = shot } },
                           onProfile: { showingProfile = true }, onBrowse: showPoses)
                     .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18)),
                                             removal: .opacity.animation(.easeOut(duration: 0.08))))
@@ -1662,6 +1663,15 @@ struct HomeView: View {
                     .contentShape(Capsule())
             }
         }
+    }
+}
+
+private struct ZoomFrom: ViewModifier {
+    let id: UUID?
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if let id { content.navigationTransition(.zoom(sourceID: id, in: namespace)) } else { content }
     }
 }
 

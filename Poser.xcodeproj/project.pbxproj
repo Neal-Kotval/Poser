@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		113D6761988EB0B77F608C21 /* Fonts in Resources */ = {isa = PBXBuildFile; fileRef = 113D6761988EB0B77F608C22 /* Fonts */; };
 		107A817D5BC1B6E99DBB3EC5 /* MatchingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDFC842150A09ED8B7AECD16 /* MatchingTests.swift */; };
+		D1E2F3A4B5C6071829304A65 /* PeelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A66 /* PeelTests.swift */; };
 		7B0D3F1A2C4E5D6F80912A31 /* PoseBody.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0D3F1A2C4E5D6F80912A32 /* PoseBody.swift */; };
 		7B0D3F1A2C4E5D6F80912A41 /* BodyReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0D3F1A2C4E5D6F80912A42 /* BodyReader.swift */; };
 		7B0D3F1A2C4E5D6F80912A43 /* BodyPose.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 7B0D3F1A2C4E5D6F80912A44 /* BodyPose.mlpackage */; };
@@ -22,6 +23,8 @@
 		8A5B17C7CAB2E10F0F0A3F29 /* Design.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F796CF4EF566BF4C674566A /* Design.swift */; };
 		5C1C0E7A11D24F0B9A3E61D3 /* StickerCutout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */; };
 		D1E2F3A4B5C6071829304A51 /* Motion.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A52 /* Motion.swift */; };
+		D1E2F3A4B5C6071829304A63 /* StickerInk.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A64 /* StickerInk.swift */; };
+		D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A62 /* PeelView.swift */; };
 		9087FDC71C52E1ED6E817C47 /* ShotAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74C0BDBE904DBAEA8A0C850F /* ShotAnalysis.swift */; };
 		934758836B26E53568726AB7 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DAC834AB4513408C49B1400 /* HomeView.swift */; };
 		97E9A3BF780BAF0A78277ECA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 76BBB6E7618692362776FC5B /* Assets.xcassets */; };
@@ -62,6 +65,8 @@
 		2F796CF4EF566BF4C674566A /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design.swift; sourceTree = "<group>"; };
 		5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerCutout.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A52 /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C6071829304A64 /* StickerInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerInk.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C6071829304A62 /* PeelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeelView.swift; sourceTree = "<group>"; };
 		3DAC834AB4513408C49B1400 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		46C68AD11200E562CDB98023 /* ReferenceCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceCatalog.swift; sourceTree = "<group>"; };
 		65CF4B431723F11B20C72D26 /* InspirationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspirationStore.swift; sourceTree = "<group>"; };
@@ -82,6 +87,7 @@
 		EA439CA4C1F6EC46A8193FFE /* Poser.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Poser.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F548E708701ECA3A0885871B /* PoserTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PoserTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FDFC842150A09ED8B7AECD16 /* MatchingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchingTests.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C6071829304A66 /* PeelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeelTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E01 /* ShotSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotSpec.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E03 /* ShotSpecEstimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotSpecEstimator.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E05 /* ShotSpecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotSpecTests.swift; sourceTree = "<group>"; };
@@ -128,6 +134,7 @@
 			isa = PBXGroup;
 			children = (
 				FDFC842150A09ED8B7AECD16 /* MatchingTests.swift */,
+				D1E2F3A4B5C6071829304A66 /* PeelTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E05 /* ShotSpecTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E09 /* LiveCoachTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */,
@@ -149,6 +156,8 @@
 				2F796CF4EF566BF4C674566A /* Design.swift */,
 				5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */,
 				D1E2F3A4B5C6071829304A52 /* Motion.swift */,
+				D1E2F3A4B5C6071829304A64 /* StickerInk.swift */,
+				D1E2F3A4B5C6071829304A62 /* PeelView.swift */,
 				3DAC834AB4513408C49B1400 /* HomeView.swift */,
 				65CF4B431723F11B20C72D26 /* InspirationStore.swift */,
 				AB2A125C99445696F76111D3 /* PoseMatcher.swift */,
@@ -271,6 +280,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				107A817D5BC1B6E99DBB3EC5 /* MatchingTests.swift in Sources */,
+				D1E2F3A4B5C6071829304A65 /* PeelTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E06 /* ShotSpecTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E0A /* LiveCoachTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E10 /* ProfileStoreTests.swift in Sources */,
@@ -286,6 +296,8 @@
 				8A5B17C7CAB2E10F0F0A3F29 /* Design.swift in Sources */,
 				5C1C0E7A11D24F0B9A3E61D3 /* StickerCutout.swift in Sources */,
 				D1E2F3A4B5C6071829304A51 /* Motion.swift in Sources */,
+				D1E2F3A4B5C6071829304A63 /* StickerInk.swift in Sources */,
+				D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */,
 				934758836B26E53568726AB7 /* HomeView.swift in Sources */,
 				529BAAE2787F053604F8E491 /* InspirationStore.swift in Sources */,
 				E3E530D35DAFFB8A7960731A /* PoseMatcher.swift in Sources */,

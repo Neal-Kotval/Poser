@@ -53,27 +53,33 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
 
-    func testOutingsGroupConsecutiveTakesAndUseFirstPoseForCover() throws {
+    func testShotsShowOneBestTakePerPosePerCalendarDay() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = ShootStore(folder: folder)
         let image = sampleImage()
         let firstPose = UUID()
         let secondPose = UUID()
-        let start = Date(timeIntervalSince1970: 100_000)
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: Date(timeIntervalSince1970: 100_000))
+        let nextDay = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: start))
 
         let first = try store.add(photo: image, reference: image, matchScore: 41, referenceID: firstPose, createdAt: start)
         let second = try store.add(photo: image, reference: image, matchScore: 99, referenceID: secondPose, createdAt: start.addingTimeInterval(3599))
-        let returnTake = try store.add(photo: image, reference: image, matchScore: 83, referenceID: firstPose, createdAt: start.addingTimeInterval(7100))
-        let later = try store.add(photo: image, reference: image, referenceID: firstPose, createdAt: start.addingTimeInterval(10700))
+        let returnTake = try store.add(photo: image, reference: image, matchScore: 83, referenceID: firstPose, createdAt: nextDay.addingTimeInterval(-15))
+        let later = try store.add(photo: image, reference: image, referenceID: firstPose, createdAt: nextDay.addingTimeInterval(15))
 
         let outings = store.outings
         XCTAssertEqual(outings.map(\.id), [later.id, first.id])
         let outing = try XCTUnwrap(outings.last)
         XCTAssertEqual(outing.poses.map(\.id), [firstPose, secondPose])
         XCTAssertEqual(outing.poses[0].takes.map(\.id), [first.id, returnTake.id])
-        XCTAssertEqual(outing.cover.id, returnTake.id)
-        XCTAssertEqual(outing.poses[1].best.id, second.id)
+        XCTAssertEqual(outing.poses.map(\.best.id), [returnTake.id, second.id])
+        XCTAssertEqual(outings.first?.poses.map(\.best.id), [later.id])
+        try store.pickBest(returnTake)
+        try store.pickBest(first)
+        XCTAssertEqual(store.outings.last?.poses[0].best.id, first.id)
+        XCTAssertEqual(store.outings.last?.poses[0].takes.filter { $0.isBest == true }.map(\.id), [first.id])
     }
 
     func testBestPickAndUndoRestoreOrderAndFilesAcrossReopening() throws {
@@ -82,25 +88,27 @@ final class ProfileStoreTests: XCTestCase {
         let store = ShootStore(folder: folder)
         let image = sampleImage()
         let pose = UUID()
-        let start = Date(timeIntervalSince1970: 100_000)
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: Date(timeIntervalSince1970: 100_000))
+        let nextDay = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: start))
         let first = try store.add(photo: image, reference: image, matchScore: 41, referenceID: pose, createdAt: start)
         let second = try store.add(photo: image, reference: image, matchScore: 90, referenceID: pose, createdAt: start.addingTimeInterval(10))
-        let otherOuting = try store.add(photo: image, reference: image, matchScore: 30, referenceID: pose, createdAt: start.addingTimeInterval(4000))
+        let otherOuting = try store.add(photo: image, reference: image, matchScore: 30, referenceID: pose, createdAt: nextDay)
         try store.pickBest(otherOuting)
         try store.pickBest(first)
 
         let reopened = ShootStore(folder: folder)
-        XCTAssertEqual(reopened.outings.map(\.cover.id), [otherOuting.id, first.id])
+        XCTAssertEqual(reopened.outings.flatMap(\.poses).map(\.best.id), [otherOuting.id, first.id])
         XCTAssertEqual(reopened.outings.last?.poses.first?.closest?.id, second.id)
         try reopened.delete([first.id])
-        XCTAssertEqual(reopened.outings.last?.cover.id, second.id)
+        XCTAssertEqual(reopened.outings.last?.poses.first?.best.id, second.id)
         XCTAssertNotNil(reopened.photo(for: first))
         try reopened.pickBest(second)
 
         try reopened.undoDeletion()
         let restored = ShootStore(folder: folder)
         XCTAssertEqual(restored.shots.map(\.id), [otherOuting.id, second.id, first.id])
-        XCTAssertEqual(restored.outings.map(\.cover.id), [otherOuting.id, first.id])
+        XCTAssertEqual(restored.outings.flatMap(\.poses).map(\.best.id), [otherOuting.id, first.id])
         XCTAssertEqual(restored.outings.last?.poses.first?.takes.filter { $0.isBest == true }.map(\.id), [first.id])
         XCTAssertNotNil(restored.reference(for: first))
 

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import Vision
 
 struct ShotsView: View {
+    let transition: Namespace.ID
     let onOpen: (CompletedShot) -> Void
     let onPeel: (CompletedShot) -> Void
     let onProfile: () -> Void
@@ -14,13 +15,8 @@ struct ShotsView: View {
     @EnvironmentObject private var store: ShootStore
     @EnvironmentObject private var profile: UserProfileStore
 
-    private var days: [(Date, [ShotOuting])] {
-        let calendar = Calendar.current
-        let grouped = Dictionary(grouping: store.outings) { calendar.startOfDay(for: $0.date) }
-        return grouped.keys.sorted(by: >).map { ($0, grouped[$0] ?? []) }
-    }
-
     var body: some View {
+        let days = store.outings
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
@@ -37,8 +33,8 @@ struct ShotsView: View {
                     if days.isEmpty {
                         emptyShots(width: geometry.size.width)
                     } else {
-                        ForEach(days, id: \.0) { day, outings in
-                            daySection(day, outings: outings)
+                        ForEach(days) { day in
+                            daySection(day)
                         }
                     }
                 }
@@ -53,33 +49,27 @@ struct ShotsView: View {
         .foregroundStyle(Color.poserInk)
     }
 
-    private func daySection(_ day: Date, outings: [ShotOuting]) -> some View {
-        let today = Calendar.current.isDateInToday(day)
-        return VStack(alignment: .leading, spacing: 14) {
-            Text(shotDay(day)).font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
-            if today, let first = outings.first {
-                cover(first, large: true)
-            }
-            let rest = today ? Array(outings.dropFirst()) : outings
-            if !rest.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 14, alignment: .top)], alignment: .leading, spacing: 20) {
-                    ForEach(rest) { cover($0, large: false) }
+    private func daySection(_ day: ShotOuting) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(shotDay(day.date)).font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 14, alignment: .top)], alignment: .leading, spacing: 20) {
+                ForEach(day.poses) { pose in
+                    cover(pose).id(pose.best.id)
                 }
             }
         }
     }
 
-    private func cover(_ outing: ShotOuting, large: Bool) -> some View {
-        let poseCount = outing.poses.count
-        let takeCount = outing.shots.count
-        let text = poseCount == 1 ? takeLabel(takeCount) : "\(poseCount) poses, \(takeLabel(takeCount))"
-        return Button { onOpen(outing.cover) } label: {
+    private func cover(_ pose: ShotPose) -> some View {
+        let shot = pose.best
+        let text = takeLabel(pose.takes.count)
+        return Button { onOpen(shot) } label: {
             VStack(alignment: .leading, spacing: 8) {
                 Color.poserTile
-                    .aspectRatio(large ? 1.05 : 0.8, contentMode: .fit)
+                    .aspectRatio(0.8, contentMode: .fit)
                     .overlay {
-                        if let image = store.photoThumbnail(for: outing.cover) {
-                            CoverPhoto(thumbnail: image, url: store.photoURL(for: outing.cover))
+                        if let image = store.photoThumbnail(for: shot) {
+                            CoverPhoto(thumbnail: image, url: store.photoURL(for: shot))
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 20))
@@ -89,10 +79,18 @@ struct ShotsView: View {
         }
         .buttonStyle(.poser)
         .accessibilityLabel(text)
-        .accessibilityHint("Opens the outing")
-        .accessibilityAction(named: Text("Peel sticker")) { onPeel(outing.cover) }
+        .accessibilityHint("Opens takes for this pose")
+        .accessibilityAction(named: Text("Peel sticker")) { onPeel(shot) }
         .contextMenu {
-            Button("Peel sticker", systemImage: "seal") { onPeel(outing.cover) }
+            Button("Peel sticker", image: .iconPeel) { onPeel(shot) }
+        }
+        .background(alignment: .top) {
+            // The review grows out of this copy without fighting the menu's lift.
+            Color.poserTile
+                .aspectRatio(0.8, contentMode: .fit)
+                .overlay { if let image = store.photoThumbnail(for: shot) { CroppedShot(image: image) } }
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .matchedTransitionSource(id: shot.id, in: transition) { $0.clipShape(RoundedRectangle(cornerRadius: 20)) }
         }
     }
 
@@ -180,10 +178,8 @@ struct ShotReviewView: View {
     @State private var tiles: [UUID: CGRect] = [:]
     @State private var dragged: Set<UUID> = []
     @State private var dragSelects: Bool?
-    @State private var photoID: UUID?
-    @State private var displayedPhoto: UIImage?
-    @State private var outlinedTake: UUID?
-    @State private var outline: UIImage?
+    @State private var frames = ScreenFrames()
+    @State private var flight: TakeFlight?
 
     private enum ReviewSurface { case outing, take, grid }
     private enum ReviewPreview: String, Identifiable {
@@ -209,24 +205,29 @@ struct ShotReviewView: View {
     private var currentPose: ShotPose? { currentOuting?.poses.first { $0.id == currentShot?.poseID } }
 
     var body: some View {
-        Group {
-            if surface == .take, let shot = currentShot, let pose = currentPose {
-                takeView(shot, pose: pose)
-            } else if surface == .outing {
+        ZStack {
+            if startsAtOuting {
+                // Stays underneath, so going back finds it scrolled where it was.
                 outingView
-            } else {
-                gridView
+                    .opacity(surface == .outing ? 1 : 0)
+                    .allowsHitTesting(surface == .outing)
+                    .accessibilityHidden(surface != .outing)
+            }
+            if surface == .take, let shot = currentShot, let pose = currentPose {
+                takeView(shot, pose: pose).transition(.opacity)
+            } else if surface != .outing {
+                gridView.transition(.opacity)
+            }
+            if let flight {
+                TakeFlightView(flight: flight) { self.flight = nil }.id(flight.id)
             }
         }
+        .background { Color.clear.ignoresSafeArea().tracked("screen", in: frames) }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.poserPage.ignoresSafeArea())
         .foregroundStyle(Color.poserInk)
         .environment(\.colorScheme, fromCamera ? .dark : appearance)
         .onAppear(perform: start)
-        .onChange(of: currentShot?.id, initial: true) {
-            photoID = currentShot?.id
-            displayedPhoto = currentShot.flatMap { store.photo(for: $0) }
-        }
         .onDisappear { if !deleted.isEmpty { store.finishDeletion() } }
         .sheet(item: $preview) { mode in
             if let shot = currentShot {
@@ -246,7 +247,7 @@ struct ShotReviewView: View {
             }
         }
         .fullScreenCover(item: $peeling) { shot in
-            if let photo = store.photo(for: shot) { PeelView(photo: photo) }
+            PeelView(shot: shot)
         }
         .alert("Couldn’t update shots", isPresented: errorBinding) {
             Button("OK") { phaseError = nil }
@@ -257,13 +258,37 @@ struct ShotReviewView: View {
         Binding(get: { phaseError != nil }, set: { if !$0 { phaseError = nil } })
     }
 
+    private var startsAtOuting: Bool { !fromCamera && (original?.poses.count ?? 0) > 1 }
+
+    private func show(_ next: ReviewSurface) {
+        withAnimation(.poserFade) { surface = next }
+    }
+
+    private var takeFrame: CGRect? {
+        frames["screen"].map { CGRect(x: $0.minX, y: $0.minY, width: $0.width, height: max(245, $0.height - 264)) }
+    }
+
+    private func open(_ shot: CompletedShot, from tile: String) {
+        active = shot.id
+        if !reduceMotion, let from = frames[tile], let to = takeFrame, let photo = store.photoThumbnail(for: shot) {
+            flight = TakeFlight(shotID: shot.id, photo: photo, from: from, to: to, opening: true)
+        }
+        show(.take)
+    }
+
+    private func closeTake() {
+        if !reduceMotion, let shot = currentShot, let from = takeFrame, let to = frames["outing-\(shot.id)"],
+           frames["screen"]?.contains(CGPoint(x: to.midX, y: to.midY)) == true, let photo = store.photoThumbnail(for: shot) {
+            flight = TakeFlight(shotID: shot.id, photo: photo, from: from, to: to, opening: false)
+        }
+        show(.outing)
+    }
+
     private func start() {
         guard original == nil,
               let outing = store.outings.first(where: { $0.shots.contains { $0.id == shotID } }) else { return }
         original = outing
         active = shotID
-        surface = fromCamera || outing.poses.count == 1 ? .take : .outing
-        if !fromCamera, outing.poses.count == 1 { active = outing.cover.id }
         if outing.shots.contains(where: { $0.matchScore == nil }) {
             Task { await store.scoreMissingMatches() }
         }
@@ -304,73 +329,76 @@ struct ShotReviewView: View {
                     }
                     .padding(.top, 18)
                     .padding(.bottom, 34)
+                    .animation(reduceMotion ? .poserFade : .poserRise, value: shot.id)
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
             .ignoresSafeArea()
         }
+        .background(Color.poserPage.ignoresSafeArea())
+        .sensoryFeedback(.selection, trigger: active)
     }
 
     private func takePhoto(_ shot: CompletedShot, pose: ShotPose, top: CGFloat) -> some View {
-        Color.poserTile
-            .overlay {
-                if let image = (photoID == shot.id ? displayedPhoto : nil) ?? store.photoThumbnail(for: shot) {
-                    Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 10) {
+                ForEach(pose.takes) { take in
+                    TakePage(shot: take)
+                        .containerRelativeFrame([.horizontal, .vertical])
+                        .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
+                        .onLongPressGesture { withoutSlide { peeling = take } }
                 }
             }
-            .overlay {
-                if shot.isBest == true, outlinedTake == shot.id, let outline {
-                    Image(uiImage: outline).resizable().scaledToFill()
-                        .transition(reduceMotion ? .opacity : .scale(scale: 1.02).combined(with: .opacity))
-                        .accessibilityHidden(true)
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+        .scrollPosition(id: Binding(get: { active }, set: { if let id = $0 { active = id } }))
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .id(pose.id)
+        .opacity(flight == nil ? 1 : 0)
+        .accessibilityHidden(true)
+        .overlay(alignment: .bottomTrailing) {
+            Button { withoutSlide { peeling = shot } } label: {
+                HStack(spacing: 7) {
+                    Icon(name: "peel", size: 20)
+                    Text("Peel sticker").font(.poser(15, .semibold))
                 }
+                .padding(.leading, 13).padding(.trailing, 16)
+                .frame(minHeight: 44)
+                .foregroundStyle(.white)
+                .background(.black.opacity(0.5), in: Capsule())
             }
-            .clipped()
-            .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
-            .task(id: shot.isBest == true ? shot.id : nil) {
-                guard shot.isBest == true, let photo = store.photoThumbnail(for: shot) else {
-                    withAnimation(.easeOut(duration: 0.18)) { outlinedTake = nil; outline = nil }
-                    return
+            .buttonStyle(.poser)
+            .padding(16)
+        }
+        .overlay(alignment: .top) {
+            HStack(alignment: .top, spacing: 10) {
+                ReviewCircle(surfaceBackLabel, symbol: fromCamera || original?.poses.count == 1 ? "close" : "back", overPhoto: true) { back() }
+                ReviewCircle("All takes", symbol: "poses", overPhoto: true) {
+                    gridPose = pose.id
+                    show(.grid)
                 }
-                let rendered = await TakeOutlineRenderer.shared.render(photo)
-                guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.32, dampingFraction: 0.76)) {
-                    outline = rendered
-                    outlinedTake = shot.id
-                }
-            }
-            .overlay(alignment: .top) {
-                HStack(alignment: .top, spacing: 10) {
-                    ReviewCircle(surfaceBackLabel, symbol: fromCamera || original?.poses.count == 1 ? "close" : "back", overPhoto: true) { back() }
-                    ReviewCircle("All takes", symbol: "poses", overPhoto: true) {
-                        gridPose = pose.id
-                        surface = .grid
+                Spacer()
+                if let reference = store.referenceThumbnail(for: shot) {
+                    Button { preview = .reference } label: {
+                        StickerView(image: reference, asset: ReferenceCatalog.asset(id: pose.id))
+                            .frame(width: 84, height: 112)
+                            .rotationEffect(.degrees(4))
                     }
-                    Spacer()
-                    if let reference = store.referenceThumbnail(for: shot) {
-                        Button { preview = .reference } label: {
-                            StickerView(image: reference, asset: ReferenceCatalog.asset(id: pose.id))
-                                .frame(width: 84, height: 112)
-                                .rotationEffect(.degrees(4))
-                        }
-                        .buttonStyle(.poser)
-                        .accessibilityLabel("View pose reference")
-                    }
+                    .buttonStyle(.poser)
+                    .accessibilityLabel("View pose reference")
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, top + 9)
             }
-            .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                moveTake(value.translation.width < 0 ? 1 : -1, pose: pose)
-            })
-            .accessibilityAction(named: Text("Peel sticker")) { withoutSlide { peeling = shot } }
-            .onLongPressGesture { withoutSlide { peeling = shot } }
+            .padding(.horizontal, 16)
+            .padding(.top, top + 9)
+        }
     }
 
     private var surfaceBackLabel: String {
-        fromCamera || original?.poses.count == 1 ? "Close review" : "Back to outing"
+        fromCamera || original?.poses.count == 1 ? "Close review" : "Back to day"
     }
 
     private func takeStrip(_ pose: ShotPose, active id: UUID) -> some View {
@@ -378,7 +406,7 @@ struct ShotReviewView: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(Array(pose.takes.enumerated()), id: \.element.id) { index, shot in
-                        Button { active = shot.id } label: {
+                        Button { withAnimation(reduceMotion ? .poserFade : .poserRise) { active = shot.id } } label: {
                             tile(shot, best: shot.isBest == true, selected: shot.id == id, size: .strip)
                                 .frame(width: shot.id == id ? 62 : 52, height: shot.id == id ? 82 : 70)
                                 .padding(.horizontal, shot.id == id ? 8 : 0)
@@ -402,19 +430,13 @@ struct ShotReviewView: View {
         }
     }
 
-    private func moveTake(_ direction: Int, pose: ShotPose) {
-        guard let index = pose.takes.firstIndex(where: { $0.id == active }),
-              pose.takes.indices.contains(index + direction) else { return }
-        active = pose.takes[index + direction].id
-    }
-
     private var outingView: some View {
         VStack(spacing: 20) {
-            reviewHeader(original.map { shotDay($0.date) } ?? "Outing", trailing: "Select", backLabel: "Close outing") {
+            reviewHeader(original.map { shotDay($0.date) } ?? "Shots", trailing: "Select", backLabel: "Close day") {
                 selection = []
                 selecting = true
                 gridPose = nil
-                surface = .grid
+                show(.grid)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 34) {
@@ -457,15 +479,14 @@ struct ShotReviewView: View {
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), alignment: .leading, spacing: 10) {
                 ForEach(pose.takes) { shot in
-                    Button {
-                        active = shot.id
-                        surface = .take
-                    } label: {
+                    Button { open(shot, from: "outing-\(shot.id)") } label: {
                         tile(shot, best: pose.best.id == shot.id, selected: false, size: .grid)
+                            .tracked("outing-\(shot.id)", in: frames)
+                            .opacity(flight?.shotID == shot.id ? 0 : 1)
                     }
                     .buttonStyle(.poser)
                     .accessibilityLabel(takeAccessibility(shot, in: pose.takes, best: pose.best.id == shot.id))
-                    .contextMenu { Button("Peel sticker", systemImage: "seal") { active = shot.id; withoutSlide { peeling = shot } } }
+                    .contextMenu { Button("Peel sticker", image: .iconPeel) { active = shot.id; withoutSlide { peeling = shot } } }
                 }
             }
         }
@@ -478,8 +499,10 @@ struct ShotReviewView: View {
         return VStack(spacing: 20) {
             reviewHeader(selecting ? "\(selection.count) selected" : takeLabel(takes.count),
                          trailing: selecting ? "Cancel" : "Select", backLabel: "Back", trailingEnabled: !takes.isEmpty || selecting) {
-                selecting.toggle()
-                selection = []
+                withAnimation(.poserFade) {
+                    selecting.toggle()
+                    selection = []
+                }
             }
             if takes.isEmpty, !deleted.isEmpty {
                 ContentUnavailableView("No takes left", systemImage: "photo.on.rectangle")
@@ -494,9 +517,10 @@ struct ShotReviewView: View {
                             let isBest = currentOuting?.poses.first { $0.id == shot.poseID }?.best.id == shot.id
                             Button {
                                 if selecting { toggleSelection(shot.id) }
-                                else { active = shot.id; surface = .take }
+                                else { open(shot, from: "grid-\(shot.id)") }
                             } label: {
                                 tile(shot, best: isBest, selected: selection.contains(shot.id), size: takes.count <= 4 ? .few : .grid)
+                                    .tracked("grid-\(shot.id)", in: frames)
                             }
                             .buttonStyle(.poser)
                             .accessibilityLabel(takeAccessibility(shot, in: takes, best: isBest))
@@ -614,11 +638,11 @@ struct ShotReviewView: View {
             Text("\(takeLabel(deleted.count)) deleted").font(.poser(16, .medium))
             Spacer(minLength: 8)
             Button("Undo") {
-                perform {
+                withAnimation(reduceMotion ? .poserFade : .poserRise) { perform {
                     try store.undoDeletion()
                     active = beforeDelete
                     deleted = []
-                }
+                } }
             }
             .font(.poser(16, .semibold))
             .frame(minWidth: 44, minHeight: 44)
@@ -635,7 +659,7 @@ struct ShotReviewView: View {
         guard !removed.isEmpty else { return }
         let order = currentPose?.takes ?? gridShots
         let originalIndex = order.firstIndex { $0.id == active } ?? 0
-        perform {
+        withAnimation(reduceMotion ? .poserFade : .poserRise) { perform {
             try store.delete(ids)
             beforeDelete = active
             deleted = removed
@@ -651,7 +675,7 @@ struct ShotReviewView: View {
                 gridPose = order.first?.poseID
             }
             surface = .grid
-        }
+        } }
     }
 
     private func back() {
@@ -659,13 +683,13 @@ struct ShotReviewView: View {
         case .outing:
             onClose()
         case .take:
-            if !fromCamera, (currentOuting?.poses.count ?? 0) > 1 { surface = .outing }
+            if !fromCamera, startsAtOuting { closeTake() }
             else { onClose() }
         case .grid:
-            if selecting { selecting = false; selection = []; return }
-            if gridPose == nil, !fromCamera { surface = .outing; return }
-            if currentShot != nil { surface = .take }
-            else if currentOuting != nil, !fromCamera { surface = .outing }
+            if selecting { withAnimation(.poserFade) { selecting = false; selection = [] }; return }
+            if gridPose == nil, startsAtOuting { show(.outing); return }
+            if currentShot != nil { show(.take) }
+            else if currentOuting != nil, startsAtOuting { show(.outing) }
             else { onClose() }
         }
     }
@@ -681,6 +705,71 @@ struct ShotReviewView: View {
     private func perform(_ action: () throws -> Void) {
         do { try action() }
         catch { phaseError = "Try again. \(error.localizedDescription)" }
+    }
+}
+
+private struct TakeFlight {
+    let id = UUID()
+    let shotID: UUID
+    let photo: UIImage
+    let from: CGRect
+    let to: CGRect
+    let opening: Bool
+}
+
+/// A take growing out of its thumbnail, or shrinking back into it.
+private struct TakeFlightView: View {
+    let flight: TakeFlight
+    let onLand: () -> Void
+    @State private var landed = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            let origin = geometry.frame(in: .global).origin
+            let rect = landed ? flight.to : flight.from
+            let large = landed == flight.opening
+            Image(uiImage: flight.photo).resizable().scaledToFill()
+                .frame(width: rect.width, height: rect.height)
+                .clipShape(.rect(topLeadingRadius: large ? 0 : 16, bottomLeadingRadius: large ? 32 : 16,
+                                 bottomTrailingRadius: large ? 32 : 16, topTrailingRadius: large ? 0 : 16))
+                .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear { withAnimation(.poserRise) { landed = true } completion: { onLand() } }
+    }
+}
+
+private struct TakePage: View {
+    let shot: CompletedShot
+    @EnvironmentObject private var store: ShootStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var outline: UIImage?
+
+    var body: some View {
+        GeometryReader { page in
+            ZStack {
+                if let thumbnail = store.photoThumbnail(for: shot) {
+                    CoverPhoto(thumbnail: thumbnail, url: store.photoURL(for: shot))
+                }
+                if shot.isBest == true, let outline {
+                    Image(uiImage: outline).resizable().scaledToFill()
+                        .frame(width: page.size.width, height: page.size.height)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 1.02).combined(with: .opacity))
+                }
+            }
+        }
+        .background(Color.poserTile)
+        .task(id: shot.isBest == true) {
+            guard shot.isBest == true, let photo = store.photoThumbnail(for: shot) else {
+                withAnimation(.easeOut(duration: 0.18)) { outline = nil }
+                return
+            }
+            let rendered = await TakeOutlineRenderer.shared.render(photo)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.32, dampingFraction: 0.76)) { outline = rendered }
+        }
     }
 }
 
@@ -741,7 +830,7 @@ private struct CroppedShot: View {
     }
 }
 
-private struct ReviewCircle: View {
+struct ReviewCircle: View {
     let label: String
     let symbol: String
     var overPhoto = false
@@ -768,7 +857,7 @@ private struct ReviewCircle: View {
     }
 }
 
-private struct FilledAction: View {
+struct FilledAction: View {
     let title: String
     var quiet: Bool
     var fill: Color
@@ -787,7 +876,7 @@ private struct FilledAction: View {
     }
 }
 
-private struct FilledActionLabel: View {
+struct FilledActionLabel: View {
     let title: String
     var quiet = false
     var fill = Color.poserBlue
@@ -803,7 +892,7 @@ private struct FilledActionLabel: View {
     }
 }
 
-private struct ShareImage: Transferable {
+struct ShareImage: Transferable {
     let data: Data
 
     static var transferRepresentation: some TransferRepresentation {
@@ -871,7 +960,7 @@ struct ShotSharePreview: View {
     }
 }
 
-private struct ShareImageButton: View {
+struct ShareImageButton: View {
     let title: String
     let data: Data
     let image: UIImage
@@ -886,143 +975,7 @@ private struct ShareImageButton: View {
 }
 
 /// The page fades back and the sticker lifts off it with one corner curled.
-struct PeelView: View {
-    let photo: UIImage
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dismiss) private var dismiss
-    @State private var sticker: UIImage?
-    @State private var data: Data?
-    @State private var shown = false
-    @State private var lifted = false
-    @State private var failed = false
-
-    var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                Group {
-                    if let sticker {
-                        PeeledSticker(image: sticker, lifted: lifted)
-                            .draggable(ShareImage(data: data ?? Data())) {
-                                Image(uiImage: sticker).resizable().scaledToFit().frame(width: 130, height: 170)
-                            }
-                            .accessibilityLabel("Peeled sticker")
-                    } else if failed {
-                        Color.clear
-                    } else {
-                        ProgressView()
-                    }
-                }
-                .frame(maxWidth: geometry.size.width - 60, maxHeight: .infinity)
-                .padding(.top, 40)
-                .padding(.bottom, 24)
-                Text(failed ? "No one to peel here" : "Peel it off").font(.poser(22, .semibold)).tracking(-0.4)
-                    .accessibilityAddTraits(.isHeader)
-                Text(failed ? "This photo has no person to cut out." : "Drag it into a message, or\ndrop it on another photo.")
-                    .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 6)
-                    .padding(.bottom, 20)
-                if failed {
-                    FilledAction("Close", action: close).padding(.horizontal, 20).padding(.bottom, 44)
-                } else {
-                    Group {
-                        if let sticker, let data {
-                            ShareImageButton(title: "Send as a sticker", data: data, image: sticker)
-                            SaveButton(image: sticker, title: "Save to Photos", transparentData: data).padding(.top, 10)
-                        } else {
-                            Color.clear.frame(height: 108)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                }
-            }
-            .frame(maxWidth: 540)
-            .frame(maxWidth: .infinity)
-        }
-        .foregroundStyle(Color.poserInk)
-        .background {
-            LinearGradient(stops: [.init(color: Color.poserPage.opacity(0.72), location: 0.5), .init(color: Color.poserPage, location: 0.68)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: close)
-                .accessibilityLabel("Close")
-                .accessibilityAddTraits(.isButton)
-        }
-        .opacity(shown ? 1 : 0)
-        .gesture(DragGesture(minimumDistance: 30).onEnded { if $0.translation.height > 80 { close() } })
-        .accessibilityAction(.escape, close)
-        .presentationBackground(.clear)
-        .onAppear { withAnimation(.easeOut(duration: 0.18)) { shown = true } }
-        .task {
-            let made = await StickerRenderer.sticker(from: photo)
-            guard !Task.isCancelled else { return }
-            data = made?.pngData()
-            sticker = made
-            failed = made == nil
-            if reduceMotion { lifted = true; return }
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.73)) { lifted = true }
-        }
-    }
-
-    private func close() {
-        withAnimation(.easeOut(duration: 0.15)) { shown = false } completion: { withoutSlide { dismiss() } }
-    }
-}
-
-/// Folds the bottom corner over a diagonal line: the part past the line is mirrored across it and shown as white paper.
-private struct PeeledSticker: View {
-    let image: UIImage
-    let lifted: Bool
-
-    var body: some View {
-        Color.clear
-            .aspectRatio(image.size.width / image.size.height, contentMode: .fit)
-            .overlay {
-                GeometryReader { geometry in
-                    let size = geometry.size
-                    let angle = -28.0 * .pi / 180
-                    let anchor = CGPoint(x: size.width * 0.5, y: size.height * (lifted ? 0.8 : 1.3))
-                    ZStack {
-                        Image(uiImage: image).resizable()
-                            .mask { HalfPlane(anchor: anchor, angle: angle, below: false) }
-                        Image(uiImage: image).resizable().renderingMode(.template)
-                            .foregroundStyle(LinearGradient(colors: [Color(white: 0.76), Color(white: 0.97), .white],
-                                                            startPoint: UnitPoint(x: 0.5, y: 0.8), endPoint: UnitPoint(x: 0.62, y: 1)))
-                            .mask { HalfPlane(anchor: anchor, angle: angle, below: true) }
-                            .transformEffect(Self.mirror(anchor, angle))
-                            .shadow(color: .black.opacity(0.28), radius: 6, x: -2, y: -3)
-                    }
-                }
-            }
-            .rotationEffect(.degrees(lifted ? -4 : 0))
-            .shadow(color: .black.opacity(0.32), radius: lifted ? 22 : 4, y: lifted ? 22 : 3)
-    }
-
-    private static func mirror(_ point: CGPoint, _ angle: Double) -> CGAffineTransform {
-        CGAffineTransform(translationX: point.x, y: point.y).rotated(by: angle).scaledBy(x: 1, y: -1)
-            .rotated(by: -angle).translatedBy(x: -point.x, y: -point.y)
-    }
-}
-
-private struct HalfPlane: Shape {
-    var anchor: CGPoint
-    let angle: Double
-    let below: Bool
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(anchor.x, anchor.y) }
-        set { anchor = CGPoint(x: newValue.first, y: newValue.second) }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let far = 3 * max(rect.width, rect.height)
-        return Path(CGRect(x: -far, y: below ? 0 : -far, width: far * 2, height: far))
-            .applying(CGAffineTransform(translationX: anchor.x, y: anchor.y).rotated(by: angle))
-    }
-}
-
-private struct SaveButton: View {
+struct SaveButton: View {
     let image: UIImage
     let title: String
     var transparentData: Data?
@@ -1206,7 +1159,7 @@ struct ProfileSheet: View {
             .sheet(isPresented: $edit) { EditStickerProfile(shots: stickers, initialName: profile.profile.displayName) }
             .sheet(isPresented: $share) { StickerSheetPreview(shots: stickers) }
             .fullScreenCover(item: $peel) { shot in
-                if let image = store.photo(for: shot) { PeelView(photo: image) }
+                PeelView(shot: shot)
             }
             .foregroundStyle(Color.poserInk)
             .background(Color.poserPage)

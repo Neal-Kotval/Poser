@@ -372,7 +372,6 @@ struct ShootView: View {
     @State private var showReference = false
     @State private var review: CompletedShot?
     @State private var pile: [CompletedShot] = []
-    @State private var pileSticker: UIImage?
     @State private var pileAppearance = 0
     @State private var dropping: UIImage?
     @State private var frames = ScreenFrames()
@@ -460,18 +459,6 @@ struct ShootView: View {
         .task(id: scene) {
             guard let scene else { return }
             await scan(scene)
-        }
-        .task(id: latestTake?.id) {
-            pileSticker = nil
-            guard let latestTake, let photo = shoots.photoThumbnail(for: latestTake) else { return }
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            let sticker = await StickerRenderer.sticker(from: photo)
-            guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? .poserFade : .poserSlap) { pileSticker = sticker }
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { pileSticker = nil }
         }
         .onAppear { updateCamera() }
         .onDisappear { camera.stop() }
@@ -686,23 +673,14 @@ struct ShootView: View {
             Button { review = latestTake } label: {
                 ZStack {
                     let recent = Array(pile.filter { take in shoots.shots.contains { $0.id == take.id } }.prefix(3))
-                    if let pileSticker {
-                        Image(uiImage: pileSticker).resizable().scaledToFit()
-                            .stickerShadow()
-                            .frame(width: 110, height: 132)
-                            .rotationEffect(.degrees(-7))
-                            .offset(x: -8, y: -58)
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
-                    } else {
-                        ForEach(Array(recent.enumerated().reversed()), id: \.element.id) { index, take in
-                            Image(uiImage: shoots.photoThumbnail(for: take) ?? thumbnail).resizable().scaledToFill()
-                                .frame(width: 60, height: 78)
-                                .clipShape(.rect(cornerRadius: 7))
-                                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.white, lineWidth: 4) }
-                                .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
-                                .rotationEffect(.degrees([-1, 6, -8][index]))
-                                .opacity(index == 0 && dropping != nil ? 0 : 1)
-                        }
+                    ForEach(Array(recent.enumerated().reversed()), id: \.element.id) { index, take in
+                        Image(uiImage: shoots.photoThumbnail(for: take) ?? thumbnail).resizable().scaledToFill()
+                            .frame(width: 60, height: 78)
+                            .clipShape(.rect(cornerRadius: 7))
+                            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.white, lineWidth: 4) }
+                            .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
+                            .rotationEffect(.degrees([-1, 6, -8][index]))
+                            .opacity(index == 0 && dropping != nil ? 0 : 1)
                     }
                 }
                 .frame(width: 76, height: 78)

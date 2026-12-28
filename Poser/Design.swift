@@ -203,6 +203,8 @@ actor StickerRenderer {
         await shared.render(image)?.image
     }
 
+    static func cutout(from image: UIImage) async -> Sticker? { await shared.render(image) }
+
     fileprivate func render(_ image: UIImage) async -> Sticker? {
         guard !Task.isCancelled else { return nil }
         if let file = ImportedStickers.file(for: image) {

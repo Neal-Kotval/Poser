@@ -28,7 +28,6 @@ struct ShotOuting: Identifiable {
     let poses: [ShotPose]
     var id: UUID { shots[0].id }
     var date: Date { shots[0].createdAt }
-    var cover: CompletedShot { poses[0].best }
 
     init(shots: [CompletedShot]) {
         self.shots = shots
@@ -40,15 +39,12 @@ struct ShotOuting: Identifiable {
     }
 
     static func group(_ shots: [CompletedShot]) -> [ShotOuting] {
-        var groups: [[CompletedShot]] = []
-        for shot in shots.sorted(by: { $0.createdAt < $1.createdAt }) {
-            if let previous = groups.last?.last, shot.createdAt.timeIntervalSince(previous.createdAt) < 3600 {
-                groups[groups.count - 1].append(shot)
-            } else {
-                groups.append([shot])
-            }
+        let calendar = Calendar.current
+        let groups = Dictionary(grouping: shots) { calendar.startOfDay(for: $0.createdAt) }
+        return groups.values.map { takes in
+            ShotOuting(shots: takes.sorted { $0.createdAt < $1.createdAt })
         }
-        return groups.reversed().map(ShotOuting.init)
+        .sorted { $0.date > $1.date }
     }
 }
 
