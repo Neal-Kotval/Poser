@@ -8,6 +8,7 @@ struct Peel {
 
     static let rest: Float = 40
     static let restPull = simd_normalize(Point(-0.55, -0.83))
+    private static let dragThreshold: Float = 16
     private static let give: Float = 1.25
 
     let edge: [Point]
@@ -62,10 +63,11 @@ struct Peel {
     }
 
     mutating func letGo(predicted: Point) {
+        let releasedDrag = drag
         drag = nil
-        guard !isOff else { return }
+        guard !isOff, let releasedDrag, simd_length(releasedDrag) > Self.dragThreshold else { return }
         let span = span(stuck, visibleOnly: true), reach = span.high - span.low
-        let ahead = Self.rest + max(0, simd_dot(predicted, pull)) * Self.give
+        let ahead = travelTarget(for: predicted)
         if travel > reach * 0.42 || (travel > reach * 0.14 && ahead > reach * 0.8) { pullOff() }
     }
 
@@ -83,12 +85,13 @@ struct Peel {
     mutating func step(_ time: Float) {
         if isOff { return settle(time) }
 
-        if let drag, !pulling {
-            let wanted = simd_normalize(Self.restPull * 30 + drag + Point(0.001, 0))
-            let turned = pull + (wanted - pull) * (1 - exp(-time * 20))
-            if simd_length(turned) > 0.05 { pull = simd_normalize(turned) }
+        if let drag, !pulling, simd_length(drag) > Self.dragThreshold {
+            let heading = atan2(pull.y, pull.x)
+            let turn = (atan2(drag.y, drag.x) - heading).remainder(dividingBy: 2 * .pi)
+            let angle = heading + turn * (1 - exp(-time * 20))
+            pull = Point(cos(angle), sin(angle))
             let before = travel
-            let target = Self.rest + max(0, simd_dot(drag, pull)) * Self.give
+            let target = travelTarget(for: drag)
             travel += (target - travel) * (1 - exp(-time * 45))
             speed = max(0, (travel - before) / max(time, 0.001))
         } else if pulling {
@@ -100,10 +103,14 @@ struct Peel {
         }
 
         let span = span(stuck, visibleOnly: true)
-        if travel >= span.high - span.low {
+        if pulling, travel >= span.high - span.low {
             isOff = true
             fold = (span.low + (travel + .pi * radius) / 2 - self.span(stuck, visibleOnly: false).low) / Float(stuck.width)
         }
+    }
+
+    private func travelTarget(for translation: Point) -> Float {
+        Self.rest + max(0, simd_dot(translation, pull) - Self.dragThreshold) * Self.give
     }
 
     private mutating func settle(_ time: Float) {
@@ -363,7 +370,7 @@ struct PeelView: View {
         guard photo == nil, let image = store.photo(for: shot) else { return }
         photo = image
         withAnimation(.easeOut(duration: 0.18)) { shown = true }
-        let made = await StickerRenderer.cutout(from: image)
+        let made = await StickerRenderer.cutout(at: store.photoURL(for: shot))
         let ready = await Task.detached(priority: .userInitiated) { () -> (MTLTexture, [Peel.Point])? in
             guard let art = made?.image.cgImage, let texture = StickerInk.shared?.texture(art) else { return nil }
             return (texture, Peel.edge(of: art))

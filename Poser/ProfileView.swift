@@ -187,10 +187,22 @@ struct ShotReviewView: View {
         var id: Self { self }
     }
 
+    init(shotID: UUID, fromCamera: Bool, onShoot: @escaping (PoseChoice) -> Void, onClose: @escaping () -> Void) {
+        self.shotID = shotID
+        self.fromCamera = fromCamera
+        self.onShoot = onShoot
+        self.onClose = onClose
+        _active = State(initialValue: shotID)
+    }
+
     private var currentOuting: ShotOuting? {
-        guard let original else { return nil }
+        let outings = store.outings
+        guard let original else {
+            // The zoom needs the selected photo in the destination's first frame.
+            return outings.first { $0.shots.contains { $0.id == shotID } }
+        }
         let ids = Set(original.shots.map(\.id))
-        let latest = store.outings.filter { $0.shots.contains { ids.contains($0.id) } }.flatMap(\.shots)
+        let latest = outings.filter { $0.shots.contains { ids.contains($0.id) } }.flatMap(\.shots)
         guard !latest.isEmpty else { return nil }
         return ShotOuting(shots: latest.sorted { $0.createdAt < $1.createdAt })
     }
@@ -242,7 +254,7 @@ struct ShotReviewView: View {
                             .accessibilityLabel("Pose reference photo")
                     }
                 } else if let photo = store.photo(for: shot) {
-                    ShotSharePreview(photo: photo)
+                    ShotSharePreview(photo: photo, url: store.photoURL(for: shot))
                 }
             }
         }
@@ -285,10 +297,8 @@ struct ShotReviewView: View {
     }
 
     private func start() {
-        guard original == nil,
-              let outing = store.outings.first(where: { $0.shots.contains { $0.id == shotID } }) else { return }
+        guard original == nil, let outing = currentOuting else { return }
         original = outing
-        active = shotID
         if outing.shots.contains(where: { $0.matchScore == nil }) {
             Task { await store.scoreMissingMatches() }
         }
@@ -788,7 +798,7 @@ private actor TakeOutlineRenderer {
         guard let oriented = image.uprightCIImage else { return nil }
         let photo = oriented.transformed(by: CGAffineTransform(translationX: -oriented.extent.minX,
                                                                y: -oriented.extent.minY))
-        guard let mask = await SubjectMask.mask(for: photo, context: context) else { return nil }
+        guard let mask = await SubjectMask.mask(for: photo, context: context, preferForeground: true) else { return nil }
         let expanded = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 4])
         let silhouette = CIImage(color: .white).applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: expanded
@@ -902,6 +912,7 @@ struct ShareImage: Transferable {
 
 struct ShotSharePreview: View {
     let photo: UIImage
+    let url: URL
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var sticker: UIImage?
     @State private var photoData: Data?
@@ -952,7 +963,7 @@ struct ShotSharePreview: View {
         .presentationDragIndicator(.visible)
         .task {
             photoData = photo.pngData()
-            sticker = await StickerRenderer.sticker(from: photo)
+            sticker = await StickerRenderer.cutout(at: url)?.image
             guard !Task.isCancelled else { return }
             stickerData = sticker?.pngData()
             loaded = true
@@ -1142,7 +1153,9 @@ struct ProfileSheet: View {
                             StickerSheet(count: stickers.count) { index in
                                 let shot = stickers[index]
                                 Button { withoutSlide { peel = shot } } label: {
-                                    if let image = store.photoThumbnail(for: shot) { StickerView(image: image) }
+                                    if let image = store.photoThumbnail(for: shot) {
+                                        StickerView(image: image, shotURL: store.photoURL(for: shot))
+                                    }
                                 }
                                 .buttonStyle(.poser)
                                 .accessibilityLabel("Peel sticker from \(shotDay(shot.createdAt))")
@@ -1199,12 +1212,13 @@ private struct EditStickerProfile: View {
                     HStack(spacing: 7.5) {
                         ForEach(shots) { shot in
                             if let image = store.photoThumbnail(for: shot) {
+                                let url = store.photoURL(for: shot)
                                 Button {
                                     let request = UUID()
                                     loadID = request
                                     loading = true
                                     Task {
-                                        let cutout = await StickerRenderer.sticker(from: image)
+                                        let cutout = await StickerRenderer.cutout(at: url)?.image
                                         guard loadID == request else { return }
                                         loading = false
                                         if let cutout {
@@ -1216,7 +1230,7 @@ private struct EditStickerProfile: View {
                                         }
                                     }
                                 } label: {
-                                    StickerPick(image: image, selected: selected == shot.id)
+                                    StickerPick(image: image, url: url, selected: selected == shot.id)
                                 }
                                 .buttonStyle(.poser)
                                 .accessibilityLabel("Use sticker from \(shotDay(shot.createdAt))")
@@ -1290,12 +1304,13 @@ private struct EditStickerProfile: View {
 
 private struct StickerPick: View {
     let image: UIImage
+    let url: URL
     let selected: Bool
     @State private var sticker: UIImage?
 
     var body: some View {
         ProfileAvatar(image: sticker ?? image, sticker: sticker != nil, initials: "", size: 64, selected: selected)
-            .task { sticker = await StickerRenderer.sticker(from: image) }
+            .task(id: url) { sticker = await StickerRenderer.cutout(at: url)?.image }
     }
 }
 
@@ -1343,7 +1358,7 @@ private struct StickerSheetPreview: View {
             for shot in shots {
                 guard !Task.isCancelled else { return }
                 guard let photo = store.photoThumbnail(for: shot) else { continue }
-                images.append(await StickerRenderer.sticker(from: photo) ?? photo)
+                images.append(await StickerRenderer.cutout(at: store.photoURL(for: shot))?.image ?? photo)
             }
             loaded = true
             guard !Task.isCancelled, !images.isEmpty else { return }

@@ -8,7 +8,7 @@ struct StickerCutout {
     let frame: CGRect
     let photo: CIImage
 
-    static func make(from input: CIImage, limit: CGFloat, context: CIContext) async -> StickerCutout? {
+    static func make(from input: CIImage, limit: CGFloat, context: CIContext, preferForeground: Bool = false) async -> StickerCutout? {
         let extent = input.extent
         guard !extent.isInfinite, extent.width > 0, extent.height > 0 else { return nil }
         let scale = min(1, limit / max(extent.width, extent.height))
@@ -16,7 +16,7 @@ struct StickerCutout {
             .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let size = photo.extent.size
-        guard let mask = await SubjectMask.mask(for: photo, context: context),
+        guard let mask = await SubjectMask.mask(for: photo, context: context, preferForeground: preferForeground),
               let subject = subjectBounds(mask, size: size, context: context) else { return nil }
 
         let radius = max(2, max(subject.width, subject.height) * 0.016)
@@ -64,19 +64,45 @@ enum SubjectMask {
 
     /// The lift finds the subject with crisp edges and whatever they hold, but can drop limbs that are small, backlit or in shadow.
     /// The segmenter is told where the body is, so it finds those. Together they make the whole person.
-    static func mask(for photo: CIImage, context: CIContext) async -> CIImage? {
+    static func mask(for photo: CIImage, context: CIContext, preferForeground: Bool = false) async -> CIImage? {
         let handler = VNImageRequestHandler(ciImage: photo)
         let body = mainBody(handler)
         let joints = body.values.map(\.location)
-        var person: CIImage?
-        if #available(iOS 27.0, macOS 27.0, *) { person = await segment(at: body, in: photo, context: context) }
-        guard let found = subjects(handler) else { return person }
-        let chosen = people(in: found, handler: handler)
-        // The subject can be a passerby near the lens. Look again close up at the person whose pose is copied.
-        if !joints.isEmpty, hits(chosen, in: found, joints) == 0 { return person ?? closeUp(of: joints, in: photo) }
-        guard let lifted = scaled(found, chosen, handler, to: photo.extent) else { return person }
+        let lifted: CIImage?
+        if let found = subjects(handler) {
+            let chosen = people(in: found, handler: handler)
+            // A passerby near the lens can hide the person whose pose is copied.
+            if !joints.isEmpty, hits(chosen, in: found, joints) == 0 {
+                if preferForeground, let close = closeUp(of: joints, in: photo) { return close }
+                return await bodyMask(body, in: photo, context: context) ?? closeUp(of: joints, in: photo)
+            }
+            lifted = scaled(found, chosen, handler, to: photo.extent)
+        } else {
+            lifted = nil
+        }
+        let person = await bodyMask(body, in: photo, context: context)
+        guard let lifted else { return person }
         guard let person else { return lifted }
-        return lifted.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: person])
+        let repair: CIImage
+        if preferForeground {
+            // Restore missing limbs only where an independent person mask agrees.
+            let request = VNGeneratePersonSegmentationRequest()
+            request.qualityLevel = .accurate
+            guard VisionRunner.perform(request, on: handler) == nil,
+                  let buffer = request.results?.first?.pixelBuffer else { return lifted }
+            let silhouette = fitted(buffer, to: photo.extent)
+                .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 4])
+                .applyingFilter("CIColorClamp")
+            repair = person.applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: silhouette])
+        } else {
+            repair = person
+        }
+        return lifted.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: repair])
+    }
+
+    private static func bodyMask(_ body: Body, in photo: CIImage, context: CIContext) async -> CIImage? {
+        guard #available(iOS 27.0, macOS 27.0, *) else { return nil }
+        return await segment(at: body, in: photo, context: context)
     }
 
     /// Cuts out whatever the joints sit on. Nil until the system has downloaded the model.

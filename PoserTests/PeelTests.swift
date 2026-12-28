@@ -12,6 +12,19 @@ final class PeelTests: XCTestCase {
         for _ in 0..<Int(seconds * 240) { peel.step(1 / 240) }
     }
 
+    func testSmallMovementsLeaveThePeelAtRest() {
+        var peel = peel()
+        for drag in [Peel.Point(12, 0), .init(9, 9), .init(0, -15)] {
+            peel.drag = drag
+            run(&peel, 0.5)
+            XCTAssertEqual(peel.pull, Peel.restPull)
+            XCTAssertEqual(peel.travel, Peel.rest, accuracy: 1)
+        }
+        peel.letGo(predicted: .init(0, -600))
+        run(&peel, 1)
+        XCTAssertFalse(peel.isOff)
+    }
+
     func testAShortPullSticksBackDown() {
         var peel = peel()
         run(&peel, 1.5)
@@ -38,8 +51,28 @@ final class PeelTests: XCTestCase {
         XCTAssertEqual(look.size.x, 250, accuracy: 1)
     }
 
+    func testAFullPeelWaitsForRelease() {
+        var peel = peel()
+        let drag = Peel.Point(-450, -650)
+        peel.drag = drag
+        run(&peel, 1)
+        XCTAssertEqual(peel.progress, 1)
+        XCTAssertFalse(peel.isOff)
+
+        peel.letGo(predicted: drag)
+        run(&peel, 3)
+        XCTAssertTrue(peel.isSettled)
+    }
+
+    func testAssistedPeelFinishesWithoutADrag() {
+        var peel = peel()
+        peel.pullOff()
+        run(&peel, 3)
+        XCTAssertTrue(peel.isSettled)
+    }
+
     func testItPeelsFromAnySide() {
-        for drag in [Peel.Point(200, 0), .init(0, 330), .init(-200, 0), .init(120, 250)] {
+        for drag in [Peel.Point(200, 0), .init(0, 330), .init(-200, 0), -Peel.restPull * 300] {
             var peel = peel()
             peel.drag = drag
             run(&peel, 0.4)

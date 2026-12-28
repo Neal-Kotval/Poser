@@ -187,6 +187,7 @@ actor StickerRenderer {
     fileprivate static let shared = StickerRenderer()
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let cache = NSCache<UIImage, Entry>()
+    private let shots = NSCache<NSURL, Entry>()
     private var running: [URL: Task<Sticker?, Never>] = [:]
 
     private final class Entry {
@@ -197,13 +198,31 @@ actor StickerRenderer {
     private init() {
         cache.totalCostLimit = 96 * 1024 * 1024
         cache.countLimit = 64
+        shots.totalCostLimit = 48 * 1024 * 1024
+        shots.countLimit = 64
     }
 
     static func sticker(from image: UIImage) async -> UIImage? {
         await shared.render(image)?.image
     }
 
-    static func cutout(from image: UIImage) async -> Sticker? { await shared.render(image) }
+    static func cutout(at url: URL) async -> Sticker? { await shared.renderShot(at: url) }
+
+    private func renderShot(at url: URL) async -> Sticker? {
+        guard !Task.isCancelled else { return nil }
+        if let entry = shots.object(forKey: url as NSURL) { return entry.sticker }
+        if let task = running[url] { return await task.value }
+        let task = Task { () -> Sticker? in
+            guard let photo = UIImage(contentsOfFile: url.path) else { return nil }
+            return await cutout(photo, preferForeground: true)
+        }
+        running[url] = task
+        let sticker = await task.value
+        running[url] = nil
+        let cost = sticker?.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        shots.setObject(Entry(sticker), forKey: url as NSURL, cost: cost)
+        return sticker
+    }
 
     fileprivate func render(_ image: UIImage) async -> Sticker? {
         guard !Task.isCancelled else { return nil }
@@ -226,9 +245,9 @@ actor StickerRenderer {
         return sticker
     }
 
-    private func cutout(_ preview: UIImage) async -> Sticker? {
+    private func cutout(_ preview: UIImage, preferForeground: Bool = false) async -> Sticker? {
         guard let input = preview.uprightCIImage,
-              let result = await StickerCutout.make(from: input, limit: 1200, context: context) else { return nil }
+              let result = await StickerCutout.make(from: input, limit: 1200, context: context, preferForeground: preferForeground) else { return nil }
         return Sticker(image: UIImage(cgImage: result.image), frame: result.frame, source: result.photo.extent.size)
     }
 }
@@ -236,6 +255,7 @@ actor StickerRenderer {
 struct StickerView: View {
     let image: UIImage
     var asset: ReferenceAsset?
+    var shotURL: URL?
     @State private var made: UIImage?
     @State private var loaded: UIImage?
 
@@ -254,7 +274,9 @@ struct StickerView: View {
             guard asset == nil, loaded !== image else { return }
             made = nil
             let known = ImportedStickers.sticker(for: image) != nil
-            let result = await StickerRenderer.sticker(from: image)
+            let result: UIImage?
+            if let shotURL { result = await StickerRenderer.cutout(at: shotURL)?.image }
+            else { result = await StickerRenderer.sticker(from: image) }
             guard !Task.isCancelled else { return }
             withAnimation(known ? nil : .easeOut(duration: 0.16)) { made = result }
             loaded = image
