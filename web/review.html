@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="robots" content="noindex">
+<title>Poser review</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#e7e7e9, #2e2e30); --soft: light-dark(#66666b, #a3a3a8); --tile: light-dark(#f2f2f3, #222224); --red: light-dark(#d92d3a, #ff7f86); }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { font: 16px/1.4 system-ui; max-width: 900px; margin: 0 auto; padding: 24px 20px 80px; background: light-dark(#fff, #121213); }
+  h1 { font-size: 30px; margin: 0; } h2 { font-size: 21px; margin: 36px 0 4px; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  article { display: flex; gap: 20px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+  img { width: 240px; max-height: 340px; object-fit: contain; border-radius: 16px; background: var(--tile); align-self: flex-start; }
+  article > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  p { margin: 4px 0; } .soft { color: var(--soft); } .late { color: var(--red); font-weight: 600; }
+  button, select, input { font: inherit; min-height: 44px; border: 0; border-radius: 22px; padding: 0 18px; background: var(--tile); color: inherit; }
+  button { cursor: pointer; font-weight: 600; } button.main { background: #2f4dff; color: #fff; } button.red { color: var(--red); } button:disabled { opacity: .5; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  form { display: grid; gap: 12px; max-width: 340px; margin-top: 24px; } input { border-radius: 14px; }
+  @media (max-width: 600px) { article { flex-direction: column; } img { width: 100%; } }
+</style>
+<header><h1>Poser review</h1><button id="out" hidden>Log out</button></header>
+<p id="note" class="late" role="alert"></p>
+<form id="login" hidden>
+  <label>Email<br><input name="email" type="email" autocomplete="username" required></label>
+  <label>Password<br><input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="main">Log in</button>
+</form>
+<main id="lists" hidden>
+  <h2>Reports</h2><div id="reports"></div>
+  <h2>Waiting for a check</h2><div id="waiting"></div>
+</main>
+<script type="module">
+  const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+  const sdk = "https://www.gstatic.com/firebasejs/12.6.0/firebase-";
+  const [{ initializeApp }, auth, db] = await Promise.all(["app", "auth", "firestore"].map(name => import(`${sdk}${name}.js`)));
+  const app = initializeApp(await (await fetch("/__/firebase/init.json")).json());
+  const session = auth.getAuth(app), store = db.getFirestore(app);
+  if (local) {
+    auth.connectAuthEmulator(session, "http://127.0.0.1:9099", { disableWarnings: true });
+    db.connectFirestoreEmulator(store, "127.0.0.1", 8080);
+  }
+
+  const $ = id => document.getElementById(id), at = (name, id) => db.doc(store, name, id);
+  const places = { cafe: "Café", street: "Street", stairs: "Steps", grass: "Grass", water: "Water" };
+  const reasons = { inPhoto: "I’m in this photo", myPhoto: "It’s a photo I took", minor: "Someone looks under 18", sexual: "Nudity or something sexual", hate: "Hate, violence or bullying", other: "Something else" };
+  const refusals = ["Someone behind you can be recognized", "Someone in it looks under 18", "It looks like someone else’s photo", "It doesn’t follow the community rules", "The pose is hard to see"];
+
+  // Everything people wrote goes in as text, never as HTML.
+  const make = (tag, text, props = {}) => Object.assign(document.createElement(tag), text == null ? {} : { textContent: text }, props);
+  const urls = [];
+  let watching = [];
+
+  function fail(error) { $("note").textContent = error?.message ?? String(error); }
+
+  function action(title, look, work) {
+    const button = make("button", title, { className: look });
+    button.onclick = async () => {
+      const all = button.closest("article").querySelectorAll("button, select");
+      $("note").textContent = "";
+      all.forEach(item => item.disabled = true);
+      try { await work(); } catch (error) { fail(error); } finally { all.forEach(item => item.disabled = false); }
+    };
+    return button;
+  }
+
+  async function picture(id) {
+    const photo = (await db.getDoc(at("photos", id))).data()?.jpeg;
+    if (!photo) return make("p", "The photo is gone.", { className: "soft" });
+    const url = URL.createObjectURL(new Blob([photo.toUint8Array()], { type: "image/jpeg" }));
+    urls.push(url);
+    return make("img", null, { src: url, alt: "The shared photo" });
+  }
+
+  const deleteAll = (batch, id) => ["poses", "photos", "submissions"].forEach(name => batch.delete(at(name, id)));
+  const ban = (batch, uid) => batch.set(at("bans", uid), { by: session.currentUser.uid, at: db.serverTimestamp() });
+  const close = (batch, id, decision) => batch.update(at("reports", id), { status: "closed", decision, closedBy: session.currentUser.uid, closedAt: db.serverTimestamp() });
+
+  async function submissionCard(entry) {
+    const id = entry.id, data = entry.data(), card = make("article"), side = make("div");
+    const copy = (await db.getDoc(at("removed", data.fingerprint))).exists();
+    side.append(make("p", places[data.place]), make("p", `${data.username ? "@" + data.username : "No name shown"}, sent ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
+    if (copy) side.append(make("p", "The same photo was taken down before.", { className: "late" }));
+    const reason = make("select", null, { ariaLabel: "Why it isn’t added" });
+    refusals.forEach(text => reason.append(make("option", text)));
+    const decided = { decidedBy: session.currentUser.uid, decidedAt: db.serverTimestamp() };
+    const row = make("div", null, { className: "actions" });
+    row.append(
+      action("Add to Poses", "main", () => db.runTransaction(store, async change => {
+        // Read again, because the username or the whole submission may have changed since.
+        const now = (await change.get(at("submissions", id))).data();
+        if (now?.status !== "waiting") throw new Error("This one was already decided or taken back.");
+        change.set(at("poses", id), { author: now.author, username: now.username, place: now.place, hidden: false, createdAt: db.serverTimestamp() });
+        change.update(at("submissions", id), { status: "live", ...decided });
+      })),
+      reason,
+      action("Don’t add", "", () => db.updateDoc(at("submissions", id), { status: "rejected", reason: reason.value, ...decided })),
+      action("Delete and ban", "red", async () => {
+        if (!confirm("Delete this photo and stop this person from sharing?")) return;
+        const batch = db.writeBatch(store);
+        deleteAll(batch, id); ban(batch, data.uid);
+        batch.set(at("removed", data.fingerprint), { at: db.serverTimestamp() });
+        await batch.commit();
+      }));
+    side.append(row);
+    card.append(await picture(id), side);
+    return card;
+  }
+
+  async function reportCard(entry) {
+    const data = entry.data(), card = make("article"), side = make("div");
+    const due = data.createdAt.toMillis() + 48 * 3600e3, hours = Math.floor((due - Date.now()) / 3600e3);
+    const sent = data.pose ? (await db.getDoc(at("submissions", data.pose))).data() : null;
+    side.append(make("p", `${reasons[data.reason]}${data.intimate ? " (nude or sexual)" : ""}`, { style: "font-weight:600" }),
+      make("p", hours < 0 ? "More than 48 hours old" : `${hours} hours left to decide`, { className: hours < 24 || data.intimate ? "late" : "soft" }),
+      make("p", `Report ${entry.id}, sent ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
+    if (sent) side.append(make("p", `Shared by ${sent.username ? "@" + sent.username : "someone without a name"}. ${sent.status === "hidden" ? "Hidden for now" : "Still in Poses"}`));
+    if (data.name) side.append(make("p", `${data.name}${data.forSomeoneElse ? ", for someone else" : ""}`));
+    if (data.email) side.append(make("a", data.email, { href: `mailto:${encodeURIComponent(data.email)}?subject=${encodeURIComponent("Poser report " + entry.id)}` }));
+    if (data.details) side.append(make("p", data.details));
+
+    const row = make("div", null, { className: "actions" });
+    const takeDown = async banning => {
+      if (!confirm(banning ? "Delete this photo and any copies, and stop this person from sharing?" : "Delete this photo and any copies?")) return;
+      const copies = await db.getDocs(db.query(db.collection(store, "submissions"), db.where("fingerprint", "==", sent.fingerprint)));
+      const batch = db.writeBatch(store);
+      copies.forEach(copy => deleteAll(batch, copy.id));
+      batch.set(at("removed", sent.fingerprint), { at: db.serverTimestamp() });
+      if (banning) ban(batch, sent.uid);
+      close(batch, entry.id, banning ? "removed and banned" : "removed");
+      await batch.commit();
+    };
+    if (sent) row.append(action("Delete photo", "red", () => takeDown(false)), action("Delete and ban", "red", () => takeDown(true)));
+    row.append(action(sent?.status === "hidden" ? "Put it back" : "Close report", "", async () => {
+      const batch = db.writeBatch(store);
+      if (sent?.status === "hidden") {
+        batch.update(at("poses", data.pose), { hidden: false });
+        batch.update(at("submissions", data.pose), { status: "live" });
+      }
+      close(batch, entry.id, "kept");
+      await batch.commit();
+    }));
+    side.append(row);
+    if (data.pose) card.append(await picture(data.pose));
+    card.append(side);
+    return card;
+  }
+
+  function list(id, query, card, empty) {
+    let turn = 0;
+    return db.onSnapshot(query, { includeMetadataChanges: true }, async found => {
+      // A decision only leaves the page once it is really saved.
+      if (found.metadata.hasPendingWrites) return;
+      const mine = ++turn;
+      try {
+        const cards = await Promise.all(found.docs.sort((a, b) => a.data().createdAt - b.data().createdAt).map(card));
+        if (mine === turn) $(id).replaceChildren(...(cards.length ? cards : [make("p", empty, { className: "soft" })]));
+      } catch (error) { fail(error); }
+    }, fail);
+  }
+
+  auth.onAuthStateChanged(session, async user => {
+    watching.forEach(stop => stop());
+    watching = [];
+    urls.splice(0).forEach(URL.revokeObjectURL);
+    const allowed = user && (await db.getDoc(at("reviewers", user.uid)).catch(() => null))?.exists();
+    $("login").hidden = !!user; $("out").hidden = !user; $("lists").hidden = !allowed;
+    $("note").textContent = user && !allowed ? `This account can’t review. Its ID is ${user.uid}.` : "";
+    if (!allowed) return;
+    const open = (name, status) => db.query(db.collection(store, name), db.where("status", "==", status));
+    watching = [list("reports", open("reports", "open"), reportCard, "No open reports."), list("waiting", open("submissions", "waiting"), submissionCard, "Nothing to check.")];
+  });
+  $("out").onclick = () => auth.signOut(session);
+  $("login").onsubmit = event => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    $("note").textContent = "";
+    auth.signInWithEmailAndPassword(session, form.get("email"), form.get("password")).catch(() => fail("That email and password don’t match."));
+  };
+</script>
+</html>

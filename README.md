@@ -2,9 +2,16 @@
 
 An iPhone camera that helps you recreate a photo you like. Pick a reference (or scan where you are to find one that fits), then follow live arrows until your friend, the pose, and the framing line up.
 
-Photos and coaching stay on the phone. Saved photos, shots and the profile use iOS file protection, so they can't be read while the phone is locked. Only optional accounts go online, through Firebase.
+Photos and coaching stay on the phone, except poses someone chooses to share. Saved photos, shots and the profile use iOS file protection, so they can't be read while the phone is locked. Only optional accounts and shared poses go online, through Firebase.
 
 **Accounts:** optional, and connected to the Firebase project `poser-d7d98` by `Poser/FirebaseAccounts.swift`. Email, password and usernames work. The Apple and Google buttons are greyed out until those methods are turned on in Firebase and added to `FirebaseAccounts`. Each account has its own shots, saved poses, stickers and profile on the phone, in `Documents/Accounts`, and logging out hides them (`Poser/Belongings.swift`). They are not uploaded. Usernames are kept in Firestore; after changing `firestore.rules`, run `firebase deploy --only firestore --project poser-d7d98`.
+
+**Shared poses:** people can add one of their shots to Poses. It is off until `config/sharing` in Firestore has `on` set to `true` and a `contact` email, and turning it off hides everything about it right away. Nothing is public until a reviewer adds it on `web/review.html`. The app side is `Poser/Sharing.swift`, `Poser/FirebaseSharing.swift` and `Poser/SharingView.swift`, and `firestore.rules` decides who can do what.
+
+- **Set it up:** add a web app to the Firebase project, then run `firebase deploy --only firestore,hosting --project poser-d7d98`. To let someone review, add a document to `reviewers` named after their account ID, which the review page shows after they log in.
+- **Deploy the rules before a build that has sharing in it,** or deleting an account will fail.
+- **Try it without the real server:** `firebase emulators:start --project poser-d7d98` and the debug launch argument `-PoserLocalServer`, or `-PoserDemoAccounts` for a stand-in that adds a pose by itself after a few seconds.
+- **Test the rules:** `firebase emulators:exec --only firestore --project demo-poser "python3 -m unittest Tests/test_firestore_rules.py"`
 
 ## How it works
 

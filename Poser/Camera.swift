@@ -476,6 +476,7 @@ struct ShootView: View {
     @EnvironmentObject private var shoots: ShootStore
     @EnvironmentObject private var inspiration: InspirationStore
     @EnvironmentObject private var likes: ReferenceLikeStore
+    @EnvironmentObject private var sharing: SharingStore
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -642,7 +643,13 @@ struct ShootView: View {
         }
         .sheet(isPresented: $showSwap) { swapSheet }
         .fullScreenCover(isPresented: $showReference) {
-            if let pose { PoseReferenceView(image: pose.image).preferredColorScheme(.dark) }
+            if let pose {
+                PoseReferenceView(image: pose.image, shared: sharing.pose(pose.id)) { choice in
+                    showReference = false
+                    select(choice)
+                }
+                .preferredColorScheme(.dark)
+            }
         }
         .fullScreenCover(item: $review) { take in
             ShotReviewView(shotID: take.id, fromCamera: true, onShoot: { choice in
@@ -845,9 +852,9 @@ struct ShootView: View {
         HStack(alignment: .top) {
             roundButton("close", label: showsScene ? "Close scan" : "Close camera", action: close)
                 .disabled(isBusy)
-            if let pose, let asset = ReferenceCatalog.asset(id: pose.id) {
-                let saved = likes.isLiked(asset.assetName)
-                roundButton(saved ? "bookmark-on" : "bookmark", label: saved ? "Remove from Saved" : "Save pose") { likes.toggle(asset.assetName) }
+            if let pose, let name = ReferenceCatalog.asset(id: pose.id)?.assetName ?? sharing.pose(pose.id)?.id.uuidString {
+                let saved = likes.isLiked(name)
+                roundButton(saved ? "bookmark-on" : "bookmark", label: saved ? "Remove from Saved" : "Save pose") { likes.toggle(name) }
                     .sensoryFeedback(.selection, trigger: saved)
                     .padding(.leading, 4)
             }
@@ -858,14 +865,22 @@ struct ShootView: View {
             }
             Spacer()
             if let pose {
+                let username = sharing.pose(pose.id)?.username
                 Button { showReference = true } label: {
-                    StickerView(image: pose.image, asset: ReferenceCatalog.asset(id: pose.id)).id(pose.id)
-                        .frame(width: 84, height: 126)
-                        .rotationEffect(.degrees(4))
-                        .contentShape(.rect)
+                    VStack(spacing: 4) {
+                        StickerView(image: pose.image, asset: ReferenceCatalog.asset(id: pose.id)).id(pose.id)
+                            .frame(width: 84, height: 126)
+                            .rotationEffect(.degrees(4))
+                        if let username {
+                            Text("@\(username)").font(.poser(13, .semibold)).lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: 104)
+                                .shadow(color: .black.opacity(0.7), radius: 1.5, y: 1)
+                        }
+                    }
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.poser)
-                .accessibilityLabel("See reference photo")
+                .accessibilityLabel(username.map { "See @\($0)’s photo" } ?? "See reference photo")
                 .opacity(waiting ? 0 : 1)
             } else if showsScene, !isScanning {
                 roundButton("again", label: "Scan again", action: scanAgain)
@@ -1285,8 +1300,9 @@ enum PhotoLibrarySaver {
         add({ PHAssetChangeRequest.creationRequestForAsset(from: image) }, completion: completion)
     }
 
-    static func save(_ file: URL, completion: @escaping (Bool) -> Void) {
-        add({ PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: file) }, completion: completion)
+    /// Keeps the file as it is, so a sticker stays see-through.
+    static func save(_ data: Data, completion: @escaping (Bool) -> Void) {
+        add({ PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil) }, completion: completion)
     }
 
     private static func add(_ request: @escaping () -> Void, completion: @escaping (Bool) -> Void) {

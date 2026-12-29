@@ -229,6 +229,7 @@ actor StickerRenderer {
     }
 
     static func cutout(at url: URL) async -> Sticker? { await shared.renderShot(at: url) }
+    static func cutout(from image: UIImage) async -> Sticker? { await shared.render(image) }
 
     private func renderShot(at url: URL) async -> Sticker? {
         guard !Task.isCancelled else { return nil }
@@ -529,7 +530,7 @@ struct PopoutCard: View {
         GeometryReader { geometry in
             let card = geometry.size
             if let sticker = asset?.sticker ?? made ?? ImportedStickers.sticker(for: image) {
-                popout(sticker, in: card).transition(.opacity)
+                Popout(photo: sharp ?? asset?.cachedFeedImage ?? image, sticker: sticker, card: card).transition(.opacity)
             } else {
                 Image(uiImage: sharp ?? asset?.cachedFeedImage ?? image).resizable().scaledToFill()
                     .frame(width: card.width, height: card.height)
@@ -594,14 +595,19 @@ struct PopoutCard: View {
         let y = max(card.height - source.height * scale, feet, -card.height * 0.18 - person.minY * scale)
         return (scale, x, y)
     }
+}
 
-    /// The head rises 16% above the card and the feet stop just inside it.
-    private func popout(_ sticker: Sticker, in card: CGSize) -> some View {
-        let (scale, x, y) = Self.placement(sticker, in: card)
-        let photo = CGSize(width: sticker.source.width * scale, height: sticker.source.height * scale)
-        let reach = Self.reach(sticker, in: card)
-        return Image(uiImage: sharp ?? asset?.cachedFeedImage ?? image).resizable()
-            .frame(width: photo.width, height: photo.height)
+/// The head rises 16% above the card and the feet stop just inside it.
+struct Popout: View {
+    let photo: UIImage
+    let sticker: Sticker
+    let card: CGSize
+
+    var body: some View {
+        let (scale, x, y) = PopoutCard.placement(sticker, in: card)
+        let reach = PopoutCard.reach(sticker, in: card)
+        Image(uiImage: photo).resizable()
+            .frame(width: sticker.source.width * scale, height: sticker.source.height * scale)
             .offset(x: x, y: y)
             .frame(width: card.width, height: card.height, alignment: .topLeading)
             .clipShape(RoundedRectangle(cornerRadius: 20))
@@ -617,5 +623,28 @@ struct PopoutCard: View {
                             .position(x: reach.midX, y: reach.midY)
                     }
             }
+    }
+}
+
+/// The pigeon poses on the word.
+struct PoserLogo: View {
+    /// How tall the word is. The pigeon stands above that.
+    let height: CGFloat
+    /// Off where another pigeon already stands on the word.
+    var pigeon = true
+
+    var body: some View {
+        Image("logo").resizable().renderingMode(.template)
+            .frame(width: height * 2556 / 730, height: height)
+            .overlay(alignment: .topLeading) {
+                if pigeon {
+                    Image("pose").resizable().interpolation(.high)
+                        .frame(width: height * 0.867, height: height * 1.096)
+                        .offset(x: height * 1.37, y: height * -0.751)
+                }
+            }
+            .padding(.top, pigeon ? height * 0.751 : 0)
+            .accessibilityElement()
+            .accessibilityLabel("Poser")
     }
 }

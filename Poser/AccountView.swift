@@ -550,7 +550,7 @@ private struct PasswordMeter: View {
     }
 }
 
-private struct LabeledField<Content: View>: View {
+struct LabeledField<Content: View>: View {
     let title: String
     let content: Content
 
@@ -584,7 +584,7 @@ private struct AccountHeading: View {
     }
 }
 
-private struct AccountProblem: View {
+struct AccountProblem: View {
     let text: String?
 
     var body: some View {
@@ -611,6 +611,7 @@ struct BusyAction: View {
 
 struct AccountSettings: View {
     @EnvironmentObject private var accounts: AccountStore
+    @EnvironmentObject private var sharing: SharingStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirming = false
     @State private var busy = false
@@ -632,7 +633,7 @@ struct AccountSettings: View {
                             if busy { ProgressView() }
                         }
                     }
-                    Text("Your shots, saved poses and stickers stay on this phone if you delete your account.")
+                    Text("Your shots, saved poses and stickers stay on this phone if you delete your account.\(sharing.submissions.isEmpty ? "" : " Poses you shared are removed for everyone.")")
                         .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
                         .padding(.top, 10)
                 }

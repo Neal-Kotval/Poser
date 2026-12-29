@@ -377,7 +377,7 @@ struct ShotReviewView: View {
     @State private var beforeDelete: UUID?
     @State private var phaseError: String?
     @State private var showingReference = false
-    @State private var sharing = false
+    @State private var sharedTake: SharedTake?
     @State private var peeling: CompletedShot?
     @State private var pulled: PulledSticker?
     @State private var paging = false
@@ -392,6 +392,16 @@ struct ShotReviewView: View {
     @State private var footer: CGFloat = 264
 
     private enum ReviewSurface { case take, grid }
+
+    private struct SharedTake: Identifiable {
+        let shot: CompletedShot
+        let photo: UIImage
+        let url: URL
+        let exportURL: URL
+        let pose: UIImage?
+        var id: UUID { shot.id }
+    }
+
     /// Photos stay plain until someone asks to peel one.
     private enum Lift { case preparing, ready, failed }
 
@@ -445,10 +455,9 @@ struct ShotReviewView: View {
         .onChange(of: currentPose?.best.id) { _, cover in if let cover { onShow(cover) } }
         .onChange(of: active) { lift = nil }
         .onDisappear { if !deleted.isEmpty { store.finishDeletion() } }
-        .sheet(isPresented: $sharing) {
-            if let shot = currentShot, let photo = store.photo(for: shot) {
-                ShotSharePreview(photo: photo, url: store.photoURL(for: shot), exportURL: store.exportURL(for: shot))
-            }
+        // Logging in from here can put this day's shots away.
+        .sheet(item: $sharedTake, onDismiss: { if currentOuting == nil { onClose() } }) { take in
+            ShotSharePreview(photo: take.photo, url: take.url, exportURL: take.exportURL, pose: take.pose, reference: take.shot.referenceID)
         }
         .fullScreenCover(isPresented: $showingReference) {
             if let shot = currentShot, let image = store.reference(for: shot) { PoseReferenceView(image: image) }
@@ -523,7 +532,7 @@ struct ShotReviewView: View {
                                 .sensoryFeedback(.impact(weight: .light), trigger: shot.isBest) { _, now in now == true }
                                 .accessibilityLabel(shot.isBest == true ? "Undo best take" : "Pick as best")
                             }
-                            ReviewCircle("Share take", symbol: "share", size: 54) { sharing = true }
+                            ReviewCircle("Share take", symbol: "share", size: 54) { share(shot) }
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
@@ -539,6 +548,12 @@ struct ShotReviewView: View {
         }
         .background(Color.poserPage.ignoresSafeArea())
         .sensoryFeedback(.selection, trigger: active)
+    }
+
+    private func share(_ shot: CompletedShot) {
+        guard let photo = store.photo(for: shot) else { return }
+        sharedTake = SharedTake(shot: shot, photo: photo, url: store.photoURL(for: shot), exportURL: store.exportURL(for: shot),
+                               pose: store.reference(for: shot))
     }
 
     private func photoHeight(_ screen: CGFloat) -> CGFloat { max(245, screen - footer) }
@@ -1115,6 +1130,9 @@ struct PickedMark: View {
 
 struct PoseReferenceView: View {
     let image: UIImage
+    /// Kept from when it opened, because reporting it takes the pose away while the report is still open.
+    @State var shared: SharedPose?
+    var onPick: (PoseChoice) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1126,6 +1144,9 @@ struct PoseReferenceView: View {
                     .padding(.leading, 16)
                     .padding(.top, 9)
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let shared { SharedPoseBar(pose: shared, onPick: onPick) }
+            }
             .background(Color.poserPage.ignoresSafeArea())
     }
 }
@@ -1135,80 +1156,6 @@ struct ShareImage: Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .png) { value in value.data }
-    }
-}
-
-private struct SharePhoto: Transferable {
-    let data: Data
-
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .jpeg) { value in value.data }
-    }
-}
-
-struct ShotSharePreview: View {
-    let photo: UIImage
-    let url: URL
-    let exportURL: URL
-    @Environment(\.dynamicTypeSize) private var textSize
-    @State private var sticker: UIImage?
-    @State private var photoData: Data?
-    @State private var stickerData: Data?
-    @State private var loaded = false
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                Text("Share").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
-                HStack(spacing: 14) {
-                    CroppedShot(image: photo)
-                        .frame(width: 150, height: 224)
-                        .clipShape(RoundedRectangle(cornerRadius: 20))
-                        .frame(maxWidth: .infinity)
-                    if let sticker {
-                        StickerArt(image: sticker).scaledToFit()
-                            .stickerShadow()
-                            .frame(height: 224)
-                            .frame(maxWidth: .infinity)
-                    } else if !loaded {
-                        ProgressView().frame(maxWidth: .infinity).accessibilityLabel("Preparing sticker")
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(sticker == nil ? "Photo preview" : "Photo and sticker preview")
-                if let photoData {
-                    let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
-                    layout {
-                        ShareLink(item: SharePhoto(data: photoData), preview: SharePreview("Photo", image: Image(uiImage: photo))) {
-                            FilledActionLabel(title: "Share photo")
-                        }
-                        .buttonStyle(.poser)
-                        if let sticker, let stickerData {
-                            ShareImageButton(title: "Share sticker", data: stickerData, image: sticker)
-                        }
-                    }
-                }
-                SaveButton(file: exportURL, title: "Save photo to Photos")
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 34)
-            .frame(maxWidth: 540)
-            .frame(maxWidth: .infinity)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .foregroundStyle(Color.poserInk)
-        .presentationBackground(Color.poserSheet)
-        .presentationCornerRadius(36)
-        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(440)])
-        .presentationDragIndicator(.visible)
-        .task {
-            let file = exportURL
-            photoData = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: file) }.value
-            sticker = await StickerRenderer.cutout(at: url)?.image
-            guard !Task.isCancelled else { return }
-            stickerData = sticker?.pngData()
-            loaded = true
-        }
     }
 }
 
@@ -1226,23 +1173,24 @@ struct ShareImageButton: View {
 }
 
 struct SaveButton: View {
-    let file: URL
+    let data: Data?
     let title: String
     @State private var saving = false
     @State private var notice: String?
 
     var body: some View {
         Button {
+            guard let data else { return }
             saving = true
             let finish: (Bool) -> Void = { success in
                 saving = false
                 notice = success ? "Saved to Photos" : "Couldn’t save to Photos. Your shot is still in Poser."
             }
-            PhotoLibrarySaver.save(file, completion: finish)
+            PhotoLibrarySaver.save(data, completion: finish)
         } label: {
             Text(saving ? "Saving…" : title).font(.poser(17, .semibold)).frame(minHeight: 44)
         }
-        .disabled(saving)
+        .disabled(saving || data == nil)
         .foregroundStyle(Color.poserLink)
         .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK") { notice = nil }
@@ -1528,6 +1476,7 @@ private struct PoserSettings: View {
     @EnvironmentObject private var inspiration: InspirationStore
     @EnvironmentObject private var likes: ReferenceLikeStore
     @EnvironmentObject private var accounts: AccountStore
+    @EnvironmentObject private var sharing: SharingStore
     @AppStorage("poser.appearance") private var appearance = "system"
     @AppStorage("poser.autoSave") private var autoSave = false
     @AppStorage("poser.recentSearches") private var recent = Data()
@@ -1595,6 +1544,7 @@ private struct PoserSettings: View {
                     .padding(.top, 10)
 
                 heading("Help").padding(.top, 22)
+                if sharing.on { NavigationLink { SafetySettings() } label: { SettingsLink("Privacy and safety") } }
                 NavigationLink {
                     SettingsText(title: "How Poser works",
                                  text: "Pick a pose or scan a place for ideas. Line up the photo with the pose you chose, then take as many shots as you like. In Shots, pick a best take for each pose, then peel the sticker off it and put it anywhere on your page.")
@@ -1604,7 +1554,7 @@ private struct PoserSettings: View {
                 }
                 NavigationLink {
                     SettingsText(title: "Privacy policy",
-                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. Making one doesn’t upload your photos. Each account has its own shots, saved poses, stickers and profile on this phone, hidden while it’s logged out. Delete everything only removes what you can see, so log in to an account first to remove its photos. You can delete your account in Settings, and its photos stay on this phone." : "")")
+                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. Making one doesn’t upload your photos. Each account has its own shots, saved poses, stickers and profile on this phone, hidden while it’s logged out. Delete everything only removes what you can see, so log in to an account first to remove its photos. You can delete your account in Settings, and its photos stay on this phone." : "")\(sharing.on ? " Photos you add to Poses are stored there too, without where they were taken, and shown to everyone once a person has checked them. You can remove them any time, and deleting your account removes them all. If you report a photo, we keep what you write so we can handle it." : "")")
                 } label: { SettingsLink("Privacy policy") }
 
                 VStack(spacing: 2) {

@@ -14,11 +14,26 @@ import FirebaseFirestore
 
     /// Nil when the app was built without its Firebase settings file.
     convenience init?() {
-        if FirebaseApp.app() == nil {
-            guard Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") != nil else { return nil }
-            FirebaseApp.configure()
-        }
+        guard Self.connect() else { return nil }
         self.init(auth: .auth(), database: .firestore())
+    }
+
+    static func connect() -> Bool {
+        guard FirebaseApp.app() == nil else { return true }
+        guard Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") != nil else { return false }
+        FirebaseApp.configure()
+        #if DEBUG
+        // Uses the copy from `firebase emulators:start` instead of the real one.
+        if ProcessInfo.processInfo.arguments.contains("-PoserLocalServer") {
+            Auth.auth().useEmulator(withHost: "127.0.0.1", port: 9099)
+            let settings = FirestoreSettings()
+            settings.host = "127.0.0.1:8080"
+            settings.isSSLEnabled = false
+            settings.cacheSettings = MemoryCacheSettings()
+            Firestore.firestore().settings = settings
+        }
+        #endif
+        return true
     }
 
     init(auth: Auth, database: Firestore, defaults: UserDefaults = .standard) {
@@ -94,6 +109,7 @@ import FirebaseFirestore
         // Firebase refuses to delete an account five minutes after logging in. Check first, so the username isn't given up for nothing.
         guard let entered = user.metadata.lastSignInDate, entered.timeIntervalSinceNow > -240 else { throw AccountError.needsFreshLogin }
         try await reporting {
+            try await FirebaseSharing(auth: auth, database: database).removeEverything()
             if username(of: user) != nil { try await move(user, to: nil) }
             try await user.delete()
             remember(nil, for: user)
@@ -156,6 +172,7 @@ import FirebaseFirestore
 
     nonisolated static func translate(_ error: Error) -> AccountError {
         if let error = error as? AccountError { return error }
+        if let error = error as? SharingError { return error == .offline ? .offline : .unknown }
         let error = error as NSError
         switch error.domain {
         case takenDomain: return .usernameTaken
