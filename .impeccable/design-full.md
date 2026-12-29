@@ -165,6 +165,13 @@ Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead 
 ## Sharing
 A take offers "Share photo" and "Share sticker", each with a preview, and "Save photo to Photos". If the sticker can not be cut out, only the photo is offered. If saving to Photos fails, say the shot is still in Poser.
 
+### Adding to Poses
+Not built. See `docs/share-mockup.png`.
+- **Start:** an "Add to Poses" row under the share buttons, only for photos taken in Poser. The rules show once, before the first share.
+- **Adults only:** the person sharing and everyone in the photo. Every photo is checked by a person before it shows.
+- **Card:** the same as every other pose. The username shows on hold, never under the card. No likes, comments, followers or counts.
+- **Report:** in the hold menu, no account needed. "I'm in this photo" comes first and hides the photo from everyone right away while it is checked.
+
 ## Not decided yet
 - How close a body has to be to count as matched. Bodies differ from the reference, so test on a phone.
 - Whether the tab bar uses native Liquid Glass.
