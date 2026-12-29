@@ -612,7 +612,7 @@ struct StickerSource: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
                         ForEach(shots) { shot in
                             Button { onPick(shot) } label: {
-                                ShotPicture(shot: shot, wide: false)
+                                ShotPicture(shot: shot)
                                     .aspectRatio(ShotRows.aspect(3), contentMode: .fit)
                                     .clipped()
                                     .contentShape(Rectangle())

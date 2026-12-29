@@ -9,46 +9,101 @@ struct ShotsView: View {
     let transition: Namespace.ID
     let onOpen: (CompletedShot) -> Void
     let onPeel: (CompletedShot) -> Void
+    /// Says whether the takes are gone.
+    let onDelete: (Set<UUID>) -> Bool
     let onProfile: () -> Void
     let onBrowse: () -> Void
 
     @EnvironmentObject private var store: ShootStore
     @EnvironmentObject private var profile: UserProfileStore
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selecting = false
+    @State private var selection: Set<UUID> = []
 
     var body: some View {
         let days = store.outings
-        GeometryReader { geometry in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    HStack {
-                        Text("Shots").font(.poser(34, .bold)).tracking(-0.7)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        Button(action: onProfile) {
-                            ProfileAvatar(profile, size: 46)
-                        }
-                        .buttonStyle(.poser)
-                        .accessibilityLabel("Profile")
-                    }
-                    if days.isEmpty {
-                        emptyShots(width: geometry.size.width)
-                    } else {
-                        // Bigger text needs the whole width for a date.
-                        ForEach(ShotRows.shelves(days, sharing: textSize <= .large) { $0.poses.count }, id: \.[0].id) { days in
-                            shelf(days)
+        VStack(spacing: 0) {
+            header(days)
+            GeometryReader { geometry in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        if days.isEmpty {
+                            emptyShots(width: geometry.size.width)
+                        } else {
+                            // Bigger text needs the whole width for a date.
+                            ForEach(ShotRows.shelves(days, sharing: textSize <= .large) { $0.poses.count }, id: \.[0].id) { days in
+                                shelf(days)
+                            }
                         }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 22)
+                    .frame(maxWidth: 650)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 22)
-                .frame(maxWidth: 650)
-                .frame(maxWidth: .infinity)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !selection.isEmpty {
+                FilledAction("Delete \(takeLabel(selection.count))", fill: .poserDeleteFill) { delete(selection) }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                    .transition(.bar(reduceMotion))
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selection)
         .background(Color.poserPage)
         .foregroundStyle(Color.poserInk)
+    }
+
+    /// Stays put while the photos scroll, so "Cancel" is always in reach.
+    private func header(_ days: [ShotOuting]) -> some View {
+        HStack(spacing: 0) {
+            Text(selecting ? "\(days.flatMap(\.poses).filter { selection.contains($0.best.id) }.count) selected" : "Shots")
+                .font(.poser(34, .bold)).tracking(-0.7)
+                .lineLimit(1).minimumScaleFactor(0.4)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            if !days.isEmpty {
+                TextAction(selecting ? "Cancel" : "Select") {
+                    withAnimation(.poserFade) {
+                        selecting.toggle()
+                        selection = []
+                    }
+                }
+                .lineLimit(1).minimumScaleFactor(0.4)
+                .padding(.trailing, selecting ? 0 : 12)
+            }
+            if !selecting {
+                Button(action: onProfile) {
+                    ProfileAvatar(profile, size: 46)
+                }
+                .buttonStyle(.poser)
+                .accessibilityLabel("Profile")
+            }
+        }
+        .frame(minHeight: 46)
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 650)
+    }
+
+    private func toggle(_ pose: ShotPose) {
+        let takes = Set(pose.takes.map(\.id))
+        withAnimation(reduceMotion ? .poserFade : .poserRise) {
+            if selection.isSuperset(of: takes) { selection.subtract(takes) } else { selection.formUnion(takes) }
+        }
+    }
+
+    private func delete(_ takes: Set<UUID>) {
+        guard onDelete(takes) else { return }
+        withAnimation(.poserFade) {
+            selecting = false
+            selection = []
+        }
     }
 
     private func shelf(_ days: [ShotOuting]) -> some View {
@@ -59,7 +114,8 @@ struct ShotsView: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(Array(day.poses.enumerated()), id: \.element.id) { index, pose in
                     ShotCover(pose: pose, shape: ShotRows.shape(index, of: day.poses.count),
-                              transition: transition, onOpen: onOpen, onPeel: onPeel)
+                              transition: transition, picked: selecting ? selection.contains(pose.best.id) : nil,
+                              onOpen: { selecting ? toggle(pose) : onOpen($0) }, onPeel: onPeel, onDelete: { delete(Set(pose.takes.map(\.id))) })
                         .id(pose.best.id)
                 }
             }
@@ -90,12 +146,11 @@ struct ShotsView: View {
 
 }
 
-/// Lays photos out in blocks. Shots keeps every photo one size, and a day's own grid fills each row from edge to edge.
+/// Lays photos out in blocks where every photo is one size. Shots fits three across, and a day's takes two, so they're easier to compare.
 enum ShotRows {
-    static let across = 3
 
     /// Puts short days next to each other while they fit.
-    static func shelves<Day>(_ days: [Day], sharing: Bool = true, count: (Day) -> Int) -> [[Day]] {
+    static func shelves<Day>(_ days: [Day], sharing: Bool = true, across: Int = 3, count: (Day) -> Int) -> [[Day]] {
         var shelves: [[Day]] = []
         var used = across
         for day in days {
@@ -110,8 +165,8 @@ enum ShotRows {
         return shelves
     }
 
-    /// Where each day's photos go on a shelf. Whole points only, like `frames`.
-    static func shelf(_ days: [Int], width: CGFloat, gap: CGFloat = 2, between: CGFloat = 10) -> [[CGRect]] {
+    /// Where each day's photos go on a shelf. Whole points only. iOS rounds a held photo to whole points, so any other size changes as it lands.
+    static func shelf(_ days: [Int], width: CGFloat, across: Int = 3, gap: CGFloat = 2, between: CGFloat = 10) -> [[CGRect]] {
         let width = width.rounded(.down)
         let column = (width - between * CGFloat(across - 1)) / CGFloat(across)
         let height = (width / CGFloat(across) / aspect(across)).rounded()
@@ -131,7 +186,7 @@ enum ShotRows {
     }
 
     /// Rounds the outside corners of a day, including where its last row stops short.
-    static func shape(_ index: Int, of count: Int) -> UnevenRoundedRectangle {
+    static func shape(_ index: Int, of count: Int, across: Int = 3) -> UnevenRoundedRectangle {
         let endsRow = index % across == across - 1
         return UnevenRoundedRectangle(topLeadingRadius: index == 0 ? 20 : 0,
                                       bottomLeadingRadius: index == (count - 1) / across * across ? 20 : 0,
@@ -139,95 +194,26 @@ enum ShotRows {
                                       topTrailingRadius: index == min(count, across) - 1 ? 20 : 0)
     }
 
-    static func split<Item>(_ items: [Item]) -> [[Item]] {
-        var pairs = items.count == 1 ? 0 : (3 - items.count % 3) % 3
-        var rows: [[Item]] = []
-        var rest = items[...]
-        while !rest.isEmpty {
-            rows.append(Array(rest.prefix(pairs > 0 ? 2 : 3)))
-            rest = rest.dropFirst(pairs > 0 ? 2 : 3)
-            pairs -= 1
-        }
-        return rows
-    }
-
-    /// The best take leads across the full width. Two takes sit side by side instead.
-    static func led<Item>(by lead: Item, _ items: [Item]) -> [[Item]] where Item: Identifiable {
-        items.count < 3 ? split(items) : [[lead]] + split(items.filter { $0.id != lead.id })
-    }
-
-    static func shape(first: Bool, last: Bool, left: Bool, right: Bool) -> UnevenRoundedRectangle {
-        UnevenRoundedRectangle(topLeadingRadius: first && left ? 20 : 0, bottomLeadingRadius: last && left ? 20 : 0,
-                               bottomTrailingRadius: last && right ? 20 : 0, topTrailingRadius: first && right ? 20 : 0)
-    }
-
-    static func aspect(_ count: Int) -> CGFloat { count == 1 ? 1.2 : count == 2 ? 0.8 : 0.76 }
-
-    /// Whole points only. iOS rounds a held photo to whole points, so any other size changes as it lands.
-    static func frames(_ rows: [Int], width: CGFloat, gap: CGFloat = 2) -> [CGRect] {
-        var frames: [CGRect] = []
-        var y: CGFloat = 0
-        for count in rows {
-            let room = width.rounded(.down) - gap * CGFloat(count - 1)
-            let height = (room / CGFloat(count) / aspect(count)).rounded()
-            var x: CGFloat = 0
-            for index in 0..<count {
-                let end = (room * CGFloat(index + 1) / CGFloat(count)).rounded() + gap * CGFloat(index)
-                frames.append(CGRect(x: x, y: y, width: end - x, height: height))
-                x = end + gap
-            }
-            y += height + gap
-        }
-        return frames
-    }
-
-    /// How much of the hidden height goes above the frame, so the person stays in it. When they don't fit, their head does.
-    static func top(person: ClosedRange<CGFloat>, visible: CGFloat) -> CGFloat {
-        guard visible < 1 else { return 0.5 }
-        let height = person.upperBound - person.lowerBound
-        let start = height + 0.1 <= visible ? (person.lowerBound + person.upperBound - visible) / 2 : person.lowerBound - 0.05
-        return min(1, max(0, start / (1 - visible)))
-    }
+    static func aspect(_ across: Int) -> CGFloat { across == 2 ? 0.8 : 0.76 }
 }
 
-/// A pose's line with its takes under it, filling the width.
-private struct DayBlock: Layout {
-    let rows: [Int]
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 362
-        return CGSize(width: width, height: top(subviews, width) + (ShotRows.frames(rows, width: width).last?.maxY ?? 0))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
-        let top = top(subviews, bounds.width)
-        for (photo, frame) in zip(subviews.dropFirst(), ShotRows.frames(rows, width: bounds.width)) {
-            photo.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + top + frame.minY), proposal: ProposedViewSize(frame.size))
-        }
-    }
-
-    private func top(_ subviews: Subviews, _ width: CGFloat) -> CGFloat {
-        subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil)).height.rounded(.up) + 9
-    }
-}
-
-/// Days side by side, each with its name over its photos.
+/// Days side by side, each with its name over its photos. A pose's takes are a shelf of their own.
 private struct DayShelf: Layout {
     let days: [Int]
+    var across = 3
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 362
-        let photos = ShotRows.shelf(days, width: width)
-        return CGSize(width: width, height: top(subviews, photos) + (photos.joined().map(\.maxY).max() ?? 0))
+        let photos = frames(width)
+        return CGSize(width: width, height: top(subviews, photos, width) + (photos.joined().map(\.maxY).max() ?? 0))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let photos = ShotRows.shelf(days, width: bounds.width)
-        let top = top(subviews, photos)
+        let photos = frames(bounds.width)
+        let top = top(subviews, photos, bounds.width)
         var next = 0
         for day in photos {
-            subviews[next].place(at: CGPoint(x: bounds.minX + day[0].minX, y: bounds.minY), proposal: ProposedViewSize(width: room(day), height: nil))
+            subviews[next].place(at: CGPoint(x: bounds.minX + day[0].minX, y: bounds.minY), proposal: ProposedViewSize(width: room(day, bounds.width), height: nil))
             for (index, frame) in day.enumerated() {
                 subviews[next + 1 + index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + top + frame.minY), proposal: ProposedViewSize(frame.size))
             }
@@ -235,13 +221,17 @@ private struct DayShelf: Layout {
         }
     }
 
-    /// A day alone on its shelf can use the whole width for its name.
-    private func room(_ day: [CGRect]) -> CGFloat? { days.count == 1 ? nil : (day.map(\.maxX).max() ?? 0) - day[0].minX }
+    private func frames(_ width: CGFloat) -> [[CGRect]] {
+        ShotRows.shelf(days, width: width, across: across, between: across == 2 ? 2 : 10)
+    }
 
-    private func top(_ subviews: Subviews, _ photos: [[CGRect]]) -> CGFloat {
+    /// A day alone on its shelf can use the whole width for its name.
+    private func room(_ day: [CGRect], _ width: CGFloat) -> CGFloat { days.count == 1 ? width : (day.map(\.maxX).max() ?? 0) - day[0].minX }
+
+    private func top(_ subviews: Subviews, _ photos: [[CGRect]], _ width: CGFloat) -> CGFloat {
         var next = 0, height: CGFloat = 0
         for day in photos {
-            height = max(height, subviews[next].sizeThatFits(ProposedViewSize(width: room(day), height: nil)).height)
+            height = max(height, subviews[next].sizeThatFits(ProposedViewSize(width: room(day, width), height: nil)).height)
             next += day.count + 1
         }
         return height.rounded(.up) + 9
@@ -252,8 +242,11 @@ private struct ShotCover: View {
     let pose: ShotPose
     let shape: UnevenRoundedRectangle
     let transition: Namespace.ID
+    /// Nil when nothing is being picked.
+    let picked: Bool?
     let onOpen: (CompletedShot) -> Void
     let onPeel: (CompletedShot) -> Void
+    let onDelete: () -> Void
 
     @EnvironmentObject private var store: ShootStore
     @State private var hold = CardHold()
@@ -279,17 +272,29 @@ private struct ShotCover: View {
                         .padding(10)
                     }
                 }
+                .overlay(alignment: .topTrailing) { if picked == true { PickedMark().padding(8) } }
                 .clipShape(shape)
+                .overlay { if picked == true { shape.strokeBorder(Color.poserLink, lineWidth: 4) } }
                 .contentShape(Rectangle())
                 .contentShape(.contextMenuPreview, shape)
         }
-        .buttonStyle(PoserPressStyle(onPress: { hold.press(shot.id) }))
+        .buttonStyle(PoserPressStyle(onPress: { if picked == nil { hold.press(shot.id) } }))
         .closesHold($hold)
         .accessibilityLabel(takeLabel(pose.takes.count))
-        .accessibilityHint("Opens takes for this pose")
-        .accessibilityAction(named: Text("Peel sticker")) { onPeel(shot) }
+        .accessibilityHint(picked == nil ? "Opens takes for this pose" : "")
+        .accessibilityAddTraits(picked == true ? .isSelected : [])
+        .accessibilityActions {
+            if picked == nil {
+                Button("Peel sticker") { onPeel(shot) }
+                Button("Delete \(takeLabel(pose.takes.count))", action: onDelete)
+            }
+        }
         .contextMenu {
-            Button("Peel sticker", image: .iconPeel) { onPeel(shot) }
+            if picked == nil {
+                Button("Peel sticker", image: .iconPeel) { onPeel(shot) }
+                Button("Delete \(takeLabel(pose.takes.count))", image: .iconTrash, role: .destructive, action: onDelete)
+                    .tint(Color.poserDelete)
+            }
         }
         .background {
             // Hidden while held, because iOS fades the held photo and these edges would show through.
@@ -312,33 +317,12 @@ private struct ShotCover: View {
 
 struct ShotPicture: View {
     let shot: CompletedShot
-    let wide: Bool
     @EnvironmentObject private var store: ShootStore
-    @State private var top: CGFloat = 0.3
 
     var body: some View {
         let image = store.photoThumbnail(for: shot)
         Color.poserTile
-            .overlay { if let image { CoverPhoto(thumbnail: image, url: store.photoURL(for: shot), top: top) } }
-            .keepsPerson(in: image, wide: wide, top: $top)
-    }
-}
-
-private extension View {
-    /// Moves the crop to the person. Only a wide photo hides enough to lose someone.
-    func keepsPerson(in image: UIImage?, wide: Bool, top: Binding<CGFloat>) -> some View {
-        task(id: wide) {
-            guard wide, let image, let picture = image.cgImage else { return }
-            let visible = image.size.width / ShotRows.aspect(1) / image.size.height
-            let person = await VisionLine.run { () -> CGRect? in
-                let request = VNDetectHumanRectanglesRequest()
-                request.upperBodyOnly = false
-                try? VNImageRequestHandler(cgImage: picture).perform([request])
-                return request.results?.map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
-            }
-            guard let person, !Task.isCancelled else { return }
-            withAnimation(.poserFade) { top.wrappedValue = ShotRows.top(person: (1 - person.maxY)...(1 - person.minY), visible: visible) }
-        }
+            .overlay { if let image { CoverPhoto(thumbnail: image, url: store.photoURL(for: shot), top: 0.3) } }
     }
 }
 
@@ -698,8 +682,8 @@ struct ShotReviewView: View {
     }
 
     private func poseSection(_ pose: ShotPose) -> some View {
-        let rows = ShotRows.led(by: pose.best, pose.takes)
-        return DayBlock(rows: rows.map(\.count)) {
+        let takes = [pose.best] + pose.takes.filter { $0.id != pose.best.id }
+        return DayShelf(days: [takes.count], across: 2) {
             HStack {
                 Text(takeLabel(pose.takes.count)).font(.poser(17, .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -709,24 +693,20 @@ struct ShotReviewView: View {
                 }
             }
             .frame(minHeight: 32)
-            ForEach(Array(rows.enumerated()), id: \.element[0].id) { index, row in
-                ForEach(row) { shot in
-                    let shape = ShotRows.shape(first: index == 0, last: index == rows.count - 1,
-                                               left: shot.id == row.first?.id, right: shot.id == row.last?.id)
-                    take(shot, in: pose, wide: row.count == 1, shape: shape)
-                }
+            ForEach(Array(takes.enumerated()), id: \.element.id) { index, shot in
+                take(shot, in: pose, shape: ShotRows.shape(index, of: takes.count, across: 2))
             }
         }
         .id(pose.id)
     }
 
-    private func take(_ shot: CompletedShot, in pose: ShotPose, wide: Bool, shape: UnevenRoundedRectangle) -> some View {
+    private func take(_ shot: CompletedShot, in pose: ShotPose, shape: UnevenRoundedRectangle) -> some View {
         let picked = selection.contains(shot.id)
         let badge = pose.badge(for: shot)
         return Button {
             if selecting { toggleSelection(shot.id) } else { open(shot, from: "grid-\(shot.id)") }
         } label: {
-            ShotPicture(shot: shot, wide: wide)
+            ShotPicture(shot: shot)
                 .overlay(alignment: .bottomLeading) {
                     if let badge {
                         Text(badge == .best ? "Best" : "Closest").font(.poser(13, .semibold)).foregroundStyle(.black)
@@ -982,7 +962,7 @@ private func takeAccessibility(_ shot: CompletedShot, in shots: [CompletedShot],
     }
 }
 
-private func takeLabel(_ count: Int) -> String { count == 1 ? "1 take" : "\(count) takes" }
+func takeLabel(_ count: Int) -> String { count == 1 ? "1 take" : "\(count) takes" }
 
 func shotDay(_ date: Date) -> String {
     let calendar = Calendar.current

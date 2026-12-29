@@ -140,6 +140,7 @@ struct HomeView: View {
     @State private var showingProfile = false
     @State private var notice: Notice?
     @State private var error: String?
+    @State private var deletionNotice: UUID?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var replacementPhotos: [PhotosPickerItem] = []
     @State private var importBusy = false
@@ -354,7 +355,7 @@ struct HomeView: View {
                 .accessibilityHidden(destination != .poses)
             if destination == .shots {
                 ShotsView(transition: cameraTransition, onOpen: { openedShot = ShotLink(id: $0.id) }, onPeel: { shot in withoutSlide { peeledShot = shot } },
-                          onProfile: { showingProfile = true }, onBrowse: showPoses)
+                          onDelete: deleteTakes, onProfile: { showingProfile = true }, onBrowse: showPoses)
                     .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18)),
                                             removal: .opacity.animation(.easeOut(duration: 0.08))))
             }
@@ -368,6 +369,13 @@ struct HomeView: View {
             if destination != .poses || !searchFocused {
                 VStack(spacing: 10) {
                     if let notice { noticeBar(notice).transition(.bar(reduceMotion)) }
+        // Takes can be deleted on these pages too, and then this "Undo" would bring back the wrong ones.
+        .onChange(of: openedShot != nil || launch != nil || showingProfile) { _, covered in
+            if covered, let notice, notice.id == deletionNotice { self.notice = nil }
+        }
+        .onChange(of: notice?.id) { old, _ in
+            if let old, old == deletionNotice { shoots.finishDeletion() }
+        }
                     if destination != .poses || !searching { tabBar }
                 }
                 .animation(reduceMotion ? .poserFade : .poserRise, value: notice?.id)
@@ -385,7 +393,7 @@ struct HomeView: View {
             }
             tabButton("Shots", icon: "shots", selected: destination == .shots) {
                 searchFocused = false
-                notice = nil
+                dropLink()
                 withAnimation(reduceMotion ? .poserFade : .poserRise) { destination = .shots }
             }
         }
@@ -822,6 +830,21 @@ struct HomeView: View {
             if let first = inspiration.pending.last, let image = inspiration.image(for: first) {
                 Image(uiImage: image)
                     .resizable()
+    private func deleteTakes(_ ids: Set<UUID>) -> Bool {
+        do {
+            try withAnimation(reduceMotion ? .poserFade : .poserRise) { try shoots.delete(ids) }
+            let undo = Notice(title: "\(takeLabel(ids.count)) deleted", actionTitle: "Undo") {
+                try withAnimation(reduceMotion ? .poserFade : .poserRise) { try shoots.undoDeletion() }
+            }
+            deletionNotice = undo.id
+            notice = undo
+            return true
+        } catch {
+            self.error = error.message(or: "Nothing was deleted. Try again.")
+            return false
+        }
+    }
+
                     .scaledToFill()
                     .frame(width: 36, height: 36)
                     .clipShape(Circle())
