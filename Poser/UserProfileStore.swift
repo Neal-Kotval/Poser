@@ -27,12 +27,36 @@ struct AvatarLook: Codable, Equatable {
     var shot: UUID?
 }
 
+extension Data.WritingOptions {
+    /// The file can't be read while the phone is locked, but a save that is under way as it locks still finishes.
+    static let lockedWithPhone: Data.WritingOptions = [.atomic, .completeFileProtectionUnlessOpen]
+}
+
+enum LockedFiles {
+    /// Locks files saved before the app did this, or copied since.
+    @discardableResult
+    static func protect(_ folder: URL) -> Task<Void, Never> {
+        Task.detached(priority: .utility) {
+            let manager = FileManager.default
+            guard let files = manager.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileProtectionKey]) else { return }
+            while let file = files.nextObject() as? URL {
+                guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileProtectionKey]),
+                      values.isRegularFile == true, values.fileProtection != .completeUnlessOpen else { continue }
+                try? manager.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: file.path)
+            }
+        }
+    }
+}
+
 enum StorePersistence {
     static func decodeOrBackup<T: Decodable>(_ type: T.Type, from url: URL, fileManager: FileManager = .default) -> T? {
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         do {
             let data = try Data(contentsOf: url)
             return try JSONDecoder().decode(T.self, from: data)
+        } catch CocoaError.fileReadNoPermission {
+            // The phone is locked, so the file is fine and can be read later.
+            return nil
         } catch {
             let stem = url.deletingPathExtension().lastPathComponent
             let ext = url.pathExtension
@@ -67,6 +91,7 @@ final class UserProfileStore: ObservableObject {
         if let filename = profile.avatarFilename {
             avatarImage = UIImage(contentsOfFile: folder.appendingPathComponent(filename).path)
         }
+        LockedFiles.protect(folder)
         #if DEBUG
         if customFolder == nil, profile == .default,
            ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile"),
@@ -154,7 +179,7 @@ final class UserProfileStore: ObservableObject {
             throw InspirationStoreError.imageEncodingFailed
         }
         let imageURL = folder.appendingPathComponent(filename)
-        try data.write(to: imageURL, options: .atomic)
+        try data.write(to: imageURL, options: .lockedWithPhone)
         var newProfile = updated
         newProfile.avatarFilename = filename
         do {
@@ -176,7 +201,7 @@ final class UserProfileStore: ObservableObject {
     private func save(_ profile: UserProfile) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(profile)
-        try data.write(to: profileURL, options: .atomic)
+        try data.write(to: profileURL, options: .lockedWithPhone)
     }
 
     private func saveBestEffort() {

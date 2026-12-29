@@ -3,6 +3,32 @@ import XCTest
 
 @MainActor
 final class ProfileStoreTests: XCTestCase {
+    func testALockedFileIsLeftWhereItIs() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("list.json")
+        try JSONEncoder().encode(["a"]).write(to: file, options: .lockedWithPhone)
+        // The simulator doesn't lock files, so take away permission to get the same error.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        XCTAssertNil(StorePersistence.decodeOrBackup([String].self, from: file))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        XCTAssertEqual(StorePersistence.decodeOrBackup([String].self, from: file), ["a"])
+    }
+
+    func testLockingOlderFilesKeepsTheirContents() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("old.jpg")
+        try Data("photo".utf8).write(to: file)
+        await LockedFiles.protect(folder).value
+        XCTAssertEqual(try Data(contentsOf: file), Data("photo".utf8))
+        #if !targetEnvironment(simulator)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.fileProtectionKey]).fileProtection, .completeUnlessOpen)
+        #endif
+    }
+
     func testDefaultProfilePersistsNameChange() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
