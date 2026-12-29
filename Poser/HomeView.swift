@@ -109,7 +109,8 @@ struct HomeView: View {
 
     @AppStorage("poser.onboarding") private var intro: Intro = .welcome
     @AppStorage("poser.sawWelcome") private var sawWelcome = false
-    @AppStorage("poser.didHandOver") private var didHandOver = false
+    /// When the camera was last open with a pose, in seconds since 1970.
+    @AppStorage("poser.lastShoot") private var lastShoot = 0.0
     @AppStorage("poser.places") private var pickedPlaces = ""
     @AppStorage("poser.suggested") private var suggested = ""
     @AppStorage("poser.recentSearches") private var recentData = Data()
@@ -139,8 +140,8 @@ struct HomeView: View {
     @State private var peeledShot: CompletedShot?
     @State private var showingProfile = false
     @State private var notice: Notice?
-    @State private var error: String?
     @State private var deletionNotice: UUID?
+    @State private var error: String?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var replacementPhotos: [PhotosPickerItem] = []
     @State private var importBusy = false
@@ -208,6 +209,11 @@ struct HomeView: View {
                                      "55169164188410803", "866450415834600416"]
         .compactMap { ReferenceCatalog.byPin[$0] }
 
+    /// Whoever is holding the phone changes from one shoot to the next, so the hand over comes back after an hour away from the camera.
+    static func startsNewShoot(after last: Double, now: Date = .now) -> Bool {
+        !(0..<3600).contains(now.timeIntervalSince1970 - last)
+    }
+
     private var isOnboarding: Bool { intro != .complete && !Self.bypassIntro }
     private var placeID: String {
         get { openPlace.isEmpty ? favoritePlaces.first ?? "cafe" : openPlace }
@@ -260,7 +266,7 @@ struct HomeView: View {
                             cameraWarm = true
                             cameraShown = true
                         } onReady: {
-                            didHandOver = true
+                            lastShoot = Date.now.timeIntervalSince1970
                             handedOver = true
                         } onClose: {
                             withoutSlide { launch = nil }
@@ -363,12 +369,6 @@ struct HomeView: View {
         .allowsHitTesting(!opening)
         .closesHold($hold)
         .onAppear(perform: WindowTouches.watch)
-        .sensoryFeedback(.selection, trigger: destination)
-        .sensoryFeedback(.selection, trigger: placeID)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if destination != .poses || !searchFocused {
-                VStack(spacing: 10) {
-                    if let notice { noticeBar(notice).transition(.bar(reduceMotion)) }
         // Takes can be deleted on these pages too, and then this "Undo" would bring back the wrong ones.
         .onChange(of: openedShot != nil || launch != nil || showingProfile) { _, covered in
             if covered, let notice, notice.id == deletionNotice { self.notice = nil }
@@ -376,6 +376,12 @@ struct HomeView: View {
         .onChange(of: notice?.id) { old, _ in
             if let old, old == deletionNotice { shoots.finishDeletion() }
         }
+        .sensoryFeedback(.selection, trigger: destination)
+        .sensoryFeedback(.selection, trigger: placeID)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if destination != .poses || !searchFocused {
+                VStack(spacing: 10) {
+                    if let notice { noticeBar(notice).transition(.bar(reduceMotion)) }
                     if destination != .poses || !searching { tabBar }
                 }
                 .animation(reduceMotion ? .poserFade : .poserRise, value: notice?.id)
@@ -824,12 +830,6 @@ struct HomeView: View {
         } catch { self.error = error.message(or: "Nothing was removed. Try again.") }
     }
 
-    private var pendingBar: some View {
-        let count = inspiration.pending.count
-        return HStack(spacing: 10) {
-            if let first = inspiration.pending.last, let image = inspiration.image(for: first) {
-                Image(uiImage: image)
-                    .resizable()
     private func deleteTakes(_ ids: Set<UUID>) -> Bool {
         do {
             try withAnimation(reduceMotion ? .poserFade : .poserRise) { try shoots.delete(ids) }
@@ -845,6 +845,12 @@ struct HomeView: View {
         }
     }
 
+    private var pendingBar: some View {
+        let count = inspiration.pending.count
+        return HStack(spacing: 10) {
+            if let first = inspiration.pending.last, let image = inspiration.image(for: first) {
+                Image(uiImage: image)
+                    .resizable()
                     .scaledToFill()
                     .frame(width: 36, height: 36)
                     .clipShape(Circle())
@@ -1139,6 +1145,7 @@ struct HomeView: View {
         }
         // The app is still growing out of its icon for the first moment, so wait until it can be seen.
         try? await Task.sleep(for: .milliseconds(450))
+        await StickerEdge.finish()
         guard !Task.isCancelled else { return }
         crowdShown = true
         withAnimation(.poserRise.delay(0.35)) { welcomeShown = true }
@@ -1168,7 +1175,6 @@ struct HomeView: View {
         let screen = UIScreen.main.bounds
         landed = false
         flights = people.compactMap { asset in
-        await StickerEdge.finish()
             guard let sticker = asset.sticker,
                   let from = next == .account ? pickSpot(asset) : frames["crowd-\(asset.assetName)"],
                   from.intersects(screen) else { return nil }
@@ -1523,7 +1529,7 @@ struct HomeView: View {
         openPlace = ""
         pickedPoses = []
         sawWelcome = false
-        didHandOver = false
+        lastShoot = 0
         crowdShown = false
         welcomeShown = false
         stepShown = false
@@ -1677,7 +1683,7 @@ struct HomeView: View {
             retainedScan = nil
             resumeScan = nil
         }
-        if authorized, !didHandOver, !Self.bypassIntro, next.pose != nil {
+        if authorized, Self.startsNewShoot(after: lastShoot), !Self.bypassIntro, next.pose != nil {
             var first = next
             first.handsOver = true
             presentCamera(first)
@@ -1700,6 +1706,8 @@ struct HomeView: View {
         searchFocused = false
         shootCount = shoots.shots.count
         lastShot = nil
+        handedOver = !next.handsOver && next.pose != nil && Self.cameraAllowed
+        if handedOver { lastShoot = Date.now.timeIntervalSince1970 }
         guard next.handsOver else {
             guard next.scanImage == nil, Self.cameraAllowed else {
                 launch = next
@@ -1716,7 +1724,6 @@ struct HomeView: View {
             }
             return
         }
-        handedOver = false
         cameraWarm = false
         cameraShown = false
         next.camera = CameraModel()
@@ -1741,6 +1748,8 @@ struct HomeView: View {
 
     private func didCloseCamera() {
         let count = shoots.shots.count - shootCount
+        // Counted from closing, so a long shoot doesn't end with another hand over. Backing out of the hand over doesn't count.
+        if handedOver || count > 0 { lastShoot = Date.now.timeIntervalSince1970 }
         guard count > 0, let lastShot else { return }
         notice = Notice(title: count == 1 ? "1 take in Shots" : "\(count) takes in Shots", actionTitle: "View") {
             openedShot = ShotLink(id: lastShot)
@@ -1751,7 +1760,7 @@ struct HomeView: View {
     private func openQueuedLaunch() {
         guard let next = afterReview else { return }
         afterReview = nil
-        if didHandOver && AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+        if !Self.startsNewShoot(after: lastShoot), AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
             presentCamera(next)
         } else {
             begin(next)

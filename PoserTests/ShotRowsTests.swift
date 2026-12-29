@@ -44,4 +44,14 @@ final class ShotRowsTests: XCTestCase {
         hold.release()
         XCTAssertFalse(hold.closes(12))
     }
+
+    func testTheHandOverComesBackAfterAnHourAway() {
+        let now = Date.now
+        func ago(_ seconds: Double) -> Bool { HomeView.startsNewShoot(after: now.timeIntervalSince1970 - seconds, now: now) }
+        XCTAssertTrue(HomeView.startsNewShoot(after: 0, now: now), "never shot before")
+        XCTAssertFalse(ago(0))
+        XCTAssertFalse(ago(3599))
+        XCTAssertTrue(ago(3600))
+        XCTAssertTrue(ago(-60), "a clock set back must not hide it for longer")
+    }
 }
