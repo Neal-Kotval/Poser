@@ -16,10 +16,12 @@ struct ShotsView: View {
 
     @EnvironmentObject private var store: ShootStore
     @EnvironmentObject private var profile: UserProfileStore
+    @EnvironmentObject private var accounts: AccountStore
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selecting = false
     @State private var selection: Set<UUID> = []
+    @State private var loggingIn = false
 
     var body: some View {
         let days = store.outings
@@ -56,6 +58,7 @@ struct ShotsView: View {
         .sensoryFeedback(.selection, trigger: selection)
         .background(Color.poserPage)
         .foregroundStyle(Color.poserInk)
+        .fullScreenCover(isPresented: $loggingIn) { AccountCover(loggingIn: true) }
     }
 
     /// Stays put while the photos scroll, so "Cancel" is always in reach.
@@ -123,7 +126,9 @@ struct ShotsView: View {
     }
 
     private func emptyShots(width: CGFloat) -> some View {
-        let scale = min(width, 540) / 390
+        let hidden = accounts.offered && accounts.hidden == .shots
+        // Smaller when there are two buttons, so both fit on a small phone.
+        let scale = min(width, 540) / 390 * (hidden ? 0.62 : 1)
         return VStack(spacing: 8) {
             ZStack(alignment: .topLeading) {
                 StickerBlanks(scale: scale)
@@ -132,11 +137,15 @@ struct ShotsView: View {
             }
             .frame(width: 390 * scale, height: 450 * scale, alignment: .topLeading)
             .accessibilityHidden(true)
-            Text("No shots yet").font(.poser(34, .bold)).tracking(-0.7)
+            Text(hidden ? "No shots here" : "No shots yet").font(.poser(34, .bold)).tracking(-0.7)
                 .accessibilityAddTraits(.isHeader)
-            Text("Your photos show up here, grouped by day.")
+            Text(hidden ? "Your shots are in your account." : "Your photos show up here, grouped by day.")
                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-            FilledAction("Pick a pose", action: onBrowse).padding(.top, 12).padding(.horizontal, 20)
+            VStack(spacing: 4) {
+                if hidden { FilledAction("Log in") { loggingIn = true } }
+                FilledAction("Pick a pose", quiet: hidden, action: onBrowse)
+            }
+            .padding(.top, 12).padding(.horizontal, 20)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
@@ -1581,7 +1590,7 @@ private struct PoserSettings: View {
                 Button { confirming = true } label: {
                     SettingsRow { Text("Delete everything").foregroundStyle(Color.poserDelete); Spacer() }
                 }
-                Text("Your shots and saved poses stay on this phone\(accounts.offered ? ", with or without an account" : "").")
+                Text(accounts.account == nil ? "Your shots and saved poses stay on this phone." : "Your shots and saved poses are only on this phone. They’re hidden when you log out.")
                     .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
                     .padding(.top, 10)
 
@@ -1611,7 +1620,7 @@ private struct PoserSettings: View {
             Button("Cancel", role: .cancel) {}
             Button("Log out", action: signOut)
         } message: {
-            Text("Your shots, saved poses and stickers stay on this phone.")
+            Text("Your shots, saved poses and stickers stay on this phone, hidden until you log in\(accounts.account?.username.map { " to @\($0)" } ?? "") again.")
         }
         .alert("Couldn’t log out", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") { problem = nil }

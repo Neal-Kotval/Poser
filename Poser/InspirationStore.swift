@@ -61,10 +61,10 @@ final class InspirationStore: ObservableObject {
     var items: [InspirationItem] { library.filter { $0.needsReview != true } }
     var pending: [InspirationItem] { library.filter { $0.needsReview == true } }
 
-    private let folder: URL
-    private let indexURL: URL
+    private var folder: URL
+    private var indexURL: URL { folder.appendingPathComponent("library.json") }
     /// The last removed photos, kept until the next removal or launch.
-    private let undoFolder: URL
+    private var undoFolder: URL { folder.appendingPathComponent("Removed", isDirectory: true) }
     private let fileManager: FileManager
     private(set) var clearGeneration = 0
     private let imageCache: NSCache<NSString, UIImage> = {
@@ -74,16 +74,19 @@ final class InspirationStore: ObservableObject {
         return cache
     }()
 
-    init(folder customFolder: URL? = nil, fileManager: FileManager = .default) {
+    init(folder: URL, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
-        folder = customFolder ?? documents.appendingPathComponent("Inspiration", isDirectory: true)
-        indexURL = folder.appendingPathComponent("library.json")
-        undoFolder = folder.appendingPathComponent("Removed", isDirectory: true)
+        self.folder = folder
+        open(folder)
+    }
+
+    /// Shows the photos kept in another folder. Imports and undos that were under way stop, so they can't land in the wrong one.
+    func open(_ folder: URL) {
+        self.folder = folder
+        clearGeneration += 1
+        imageCache.removeAllObjects()
         try? fileManager.removeItem(at: undoFolder)
-        if let decoded = StorePersistence.decodeOrBackup([InspirationItem].self, from: indexURL, fileManager: fileManager) {
-            library = decoded
-        }
+        library = StorePersistence.decodeOrBackup([InspirationItem].self, from: indexURL, fileManager: fileManager) ?? []
         LockedFiles.protect(folder)
     }
 

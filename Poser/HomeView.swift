@@ -101,11 +101,11 @@ struct HomeView: View {
         let id: UUID
     }
 
-    @StateObject private var shoots = ShootStore()
-    @StateObject private var inspiration = InspirationStore()
-    @StateObject private var profile = UserProfileStore()
-    @StateObject private var bookmarks = ReferenceLikeStore()
-    @StateObject private var accounts = AccountStore.standard
+    @StateObject private var shoots = Belongings.shared.shoots
+    @StateObject private var inspiration = Belongings.shared.inspiration
+    @StateObject private var profile = Belongings.shared.profile
+    @StateObject private var bookmarks = Belongings.shared.bookmarks
+    @StateObject private var accounts = Belongings.shared.accounts
 
     @AppStorage("poser.onboarding") private var intro: Intro = .welcome
     @AppStorage("poser.sawWelcome") private var sawWelcome = false
@@ -1126,9 +1126,15 @@ struct HomeView: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 4) {
-                FilledAction("Get started") { leaveWelcome(to: .places) }
-                if accounts.offered, accounts.account == nil {
-                    TextAction("I have an account", wide: true) { leaveWelcome(to: .login) }
+                if accounts.offered, accounts.hidden != .nothing {
+                    // Someone logged out here, so they are probably coming back.
+                    FilledAction("Log in") { leaveWelcome(to: .login) }
+                    TextAction("Get started", wide: true) { leaveWelcome(to: .places) }
+                } else {
+                    FilledAction("Get started") { leaveWelcome(to: .places) }
+                    if accounts.offered, accounts.account == nil {
+                        TextAction("I have an account", wide: true) { leaveWelcome(to: .login) }
+                    }
                 }
             }
                 .rises(welcomeShown)
@@ -1580,7 +1586,7 @@ struct HomeView: View {
             .modifier(IntroEntrance(shown: $stepShown, flying: !flights.isEmpty))
     }
 
-    private var savedPicks: [ReferenceAsset] { Self.introPoses.values.joined().filter { pickedPoses.contains($0.assetName) } }
+    private var savedPicks: [ReferenceAsset] { Self.introPoses.values.joined().filter { pickedPoses.contains($0.assetName) && bookmarks.isLiked($0.assetName) } }
 
     private func accountCrowd(on page: Intro) -> some View {
         let height: CGFloat = 270

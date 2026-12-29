@@ -31,6 +31,7 @@
 		D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */; };
 		D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C282 /* AccountView.swift */; };
 		D1E2F3A4B5C607182930C181 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C182 /* Account.swift */; };
+		D1E2F3A4B5C607182930D181 /* Belongings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930D182 /* Belongings.swift */; };
 		9087FDC71C52E1ED6E817C47 /* ShotAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74C0BDBE904DBAEA8A0C850F /* ShotAnalysis.swift */; };
 		934758836B26E53568726AB7 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DAC834AB4513408C49B1400 /* HomeView.swift */; };
 		97E9A3BF780BAF0A78277ECA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 76BBB6E7618692362776FC5B /* Assets.xcassets */; };
@@ -84,6 +85,7 @@
 		D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilePicture.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C282 /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C182 /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C607182930D182 /* Belongings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Belongings.swift; sourceTree = "<group>"; };
 		3DAC834AB4513408C49B1400 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		46C68AD11200E562CDB98023 /* ReferenceCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceCatalog.swift; sourceTree = "<group>"; };
 		65CF4B431723F11B20C72D26 /* InspirationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspirationStore.swift; sourceTree = "<group>"; };
@@ -189,6 +191,7 @@
 				D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */,
 				D1E2F3A4B5C607182930C282 /* AccountView.swift */,
 				D1E2F3A4B5C607182930C182 /* Account.swift */,
+				D1E2F3A4B5C607182930D182 /* Belongings.swift */,
 				FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */,
 				FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */,
 				3DAC834AB4513408C49B1400 /* HomeView.swift */,
@@ -347,6 +350,7 @@
 				D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */,
 				D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */,
 				D1E2F3A4B5C607182930C181 /* Account.swift in Sources */,
+				D1E2F3A4B5C607182930D181 /* Belongings.swift in Sources */,
 				FBA5E0C1D2B3A49586770001 /* FirebaseAccounts.swift in Sources */,
 				934758836B26E53568726AB7 /* HomeView.swift in Sources */,
 				529BAAE2787F053604F8E491 /* InspirationStore.swift in Sources */,

@@ -21,6 +21,8 @@ struct AccountFlow<Art: View>: View {
     @State private var settingUp = false
     @State private var busy = false
     @State private var problem: String?
+    @State private var asking = false
+    @State private var claimFailed = false
 
     private var step: Step {
         if settingUp || accounts.account.map({ $0.username == nil }) == true { return .setup }
@@ -40,7 +42,7 @@ struct AccountFlow<Art: View>: View {
             switch step {
             case .methods: methods
             case .email:
-                EmailLogin(loggingIn: loggingIn, perch: perch, spot: spot) { usingEmail = false } onEnter: { entered($0) }
+                EmailLogin(loggingIn: loggingIn, perch: perch, spot: spot) { usingEmail = false } onEnter: { _ in entered() }
             case .setup:
                 AccountSetup(perch: perch, spot: spot) { onDone(true) } onSave: { settingUp = true }
             }
@@ -51,6 +53,22 @@ struct AccountFlow<Art: View>: View {
         .background(Color.poserPage.ignoresSafeArea())
         .onAppear { perch.fly(to: spot, animated: false) }
         .onChange(of: step) { perch.fly(to: spot, animated: !reduceMotion) }
+        .alert("Add what’s on this phone?", isPresented: $asking, presenting: accounts.unclaimed) { _ in
+            Button("Add to my account") {
+                do {
+                    try accounts.claim()
+                    finish()
+                } catch { claimFailed = true }
+            }
+            Button("Leave them", role: .cancel, action: finish)
+        } message: { found in
+            Text("This phone has \(found) from before you logged in. Anything you leave comes back when you log out.")
+        }
+        .alert("Couldn’t add them", isPresented: $claimFailed) {
+            Button("OK", action: finish)
+        } message: {
+            Text("They’re still on this phone. Log out and log in again to try once more.")
+        }
     }
 
     private var methods: some View {
@@ -123,12 +141,20 @@ struct AccountFlow<Art: View>: View {
         busy = true
         Task {
             defer { busy = false }
-            do { entered(try await accounts.signIn(with: method)) }
+            do {
+                _ = try await accounts.signIn(with: method)
+                entered()
+            }
             catch { problem = AccountError.message(for: error) }
         }
     }
 
-    private func entered(_ account: Account) {
+    private func entered() {
+        if accounts.unclaimed == nil { finish() } else { asking = true }
+    }
+
+    private func finish() {
+        guard let account = accounts.account else { return }
         let unnamed = profile.profile.displayName == UserProfile.default.displayName
         if let name = account.name, account.username != nil || unnamed { profile.updateDisplayName(name) }
         if account.username != nil { onDone(false) }
@@ -150,12 +176,13 @@ private struct NotYet: ViewModifier {
 
 /// The same flow opened over Profile or Settings.
 struct AccountCover: View {
+    var loggingIn = false
     @Environment(\.dismiss) private var dismiss
     @State private var perch = Perch()
 
     var body: some View {
         ZStack {
-            AccountFlow(page: "account", perch: perch) { dismiss() } onDone: { _ in dismiss() } art: {
+            AccountFlow(loggingIn: loggingIn, page: "account", perch: perch) { dismiss() } onDone: { _ in dismiss() } art: {
                 PerchSpot(page: "account", height: 210, perch: perch)
             }
             RoamingPigeon(perch: perch)
@@ -228,7 +255,7 @@ private struct EmailLogin: View {
                 .frame(maxWidth: .infinity)
             }
             // Small phones and large text would leave the strength under the button.
-            .onChange(of: password) { withAnimation(reduceMotion ? nil : .poserFade) { page.scrollTo(Field.password, anchor: .bottom) } }
+            .onChange(of: password) { withAnimation(reduceMotion ? nil : .poserRise) { page.scrollTo(Field.password) } }
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
@@ -462,6 +489,28 @@ struct PasswordField: View {
     }
 }
 
+/// One fill that runs through all three bars, so it flows from each into the next. It starts pale and is full color once the password is strong.
+private struct StrengthBars: View, Animatable {
+    var progress: Double
+    nonisolated var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { bar in
+                GeometryReader { area in
+                    Capsule().fill(Color.poserLink.opacity(0.4 + 0.2 * progress))
+                        .offset(x: area.size.width * (min(1, max(0, progress - Double(bar))) - 1))
+                }
+                .background(Color.poserBlank)
+                .clipShape(Capsule())
+            }
+        }
+    }
+}
+
 private struct PasswordMeter: View {
     let text: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -478,23 +527,16 @@ private struct PasswordMeter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(1...3, id: \.self) { step in
-                    Capsule().fill(Color.poserBlank)
-                        .overlay {
-                            Capsule().fill(Color.poserLink)
-                                .scaleEffect(x: strength.rawValue >= step || reduceMotion ? 1 : 0, anchor: .leading)
-                                .opacity(strength.rawValue >= step ? 1 : 0)
-                        }
-                        .clipShape(Capsule())
-                }
-            }
-            .frame(height: 6)
-            .animation(reduceMotion ? .poserFade : .poserRise, value: strength)
-            .accessibilityHidden(true)
+            StrengthBars(progress: Password.progress(text))
+                .frame(height: 6)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.55), value: text)
+                .accessibilityHidden(true)
             // Always as tall as the longest note, so nothing below moves while typing.
             Text(note("")).hidden()
-                .overlay(alignment: .topLeading) { Text(note(text)) }
+                .overlay(alignment: .topLeading) {
+                    Text(note(text)).id(note(text)).transition(.opacity)
+                }
+                .animation(.poserFade, value: note(text))
                 .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
         }
         .padding(.top, 2)
