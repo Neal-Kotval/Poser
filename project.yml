@@ -14,6 +14,10 @@ settings:
     INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Poser saves photos you capture to your library.
     INFOPLIST_KEY_UILaunchScreen_Generation: YES
     GENERATE_INFOPLIST_FILE: YES
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk
+    from: 12.15.0
 targets:
   Poser:
     type: application
@@ -28,6 +32,13 @@ targets:
         type: folder
       - path: Poser/PinterestLibrary
         type: folder
+    dependencies:
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseFirestore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nealkotval.Poser

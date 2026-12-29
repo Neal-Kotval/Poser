@@ -84,6 +84,7 @@ final class InspirationStore: ObservableObject {
         if let decoded = StorePersistence.decodeOrBackup([InspirationItem].self, from: indexURL, fileManager: fileManager) {
             library = decoded
         }
+        LockedFiles.protect(folder)
     }
 
     @discardableResult
@@ -107,9 +108,9 @@ final class InspirationStore: ObservableObject {
         )
         let updated = [item] + library.filter { $0.id != replacing?.id }
         do {
-            try data.write(to: imageURL, options: .atomic)
-            if let originalData { try originalData.write(to: originalURL, options: .atomic) }
-            try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
+            try data.write(to: imageURL, options: .lockedWithPhone)
+            if let originalData { try originalData.write(to: originalURL, options: .lockedWithPhone) }
+            try JSONEncoder().encode(updated).write(to: indexURL, options: .lockedWithPhone)
             library = updated
             ImportedStickers.link(image, to: stickerURL(id))
             if let replacing { deleteFiles([replacing]) }
@@ -208,7 +209,7 @@ final class InspirationStore: ObservableObject {
     }
 
     private func persist(_ updated: [InspirationItem]) throws {
-        try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
+        try JSONEncoder().encode(updated).write(to: indexURL, options: .lockedWithPhone)
         library = updated
     }
 

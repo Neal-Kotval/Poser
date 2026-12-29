@@ -193,7 +193,7 @@ enum ImportedStickers {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let saved = Saved(box: [frame.minX / source.width, frame.minY / source.height, frame.width / source.width, frame.height / source.height], image: picture)
-        try? encoder.encode(saved).write(to: file, options: .atomic)
+        try? encoder.encode(saved).write(to: file, options: .lockedWithPhone)
     }
 
     static func forget(_ file: URL) { cache.removeObject(forKey: file as NSURL) }

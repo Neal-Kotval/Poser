@@ -54,8 +54,36 @@ enum Username {
     }
 }
 
+/// The same rules as the password policy in Firebase, which has the last word. See `docs/password-rules.md` before changing one.
+enum Password {
+    enum Strength: Int { case empty, weak, good, strong }
+
+    static let shortest = 8
+    static let long = 12
+    /// The only ones Firebase counts, so no "+", "=" or space.
+    static let special = Set("^$*.[]{}()?\"!@#%&/\\,><':;|_~`-")
+
+    static func missing(_ text: String) -> [String] {
+        var missing: [String] = []
+        if text.count < shortest { missing.append("at least \(shortest) characters") }
+        if !text.contains(where: { ("A"..."Z").contains($0) }) { missing.append("an uppercase letter") }
+        if !text.contains(where: special.contains) { missing.append("a special character (like ! or ?)") }
+        return missing
+    }
+
+    static func strength(_ text: String) -> Strength {
+        if text.isEmpty { return .empty }
+        if !missing(text).isEmpty { return .weak }
+        // shortcut: only the most common words, use a real list if accounts ever hold anything private.
+        let common = ["password", "qwerty", "12345", "poser"].contains { text.lowercased().contains($0) }
+        return text.count >= long && Set(text).count >= shortest && !common ? .strong : .good
+    }
+}
+
 /// What the screens need from Firebase. Every failure should be thrown as an `AccountError`.
 @MainActor protocol AccountService {
+    /// The ways to log in that work. The screens grey out the rest.
+    var methods: Set<Account.Method> { get }
     /// Who is signed in right now, read when the app opens.
     var current: Account? { get }
     /// Shows the Apple or Google sheet, and makes an account if there isn't one.
@@ -80,16 +108,16 @@ enum Username {
         account = service?.current
     }
 
-    /// Return the Firebase service here. Without one, the app hides everything about accounts.
+    /// Without a service, the app hides everything about accounts.
     static var standard: AccountStore {
         #if DEBUG
-        AccountStore(service: DemoAccounts())
-        #else
-        AccountStore(service: nil)
+        if ProcessInfo.processInfo.arguments.contains("-PoserDemoAccounts") { return AccountStore(service: DemoAccounts()) }
         #endif
+        return AccountStore(service: FirebaseAccounts())
     }
 
     var offered: Bool { service != nil }
+    var methods: Set<Account.Method> { service?.methods ?? [] }
 
     private func live() throws -> AccountService {
         guard let service else { throw AccountError.unknown }
@@ -131,6 +159,7 @@ enum Username {
 /// "poser" and "nathan" are taken, and the password "wrong" always fails.
 @MainActor final class DemoAccounts: AccountService {
     static let keys = ["poser.demoAccount", "poser.demoSignedIn"]
+    let methods: Set<Account.Method> = [.apple, .google, .password]
     private let defaults: UserDefaults
     private let delay: Duration
 

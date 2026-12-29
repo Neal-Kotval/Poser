@@ -1,3 +1,4 @@
+import FirebaseAuth
 import XCTest
 @testable import Poser
 
@@ -21,6 +22,26 @@ final class AccountTests: XCTestCase {
         XCTAssertFalse(UsernameField.allows("ab", .idle))
         XCTAssertFalse(UsernameField.allows("abc", .taken))
         XCTAssertTrue(UsernameField.allows("abc", .checking))
+    }
+
+    func testPasswordsFollowTheRulesFirebaseChecks() {
+        XCTAssertEqual(Password.missing("").count, 3)
+        XCTAssertEqual(Password.missing("Lattes!"), ["at least 8 characters"])
+        XCTAssertEqual(Password.missing("lattes!!"), ["an uppercase letter"])
+        XCTAssertEqual(Password.missing("Élattes!"), ["an uppercase letter"], "Firebase may only count A to Z")
+        XCTAssertEqual(Password.missing("Lattes+= 1"), ["a special character (like ! or ?)"], "Firebase doesn't count these")
+        for character in Password.special { XCTAssertEqual(Password.missing("Lattesss\(character)"), []) }
+        XCTAssertEqual(Password.special.count, 30)
+    }
+
+    func testStrengthNeedsMoreThanTheRules() {
+        XCTAssertEqual(Password.strength(""), .empty)
+        XCTAssertEqual(Password.strength("averylongpasswordwithoutrules"), .weak)
+        XCTAssertEqual(Password.strength("Lattes!!"), .good)
+        XCTAssertEqual(Password.strength("Aaaaaaaaaaaa!"), .good)
+        XCTAssertEqual(Password.strength("Password!1234"), .good)
+        XCTAssertEqual(Password.strength("Lattes!onmonday"), .strong)
+        XCTAssertEqual(Password.strength("jyzXuv-7nykwo-tivvam"), .strong, "what iOS suggests")
     }
 
     func testWithoutAServiceAccountsAreHidden() async {
@@ -66,6 +87,17 @@ final class AccountTests: XCTestCase {
     func testClosingTheSignInSheetSaysNothing() {
         XCTAssertNil(AccountError.message(for: AccountError.cancelled))
         XCTAssertNotNil(AccountError.message(for: URLError(.badURL)))
+    }
+
+    func testFirebaseFailuresBecomeOnesTheScreensExplain() {
+        func from(_ code: AuthErrorCode) -> AccountError { FirebaseAccounts.translate(NSError(domain: AuthErrorDomain, code: code.rawValue)) }
+        XCTAssertEqual(from(.invalidCredential), .wrongLogin)
+        XCTAssertEqual(from(.emailAlreadyInUse), .emailInUse)
+        XCTAssertEqual(from(.requiresRecentLogin), .needsFreshLogin)
+        XCTAssertEqual(from(.networkError), .offline)
+        XCTAssertEqual(from(.passwordDoesNotMeetRequirements), .weakPassword)
+        XCTAssertEqual(from(.internalError), .unknown)
+        XCTAssertEqual(FirebaseAccounts.translate(AccountError.usernameTaken), .usernameTaken)
     }
 
     func testDeletingPhoneDataKeepsTheAccount() {

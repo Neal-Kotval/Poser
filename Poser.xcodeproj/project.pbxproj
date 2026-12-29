@@ -52,6 +52,11 @@
 		5A0C1E7B2D4F6A8B9C0D1E10 /* ProfileStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */; };
 		D1E2F3A4B5C607182930C381 /* AccountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C382 /* AccountTests.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E18 /* ReferenceSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */; };
+		FBA5E0C1D2B3A49586770010 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770020 /* FirebaseAuth */; };
+		FBA5E0C1D2B3A49586770011 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770021 /* FirebaseCore */; };
+		FBA5E0C1D2B3A49586770012 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770022 /* FirebaseFirestore */; };
+		FBA5E0C1D2B3A49586770001 /* FirebaseAccounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */; };
+		FBA5E0C1D2B3A49586770003 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -113,6 +118,8 @@
 		5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStoreTests.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C382 /* AccountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceSearchTests.swift; sourceTree = "<group>"; };
+		FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseAccounts.swift; sourceTree = "<group>"; };
+		FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -120,6 +127,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBA5E0C1D2B3A49586770010 /* FirebaseAuth in Frameworks */,
+				FBA5E0C1D2B3A49586770011 /* FirebaseCore in Frameworks */,
+				FBA5E0C1D2B3A49586770012 /* FirebaseFirestore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -179,6 +189,8 @@
 				D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */,
 				D1E2F3A4B5C607182930C282 /* AccountView.swift */,
 				D1E2F3A4B5C607182930C182 /* Account.swift */,
+				FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */,
+				FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */,
 				3DAC834AB4513408C49B1400 /* HomeView.swift */,
 				65CF4B431723F11B20C72D26 /* InspirationStore.swift */,
 				AB2A125C99445696F76111D3 /* PoseMatcher.swift */,
@@ -236,6 +248,11 @@
 			dependencies = (
 			);
 			name = Poser;
+			packageProductDependencies = (
+				FBA5E0C1D2B3A49586770020 /* FirebaseAuth */,
+				FBA5E0C1D2B3A49586770021 /* FirebaseCore */,
+				FBA5E0C1D2B3A49586770022 /* FirebaseFirestore */,
+			);
 			productName = Poser;
 			productReference = EA439CA4C1F6EC46A8193FFE /* Poser.app */;
 			productType = "com.apple.product-type.application";
@@ -267,6 +284,9 @@
 				en,
 			);
 			mainGroup = 8486C606B95AAA49AC82084B;
+			packageReferences = (
+				B16B53FEE8A0224BF3CE9D75 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+			);
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1851D1961F5A7C411FE552FC /* Products */;
@@ -285,6 +305,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				97E9A3BF780BAF0A78277ECA /* Assets.xcassets in Resources */,
+				FBA5E0C1D2B3A49586770003 /* GoogleService-Info.plist in Resources */,
 				113D6761988EB0B77F608C21 /* Fonts in Resources */,
 				A17D91B2C3D4E5F60718293A /* PinterestLibrary in Resources */,
 				7B0D3F1A2C4E5D6F80912A45 /* BodyPose-LICENSE.txt in Resources */,
@@ -326,6 +347,7 @@
 				D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */,
 				D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */,
 				D1E2F3A4B5C607182930C181 /* Account.swift in Sources */,
+				FBA5E0C1D2B3A49586770001 /* FirebaseAccounts.swift in Sources */,
 				934758836B26E53568726AB7 /* HomeView.swift in Sources */,
 				529BAAE2787F053604F8E491 /* InspirationStore.swift in Sources */,
 				E3E530D35DAFFB8A7960731A /* PoseMatcher.swift in Sources */,
@@ -590,6 +612,34 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+/* Begin XCRemoteSwiftPackageReference section */
+		B16B53FEE8A0224BF3CE9D75 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 12.15.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		FBA5E0C1D2B3A49586770020 /* FirebaseAuth */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B16B53FEE8A0224BF3CE9D75 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAuth;
+		};
+		FBA5E0C1D2B3A49586770021 /* FirebaseCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B16B53FEE8A0224BF3CE9D75 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseCore;
+		};
+		FBA5E0C1D2B3A49586770022 /* FirebaseFirestore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B16B53FEE8A0224BF3CE9D75 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFirestore;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 980EF0AA836D43D9A6FD129A /* Project object */;
 }

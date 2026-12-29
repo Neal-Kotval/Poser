@@ -74,6 +74,7 @@ final class ShootStore: ObservableObject {
             shots = decoded
             finishDeletion()
         }
+        LockedFiles.protect(folder)
         #if DEBUG
         if customFolder == nil, shots.isEmpty, ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile") {
             seedDemo()
@@ -141,7 +142,7 @@ final class ShootStore: ObservableObject {
     }
 
     private func persist(_ updated: [CompletedShot]) throws {
-        try JSONEncoder().encode(updated).write(to: indexURL, options: .atomic)
+        try JSONEncoder().encode(updated).write(to: indexURL, options: .lockedWithPhone)
         shots = updated
     }
 
@@ -155,8 +156,8 @@ final class ShootStore: ObservableObject {
         let photoURL = folder.appendingPathComponent(photoFilename)
         let referenceURL = folder.appendingPathComponent(referenceFilename)
         do {
-            try jpeg(photo).write(to: photoURL, options: .atomic)
-            try jpeg(reference).write(to: referenceURL, options: .atomic)
+            try jpeg(photo).write(to: photoURL, options: .lockedWithPhone)
+            try jpeg(reference).write(to: referenceURL, options: .lockedWithPhone)
             let shot = CompletedShot(id: id, createdAt: createdAt, photoFilename: photoFilename,
                                      referenceFilename: referenceFilename, matchScore: matchScore,
                                      referenceID: referenceID)
@@ -180,7 +181,7 @@ final class ShootStore: ObservableObject {
         let url = originalURL(for: shot)
         return Task {
             await Task.detached(priority: .userInitiated) {
-                try? photo.jpegData(compressionQuality: 0.92)?.write(to: url, options: .atomic)
+                try? photo.jpegData(compressionQuality: 0.92)?.write(to: url, options: .lockedWithPhone)
             }.value
             if !shots.contains(where: { $0.id == shot.id }), !deletion.contains(where: { $0.element.id == shot.id }) {
                 try? FileManager.default.removeItem(at: url)
@@ -206,7 +207,7 @@ final class ShootStore: ObservableObject {
         let removed = shots.enumerated().filter { ids.contains($0.element.id) }
         guard !removed.isEmpty else { return }
         let previous = StorePersistence.decodeOrBackup([CompletedShot].self, from: pendingURL) ?? []
-        try JSONEncoder().encode(previous + removed.map(\.element)).write(to: pendingURL, options: .atomic)
+        try JSONEncoder().encode(previous + removed.map(\.element)).write(to: pendingURL, options: .lockedWithPhone)
         try persist(shots.filter { !ids.contains($0.id) })
         deletion = removed
     }
