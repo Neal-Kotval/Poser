@@ -4,7 +4,7 @@ An iPhone camera that helps you recreate a photo you like. Pick a reference (or 
 
 Photos and coaching stay on the phone. Saved photos, shots and the profile use iOS file protection, so they can't be read while the phone is locked. Only optional accounts go online, through Firebase.
 
-**Accounts:** optional, and connected to the Firebase project `poser-d7d98` by `Poser/FirebaseAccounts.swift`. Email, password and usernames work. The Apple and Google buttons are greyed out until those methods are turned on in Firebase and added to `FirebaseAccounts`. Usernames are kept in Firestore; after changing `firestore.rules`, run `firebase deploy --only firestore --project poser-d7d98`.
+**Accounts:** optional, and connected to the Firebase project `poser-d7d98` by `Poser/FirebaseAccounts.swift`. Email, password and usernames work. The Apple and Google buttons are greyed out until those methods are turned on in Firebase and added to `FirebaseAccounts`. Each account has its own shots, saved poses, stickers and profile on the phone, in `Documents/Accounts`, and logging out hides them (`Poser/Belongings.swift`). They are not uploaded. Usernames are kept in Firestore; after changing `firestore.rules`, run `firebase deploy --only firestore --project poser-d7d98`.
 
 ## How it works
 

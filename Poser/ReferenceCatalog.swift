@@ -5,18 +5,20 @@ import UIKit
 final class ReferenceLikeStore: ObservableObject {
     @Published private(set) var likedIDs: Set<String>
     private let defaults: UserDefaults
-    private let key = "poser.referenceLikes.v1"
+    static let key = "poser.referenceLikes.v1"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        likedIDs = Set(defaults.stringArray(forKey: key) ?? [])
+        likedIDs = Set(defaults.stringArray(forKey: Self.key) ?? [])
     }
+
+    func reload() { likedIDs = Set(defaults.stringArray(forKey: Self.key) ?? []) }
 
     func isLiked(_ referenceID: String) -> Bool { likedIDs.contains(referenceID) }
 
     func clearSaved() {
         likedIDs = []
-        defaults.removeObject(forKey: key)
+        defaults.removeObject(forKey: Self.key)
     }
 
     func toggle(_ referenceID: String) {
@@ -26,7 +28,7 @@ final class ReferenceLikeStore: ObservableObject {
     func setSaved(_ referenceID: String, _ saved: Bool) {
         if saved { likedIDs.insert(referenceID) }
         else { likedIDs.remove(referenceID) }
-        defaults.set(likedIDs.sorted(), forKey: key)
+        defaults.set(likedIDs.sorted(), forKey: Self.key)
     }
 }
 

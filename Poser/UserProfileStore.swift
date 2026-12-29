@@ -80,26 +80,27 @@ final class UserProfileStore: ObservableObject {
     @Published private(set) var profile: UserProfile
     @Published private(set) var avatarImage: UIImage?
 
-    private let folder: URL
-    private let profileURL: URL
+    private var folder: URL
+    private var profileURL: URL { folder.appendingPathComponent("profile.json") }
 
-    init(folder customFolder: URL? = nil) {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        folder = customFolder ?? documents.appendingPathComponent("Profile", isDirectory: true)
-        profileURL = folder.appendingPathComponent("profile.json")
-        profile = StorePersistence.decodeOrBackup(UserProfile.self, from: profileURL) ?? .default
-        if let filename = profile.avatarFilename {
-            avatarImage = UIImage(contentsOfFile: folder.appendingPathComponent(filename).path)
-        }
-        LockedFiles.protect(folder)
-        #if DEBUG
-        if customFolder == nil, profile == .default,
-           ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile"),
-           !FileManager.default.fileExists(atPath: profileURL.path) {
-            updateDisplayName("Nathan")
-        }
-        #endif
+    init(folder: URL) {
+        self.folder = folder
+        profile = .default
+        open(folder)
     }
+
+    func open(_ folder: URL) {
+        self.folder = folder
+        profile = StorePersistence.decodeOrBackup(UserProfile.self, from: profileURL) ?? .default
+        avatarImage = profile.avatarFilename.flatMap { UIImage(contentsOfFile: folder.appendingPathComponent($0).path) }
+        LockedFiles.protect(folder)
+    }
+
+    #if DEBUG
+    func seedDemo() {
+        if profile == .default, !FileManager.default.fileExists(atPath: profileURL.path) { updateDisplayName("Nathan") }
+    }
+    #endif
 
     var avatarIsSticker: Bool { profile.avatarFilename?.hasSuffix(".png") == true }
 

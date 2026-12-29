@@ -63,27 +63,29 @@ final class ShootStore: ObservableObject {
     @Published private(set) var shots: [CompletedShot] = []
 
     private static let workingSize: CGFloat = 1800
-    private let folder: URL
-    private let indexURL: URL
+    private var folder: URL
+    private var indexURL: URL { folder.appendingPathComponent("shots.json") }
 
-    init(folder customFolder: URL? = nil) {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        folder = customFolder ?? documents.appendingPathComponent("Shoots", isDirectory: true)
-        indexURL = folder.appendingPathComponent("shots.json")
-        if let decoded = StorePersistence.decodeOrBackup([CompletedShot].self, from: indexURL) {
-            shots = decoded
-            finishDeletion()
-        }
+    init(folder: URL) {
+        self.folder = folder
+        open(folder)
+    }
+
+    /// Shows the shots kept in another folder. Finish any deletion first, because it can't be undone from here.
+    func open(_ folder: URL) {
+        self.folder = folder
+        deletion = []
+        scoringAttempted = []
+        thumbnails.removeAllObjects()
+        let decoded = StorePersistence.decodeOrBackup([CompletedShot].self, from: indexURL)
+        shots = decoded ?? []
+        if decoded != nil { finishDeletion() }
         LockedFiles.protect(folder)
-        #if DEBUG
-        if customFolder == nil, shots.isEmpty, ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile") {
-            seedDemo()
-        }
-        #endif
     }
 
     #if DEBUG
-    private func seedDemo() {
+    func seedDemo() {
+        guard shots.isEmpty else { return }
         let samples = Array(ReferenceCatalog.feedItems.lazy.filter { $0.preview != nil }.prefix(11))
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
@@ -178,12 +180,12 @@ final class ShootStore: ObservableObject {
     @discardableResult
     func keepOriginal(_ photo: UIImage, for shot: CompletedShot) -> Task<Void, Never>? {
         guard max(photo.size.width, photo.size.height) * photo.scale > Self.workingSize else { return nil }
-        let url = originalURL(for: shot)
+        let url = originalURL(for: shot), home = folder
         return Task {
             await Task.detached(priority: .userInitiated) {
                 try? photo.jpegData(compressionQuality: 0.92)?.write(to: url, options: .lockedWithPhone)
             }.value
-            if !shots.contains(where: { $0.id == shot.id }), !deletion.contains(where: { $0.element.id == shot.id }) {
+            if folder == home, !shots.contains(where: { $0.id == shot.id }), !deletion.contains(where: { $0.element.id == shot.id }) {
                 try? FileManager.default.removeItem(at: url)
             }
         }
