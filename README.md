@@ -4,10 +4,7 @@ An iPhone camera that helps you recreate a photo you like. Pick a reference (or 
 
 Photos and coaching stay on the phone. Only optional accounts go online, through Firebase.
 
-**Accounts:** optional, and connected to the Firebase project `poser-d7d98` by `Poser/FirebaseAccounts.swift`. Email and password work now. Still to do:
-
-- **Usernames** need a Firestore database. Create one in the Firebase console, then run `firebase deploy --only firestore:rules --project poser-d7d98`. Until then, saving a username fails and people can choose "Not now".
-- **Apple and Google** buttons stay hidden until those methods are turned on in Firebase and added to `FirebaseAccounts`.
+**Accounts:** optional, and connected to the Firebase project `poser-d7d98` by `Poser/FirebaseAccounts.swift`. Email, password and usernames work. The Apple and Google buttons are greyed out until those methods are turned on in Firebase and added to `FirebaseAccounts`. Usernames are kept in Firestore; after changing `firestore.rules`, run `firebase deploy --only firestore --project poser-d7d98`.
 
 ## How it works
 

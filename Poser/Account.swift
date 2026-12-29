@@ -56,7 +56,7 @@ enum Username {
 
 /// What the screens need from Firebase. Every failure should be thrown as an `AccountError`.
 @MainActor protocol AccountService {
-    /// The ways to log in that work. The screens hide the rest.
+    /// The ways to log in that work. The screens grey out the rest.
     var methods: Set<Account.Method> { get }
     /// Who is signed in right now, read when the app opens.
     var current: Account? { get }

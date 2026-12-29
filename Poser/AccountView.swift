@@ -79,16 +79,14 @@ struct AccountFlow<Art: View>: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 AccountProblem(text: problem)
-                if accounts.methods.contains(.apple) {
-                    method("Continue with Apple", ink: .poserPage, fill: .poserInk) {
-                        Image(systemName: "apple.logo").font(.system(size: 19, weight: .medium))
-                    } action: { enter(with: .apple) }
-                }
-                if accounts.methods.contains(.google) {
-                    method("Continue with Google") {
-                        Image("google").resizable().frame(width: 19, height: 19)
-                    } action: { enter(with: .google) }
-                }
+                method("Continue with Apple", ink: .poserPage, fill: .poserInk) {
+                    Image(systemName: "apple.logo").font(.system(size: 19, weight: .medium))
+                } action: { enter(with: .apple) }
+                .modifier(NotYet(when: !accounts.methods.contains(.apple)))
+                method("Continue with Google") {
+                    Image("google").resizable().frame(width: 19, height: 19)
+                } action: { enter(with: .google) }
+                .modifier(NotYet(when: !accounts.methods.contains(.google)))
                 method("Continue with email") {
                     Icon(name: "email", size: 20)
                 } action: {
@@ -134,6 +132,19 @@ struct AccountFlow<Art: View>: View {
         let unnamed = profile.profile.displayName == UserProfile.default.displayName
         if let name = account.name, account.username != nil || unnamed { profile.updateDisplayName(name) }
         if account.username != nil { onDone(false) }
+    }
+}
+
+/// Greys out a way to log in that isn't set up yet.
+private struct NotYet: ViewModifier {
+    let when: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(when)
+            .grayscale(when ? 1 : 0)
+            .opacity(when ? 0.35 : 1)
+            .accessibilityHint(when ? "Not available yet" : "")
     }
 }
 
