@@ -314,6 +314,11 @@ enum StickerEdge {
         lock.withLock { cache.object(forKey: image)?.drawn[key(width, edge)] }
     }
 
+    /// Returns once every edge asked for so far is drawn. The very first one can take a second, right after installing.
+    static func finish() async {
+        await withCheckedContinuation { done in queue.async { done.resume() } }
+    }
+
     static func draw(_ image: UIImage, width: CGFloat, edge: CGFloat = width) async -> Drawn? {
         if let drawn = ready(image, width: width, edge: edge) { return drawn }
         return await withCheckedContinuation { done in
@@ -341,7 +346,10 @@ struct StickerArt: View {
     var width: CGFloat?
     var edge = StickerEdge.width
     var template = false
+    /// On top of its own photo it can stay hidden until its edge is drawn, instead of starting with the saved one, which is too thick.
+    var waits = false
     @State private var measured: CGFloat = 0
+    @State private var plain: UIImage?
     @State private var last: (source: UIImage, drawn: StickerEdge.Drawn)?
 
     private struct Size: Equatable {
@@ -354,19 +362,47 @@ struct StickerArt: View {
         let width = (width ?? measured).rounded()
         let drawn = StickerEdge.ready(image, width: width, edge: edge) ?? (last?.source === image ? last?.drawn : nil)
         picture(image)
-            .opacity(drawn == nil ? 1 : 0)
+            .opacity(drawn == nil && (!waits || plain === image) ? 1 : 0)
             .overlay { if let drawn { picture(drawn.image).padding(-drawn.room) } }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if self.width == nil { measured = $0 } }
             .task(id: Size(image: image, width: width, edge: edge)) {
                 guard width > 0 else { return }
                 if last?.source === image { try? await Task.sleep(for: .milliseconds(80)) }
-                guard !Task.isCancelled, let made = await StickerEdge.draw(image, width: width, edge: edge), !Task.isCancelled else { return }
-                last = (image, made)
+                guard !Task.isCancelled else { return }
+                let made = await StickerEdge.draw(image, width: width, edge: edge)
+                guard !Task.isCancelled else { return }
+                guard let made else { return plain = image }
+                withAnimation(waits && last == nil ? .easeOut(duration: 0.16) : nil) { last = (image, made) }
             }
     }
 
     private func picture(_ image: UIImage) -> some View {
         Image(uiImage: image).resizable().renderingMode(template ? .template : .original).interpolation(.high)
+    }
+}
+
+/// A sticker on its way to another size, laid out at the size it starts with. Scaling one picture scales its white edge too,
+/// so it would jump on landing. This fades to the edge drawn for the other size on the way.
+struct StickerMorph: View {
+    let image: UIImage
+    let from: CGFloat
+    let to: CGFloat
+    let arrived: Bool
+
+    var body: some View {
+        ZStack {
+            // Stretched to the same size, the smaller one has the wider edge, so only that one has to fade.
+            art(max(from, to))
+            art(min(from, to)).opacity(arrived == (to < from) ? 1 : 0)
+        }
+    }
+
+    private func art(_ width: CGFloat) -> some View {
+        let shape = image.size.height / max(image.size.width, 1)
+        return StickerArt(image: image, width: width)
+            .frame(width: width, height: width * shape)
+            .scaleEffect(from / max(width, 1))
+            .frame(width: from, height: from * shape)
     }
 }
 
@@ -570,7 +606,7 @@ struct PopoutCard: View {
             .frame(width: card.width, height: card.height, alignment: .topLeading)
             .clipShape(RoundedRectangle(cornerRadius: 20))
             .overlay(alignment: .topLeading) {
-                StickerArt(image: sticker.image, width: sticker.frame.width * scale)
+                StickerArt(image: sticker.image, width: sticker.frame.width * scale, waits: true)
                     .frame(width: sticker.frame.width * scale, height: sticker.frame.height * scale)
                     .stickerShadow()
                     .offset(x: x + sticker.frame.minX * scale, y: y + sticker.frame.minY * scale)

@@ -512,7 +512,8 @@ struct HandoverView: View {
             case .corner: sticker.image.size.fitted(in: corner)
             case .start, .closed: spot.offsetBy(dx: 0, dy: travel)
             }
-            StickerArt(image: sticker.image, width: spot.width).stickerShadow()
+            StickerMorph(image: sticker.image, from: spot.width, to: sticker.image.size.fitted(in: corner).width, arrived: phase == .corner)
+                .stickerShadow()
                 .frame(width: spot.width, height: spot.height)
                 .scaleEffect(at.width / max(spot.width, 1))
                 .rotationEffect(.degrees(phase == .corner ? 4 : 0))

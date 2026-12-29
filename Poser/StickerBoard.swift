@@ -685,8 +685,8 @@ struct StickerCard: View {
     @ViewBuilder private var flyer: some View {
         if let cutout, let frame, let start, !reduceMotion {
             let seat = Self.spots(cutout, in: slot).sticker.offsetBy(dx: Self.inset, dy: Self.inset)
-            StickerArt(image: image, width: start.size.width)
-                .shadow(color: .black.opacity(0.32), radius: 2.5, y: 3)
+            StickerMorph(image: image, from: start.size.width, to: seat.width, arrived: open)
+                .shadow(color: .black.opacity(open ? 0 : 0.32), radius: 2.5, y: 3)
                 .frame(width: start.size.width, height: start.size.height)
                 .scaleEffect(open ? seat.width / start.size.width : 1)
                 .rotationEffect(.degrees(open ? 0 : start.angle))

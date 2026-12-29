@@ -730,7 +730,8 @@ struct HomeView: View {
                         PopoutCard(image: image, asset: asset(tile))
                             .contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
                     }
-                    .buttonStyle(PoserPressStyle(onPress: { if !selecting { hold.press(tile.id) } }))
+                    // No shrink on press: iOS can measure the card mid-press, then cut the top off the person's outline as it lands.
+                    .buttonStyle(PoserPressStyle(depth: 1, onPress: { if !selecting { hold.press(tile.id) } }))
                     .accessibilityLabel(selecting ? tile.title : "Try \(tile.title)")
                     .accessibilityAddTraits(picked ? .isSelected : [])
                     .contextMenu {
@@ -1144,6 +1145,7 @@ struct HomeView: View {
         let screen = UIScreen.main.bounds
         landed = false
         flights = people.compactMap { asset in
+        await StickerEdge.finish()
             guard let sticker = asset.sticker,
                   let from = next == .account ? pickSpot(asset) : frames["crowd-\(asset.assetName)"],
                   from.intersects(screen) else { return nil }
