@@ -1,3 +1,4 @@
+import FirebaseAuth
 import XCTest
 @testable import Poser
 
@@ -66,6 +67,16 @@ final class AccountTests: XCTestCase {
     func testClosingTheSignInSheetSaysNothing() {
         XCTAssertNil(AccountError.message(for: AccountError.cancelled))
         XCTAssertNotNil(AccountError.message(for: URLError(.badURL)))
+    }
+
+    func testFirebaseFailuresBecomeOnesTheScreensExplain() {
+        func from(_ code: AuthErrorCode) -> AccountError { FirebaseAccounts.translate(NSError(domain: AuthErrorDomain, code: code.rawValue)) }
+        XCTAssertEqual(from(.invalidCredential), .wrongLogin)
+        XCTAssertEqual(from(.emailAlreadyInUse), .emailInUse)
+        XCTAssertEqual(from(.requiresRecentLogin), .needsFreshLogin)
+        XCTAssertEqual(from(.networkError), .offline)
+        XCTAssertEqual(from(.internalError), .unknown)
+        XCTAssertEqual(FirebaseAccounts.translate(AccountError.usernameTaken), .usernameTaken)
     }
 
     func testDeletingPhoneDataKeepsTheAccount() {

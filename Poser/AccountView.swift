@@ -79,12 +79,16 @@ struct AccountFlow<Art: View>: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 AccountProblem(text: problem)
-                method("Continue with Apple", ink: .poserPage, fill: .poserInk) {
-                    Image(systemName: "apple.logo").font(.system(size: 19, weight: .medium))
-                } action: { enter(with: .apple) }
-                method("Continue with Google") {
-                    Image("google").resizable().frame(width: 19, height: 19)
-                } action: { enter(with: .google) }
+                if accounts.methods.contains(.apple) {
+                    method("Continue with Apple", ink: .poserPage, fill: .poserInk) {
+                        Image(systemName: "apple.logo").font(.system(size: 19, weight: .medium))
+                    } action: { enter(with: .apple) }
+                }
+                if accounts.methods.contains(.google) {
+                    method("Continue with Google") {
+                        Image("google").resizable().frame(width: 19, height: 19)
+                    } action: { enter(with: .google) }
+                }
                 method("Continue with email") {
                     Icon(name: "email", size: 20)
                 } action: {

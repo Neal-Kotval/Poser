@@ -2,9 +2,12 @@
 
 An iPhone camera that helps you recreate a photo you like. Pick a reference (or scan where you are to find one that fits), then follow live arrows until your friend, the pose, and the framing line up.
 
-Everything runs on the phone. There is no server or API key yet.
+Photos and coaching stay on the phone. Only optional accounts go online, through Firebase.
 
-**Accounts:** the screens are built but not connected. Write a type that follows `AccountService` in `Poser/Account.swift` using Firebase, then return it from `AccountStore.standard`. Until then, debug builds use a stand-in that keeps a pretend account on the phone, and release builds hide everything about accounts.
+**Accounts:** optional, and connected to the Firebase project `poser-d7d98` by `Poser/FirebaseAccounts.swift`. Email and password work now. Still to do:
+
+- **Usernames** need a Firestore database. Create one in the Firebase console, then run `firebase deploy --only firestore:rules --project poser-d7d98`. Until then, saving a username fails and people can choose "Not now".
+- **Apple and Google** buttons stay hidden until those methods are turned on in Firebase and added to `FirebaseAccounts`.
 
 ## How it works
 
@@ -18,7 +21,7 @@ Everything runs on the phone. There is no server or API key yet.
 - Build with an Xcode that includes the iOS 27 SDK. The app runs on iOS 26 and later; only the finishing tip needs iOS 27 with Apple Intelligence on.
 - Open `Poser.xcodeproj`, choose your own team under Signing & Capabilities, and run on an iPhone. Live coaching needs a real camera; the simulator shows a sample photo.
 
-Launch arguments: `-PoserDemoProfile` fills an empty profile with sample shots.
+Launch arguments: `-PoserDemoProfile` fills an empty profile with sample shots. In debug builds, `-PoserDemoAccounts` uses pretend accounts that never leave the phone.
 
 Unit tests:
 

@@ -56,6 +56,8 @@ enum Username {
 
 /// What the screens need from Firebase. Every failure should be thrown as an `AccountError`.
 @MainActor protocol AccountService {
+    /// The ways to log in that work. The screens hide the rest.
+    var methods: Set<Account.Method> { get }
     /// Who is signed in right now, read when the app opens.
     var current: Account? { get }
     /// Shows the Apple or Google sheet, and makes an account if there isn't one.
@@ -80,16 +82,16 @@ enum Username {
         account = service?.current
     }
 
-    /// Return the Firebase service here. Without one, the app hides everything about accounts.
+    /// Without a service, the app hides everything about accounts.
     static var standard: AccountStore {
         #if DEBUG
-        AccountStore(service: DemoAccounts())
-        #else
-        AccountStore(service: nil)
+        if ProcessInfo.processInfo.arguments.contains("-PoserDemoAccounts") { return AccountStore(service: DemoAccounts()) }
         #endif
+        return AccountStore(service: FirebaseAccounts())
     }
 
     var offered: Bool { service != nil }
+    var methods: Set<Account.Method> { service?.methods ?? [] }
 
     private func live() throws -> AccountService {
         guard let service else { throw AccountError.unknown }
@@ -131,6 +133,7 @@ enum Username {
 /// "poser" and "nathan" are taken, and the password "wrong" always fails.
 @MainActor final class DemoAccounts: AccountService {
     static let keys = ["poser.demoAccount", "poser.demoSignedIn"]
+    let methods: Set<Account.Method> = [.apple, .google, .password]
     private let defaults: UserDefaults
     private let delay: Duration
 

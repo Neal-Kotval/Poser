@@ -6,6 +6,7 @@ struct PoserApp: App {
     init() {
         guard ProcessInfo.processInfo.arguments.contains("-PoserShowWelcome") else { return }
         for key in ["poser.onboarding", "poser.sawWelcome", "poser.lastShoot", "poser.places", "poser.suggested"] + DemoAccounts.keys { UserDefaults.standard.removeObject(forKey: key) }
+        FirebaseAccounts()?.forget()
     }
     #endif
 
