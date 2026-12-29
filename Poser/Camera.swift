@@ -83,6 +83,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var isCapturing = false
     @Published private(set) var photosDeveloping = 0
     @Published private(set) var zoom: CGFloat = 1
+    /// Below 1 only on phones with an ultra wide lens.
+    #if targetEnvironment(simulator)
+    @Published private(set) var minZoom: CGFloat = 0.5
+    #else
+    @Published private(set) var minZoom: CGFloat = 1
+    #endif
     @Published var isReadingPose = false
     @Published var isPermissionDenied = false
     @Published var message: String?
@@ -199,7 +205,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 if !self.isConfigured {
                     self.session.beginConfiguration()
                     self.session.sessionPreset = .photo
-                    guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                    let lenses: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInWideAngleCamera]
+                    guard let camera = lenses.lazy.compactMap({ AVCaptureDevice.default($0, for: .video, position: .back) }).first,
                           let input = try? AVCaptureDeviceInput(device: camera),
                           self.session.canAddInput(input), self.session.canAddOutput(self.output),
                           self.session.canAddOutput(self.videoOutput) else {
@@ -224,8 +231,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                     if let connection = layer.connection, connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
                     self.isConfigured = true
                     self.device = camera
+                    // A camera with an ultra wide lens starts on it, so move to 1x before the first frame.
+                    let main = Self.mainLens(camera)
+                    if (try? camera.lockForConfiguration()) != nil {
+                        camera.videoZoomFactor = main
+                        camera.unlockForConfiguration()
+                    }
+                    let widest = camera.minAvailableVideoZoomFactor / main
                     DispatchQueue.main.async {
                         self.readiness.delegate = self
+                        self.minZoom = widest
                         self.setZoom(self.zoom)
                         self.follow(Self.center)
                     }
@@ -325,11 +340,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
     }
 
+    /// The device's own zoom factor that people know as 1x.
+    private static func mainLens(_ camera: AVCaptureDevice) -> CGFloat {
+        CGFloat(camera.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue ?? 1)
+    }
+
     func setZoom(_ value: CGFloat, smoothly: Bool = false) {
-        zoom = min(max(value, 1), 5)
-        let factor = zoom
+        zoom = min(max(value, minZoom), 5)
+        let shown = zoom
         adjust { camera in
-            let factor = min(factor, camera.activeFormat.videoMaxZoomFactor)
+            let factor = min(max(shown * Self.mainLens(camera), camera.minAvailableVideoZoomFactor), camera.maxAvailableVideoZoomFactor)
             if smoothly { camera.ramp(toVideoZoomFactor: factor, withRate: 8) }
             else {
                 if camera.isRampingVideoZoom { camera.cancelVideoZoomRamp() }
@@ -416,7 +436,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
             analyzedTargetID = current.id
         }
-        let isZoomed = connection.inputPorts.contains { (($0.input as? AVCaptureDeviceInput)?.device.videoZoomFactor ?? 1) > 1 }
+        // With several lenses, Apple doesn't say which one the delivered lens data describes.
+        let isZoomed = connection.inputPorts.contains {
+            guard let camera = ($0.input as? AVCaptureDeviceInput)?.device else { return false }
+            return camera.isVirtualDevice || camera.videoZoomFactor > 1
+        }
         guard let reading = analyzer.analyze(sampleBuffer, targetX: current.x, isZoomed: isZoomed) else { return }
         DispatchQueue.main.async {
             guard self.isReady, self.targetLock.withLock({ self.target?.id }) == current.id,
@@ -455,6 +479,7 @@ struct ShootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("poser.autoSave") private var autoSave = false
+    @AppStorage("poser.grid") private var showsGrid = false
     @StateObject private var camera: CameraModel
 
     @State private var pose: PoseChoice?
@@ -655,6 +680,13 @@ struct ShootView: View {
                                 .opacity(camera.isLive ? 1 : 0)
                                 .animation(.easeOut(duration: 0.15), value: camera.isLive)
                         }
+                        if showsGrid, pose != nil, !saveFailed {
+                            ThirdsGrid().stroke(.white.opacity(0.6), lineWidth: 1)
+                                .shadow(color: .black.opacity(0.5), radius: 1)
+                                .transition(.opacity)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                         if pose != nil, !saveFailed, let guide = camera.guide {
                             PoseFigure(target: guide, live: camera.live, aspect: camera.aspect,
                                        correction: camera.instruction.correction, framing: camera.instruction.kind)
@@ -666,6 +698,7 @@ struct ShootView: View {
                         }
                     }
                     .animation(.easeOut(duration: 0.15), value: focusMark == nil)
+                    .animation(.easeOut(duration: 0.15), value: showsGrid)
                     .contentShape(.rect)
                     .gesture(SpatialTapGesture().onEnded { tap in
                         guard camera.isReady, !saveFailed else { return }
@@ -723,7 +756,8 @@ struct ShootView: View {
 
     private var zoomButton: some View {
         let zoom = (camera.zoom * 10).rounded() / 10
-        return Button { camera.setZoom(zoom == 1 ? 2 : 1, smoothly: !reduceMotion) } label: {
+        let next = zoom == 1 ? 2 : zoom == 2 ? camera.minZoom : 1
+        return Button { camera.setZoom(next, smoothly: !reduceMotion) } label: {
             Text("\(zoom.formatted())×").font(.poser(15, .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)
                 .padding(.horizontal, 4)
@@ -797,6 +831,11 @@ struct ShootView: View {
                 let saved = likes.isLiked(asset.assetName)
                 roundButton(saved ? "bookmark-on" : "bookmark", label: saved ? "Remove from Saved" : "Save pose") { likes.toggle(asset.assetName) }
                     .sensoryFeedback(.selection, trigger: saved)
+                    .padding(.leading, 4)
+            }
+            if pose != nil, !saveFailed {
+                roundButton("grid", label: showsGrid ? "Hide grid" : "Show grid", on: showsGrid) { showsGrid.toggle() }
+                    .sensoryFeedback(.selection, trigger: showsGrid)
                     .padding(.leading, 4)
             }
             Spacer()
@@ -1000,11 +1039,11 @@ struct ShootView: View {
         }
     }
 
-    private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    private func roundButton(_ symbol: String, label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Icon(name: symbol)
                 .frame(width: 46, height: 46)
-                .background(.black.opacity(reduceTransparency ? 1 : 0.50), in: .circle)
+                .background(on ? Color.poserBlue : .black.opacity(reduceTransparency ? 1 : 0.50), in: .circle)
                 .contentShape(.circle)
         }
         .buttonStyle(.poser)
@@ -1181,6 +1220,19 @@ struct ShootView: View {
         guard !Task.isCancelled else { return }
         matches = result.filter { $0.score >= 0.22 }
         isScanning = false
+    }
+}
+
+private struct ThirdsGrid: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            for third: CGFloat in [1.0 / 3, 2.0 / 3] {
+                path.move(to: CGPoint(x: rect.width * third, y: 0))
+                path.addLine(to: CGPoint(x: rect.width * third, y: rect.height))
+                path.move(to: CGPoint(x: 0, y: rect.height * third))
+                path.addLine(to: CGPoint(x: rect.width, y: rect.height * third))
+            }
+        }
     }
 }
 

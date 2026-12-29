@@ -466,8 +466,8 @@ final class ShotSpecTests: XCTestCase {
 
     @MainActor func testZoomStaysInRangeAndFocusPointsTurnWithTheSensor() {
         let camera = CameraModel()
-        camera.setZoom(0.4)
-        XCTAssertEqual(camera.zoom, 1)
+        camera.setZoom(0.1)
+        XCTAssertEqual(camera.zoom, camera.minZoom)
         camera.setZoom(9)
         XCTAssertEqual(camera.zoom, 5)
         XCTAssertEqual(CameraModel.sensorPoint(CGPoint(x: 1, y: 0)), .zero, "upright top right is the sensor's top left")

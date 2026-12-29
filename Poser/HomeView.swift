@@ -266,7 +266,10 @@ struct HomeView: View {
                 .presentationBackground(.clear)
                 .preferredColorScheme(.dark)
             } else if let source = next.source, !reduceMotion {
-                camera(next).navigationTransition(.zoom(sourceID: source, in: cameraTransition))
+                camera(next)
+                    // The zoom adds its own pinch and swipe to close, which take over zooming and brightness.
+                    .interactiveDismissDisabled()
+                    .navigationTransition(.zoom(sourceID: source, in: cameraTransition))
             } else {
                 camera(next)
             }
