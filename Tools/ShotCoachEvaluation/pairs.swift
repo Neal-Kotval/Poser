@@ -24,7 +24,7 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
     struct Look {
         let shape: BodyShape?, pose: PoseSkeleton?, doubt: [PoseJoint: Double]
         init(_ reading: LiveReading) {
-            shape = reading.body.map { BodyShape($0, aspect: reading.frameAspect ?? 0.75) }
+            shape = reading.body.map { BodyShape($0, aspect: reading.frameAspect ?? 0.75, hands: reading.hands ?? [:]) }
             pose = reading.pose
             doubt = Dictionary(uniqueKeysWithValues: Body3D.joints.filter { reading.joints[$0] == nil }.map { ($0, CoachTolerances().unseenDegrees) })
         }
@@ -37,7 +37,7 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         let aspect = image.size.width / image.size.height
         // Vision may have followed someone else in the photo.
         if let live = first.body, live.miss(body.points, aspect: aspect) >= 0.3 { return nil }
-        return Photo(exact: BodyShape(body, aspect: aspect), first: Look(first), again: Look(again))
+        return Photo(exact: BodyShape(body, aspect: aspect, hands: first.hands ?? [:]), first: Look(first), again: Look(again))
     }
     var found: [Photo] = []
     await withTaskGroup(of: Photo?.self) { group in
@@ -67,7 +67,7 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         let limits = CoachTolerances()
         if isFlat { return match.score < limits.poseScore }
         return abs(match.turnDegrees) > limits.yawDegrees || abs(match.riseDegrees) > limits.riseDegrees
-            || match.fixes.contains { $0.degrees > ($0.joint == nil ? limits.leanDegrees : limits.limbDegrees) }
+            || match.fixes.contains { $0.handGap > 1 || $0.degrees > ($0.joint == nil ? limits.leanDegrees : limits.limbDegrees) }
     }
     print("\(found.count) photos, \(pairs.count) pairs")
     for (name, compare) in matchers {

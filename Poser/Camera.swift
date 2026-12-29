@@ -75,14 +75,17 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     var isMirror: Bool { referenceDetails?.isMirror == true }
     private var detailTips = DetailTips()
     private var detailCheck: Task<Void, Never>?
+    private var lastHandLook = Date.distantPast
     private var subject: CGRect?
     private var subjectBody: Body3D?
     /// Set to have the next frame checked for details. Guarded by `targetLock`.
     private var wantsFrame = false
+    /// Set to get the next frame as a stand-in until the photo is ready. Guarded by `targetLock`.
+    private var wantsPrint: (part: CGRect, show: (UIImage) -> Void)?
     private let frameContext = CIContext()
     private var wantsToRun = false
     private var isConfigured = false
-    private var developing: [Int64: (part: CGRect, completion: (UIImage) -> Void)] = [:] {
+    private var developing: [Int64: (part: CGRect, pressed: CMTime, completion: (UIImage) -> Void)] = [:] {
         didSet { photosDeveloping = developing.count }
     }
     /// Where focus follows the person, and nil while someone has tapped to choose it.
@@ -187,6 +190,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             if targetLock.withLock({ target?.id }) == id {
                 referenceDetails = details
                 coach?.details = details
+                if details?.touches?.contains(where: \.isHeld) == true { PhotoDetails.prepare() }
             }
         }
     }
@@ -201,14 +205,28 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private func checkDetails(in frame: CGImage) {
         guard detailCheck == nil, let referenceDetails else { return }
         let subject = subject, body = subjectBody
-        detailCheck = Task { @MainActor [weak self] in
-            let image = UIImage(cgImage: frame)
-            let seen = await PhotoDetails.read(image, subject: subject)
-            var tip = seen.flatMap { PhotoDetails.tip(reference: referenceDetails, shot: $0) }
-            if tip == nil, let object = referenceDetails.heldObject, let body, await PhotoDetails.handsAreEmpty(in: image, body: body) {
-                tip = "Ask them to hold \(object)"
+        if let hand = coach?.handToCheck, let body {
+            detailCheck = Task { @MainActor [weak self] in
+                let start = Date(), isEmpty = await PhotoDetails.handIsEmpty(isLeft: hand == .leftWrist, in: UIImage(cgImage: frame), body: body)
+                guard let self else { return }
+                self.recorder?.write(.look(tip: isEmpty.map { "\(hand.rawValue) \($0 ? "is empty" : "holds something")" }, saw: nil, seconds: Date().timeIntervalSince(start)))
+                guard !Task.isCancelled else { return }
+                self.detailCheck = nil
+                self.lastHandLook = Date()
+                self.coach?.handIsEmpty = isEmpty ?? false
             }
-            guard let self, !Task.isCancelled else { return }
+            return
+        }
+        // The closer look already answered for what they hold.
+        var wanted = referenceDetails
+        if coach?.handIsEmpty != nil { (wanted.prop, wanted.hands) = (nil, nil) }
+        detailCheck = Task { @MainActor [weak self] in
+            let image = UIImage(cgImage: frame), start = Date()
+            let seen = await PhotoDetails.read(image, subject: subject)
+            let tip = seen.flatMap { PhotoDetails.tip(reference: wanted, shot: $0) }
+            guard let self else { return }
+            self.recorder?.write(.look(tip: tip, saw: seen, seconds: Date().timeIntervalSince(start)))
+            guard !Task.isCancelled else { return }
             self.detailCheck = nil
             if self.detailTips.found(tip) {
                 self.targetLock.withLock { self.wantsFrame = true }
@@ -221,6 +239,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         coach.visibleRegion = visibleRegion
         coach.details = referenceDetails
         coach.framesItself = true
+        coach.looksAtHands = PhotoDetails.hasModel
         coach.canEnlarge = !isZoomChosen
         coach.frame = frame
         recorder?.write(.coach(spec: spec, pose: pose, aspect: aspect))
@@ -253,9 +272,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let pitch = gravity.map { asin(max(-1, min(1, $0.z))) * 180 / .pi }
         let now = Date()
         let next = coach.update(reading: reading, pitchDegrees: pitch, rollDegrees: roll, now: now)
-        recorder?.write(.frame(.init(time: now, reading: reading, pitch: pitch, roll: roll, zoom: zoom, canZoomOut: coach.canZoomOut,
-                                     canZoomIn: coach.canZoomIn, canBrighten: coach.canBrighten, canEnlarge: coach.canEnlarge,
-                                     region: coach.visibleRegion, details: coach.details, tip: next.shootText)))
+        let region = coach.visibleRegion
         if frame != coach.frame { frame = coach.frame }
         if let ratio = reading.frameAspect, ratio != aspect {
             aspect = ratio
@@ -266,10 +283,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         subject = reading.subjectBox
         subjectBody = reading.body
         let canCheck = referenceDetails != nil && ![.serious, .critical].contains(ProcessInfo.processInfo.thermalState)
-        if detailTips.shouldCheck(isMatched: shown.kind == .hold && canCheck) {
+        let looksAtHand = canCheck && coach.handToCheck != nil && detailCheck == nil && Date().timeIntervalSince(lastHandLook) > 2
+        if detailTips.shouldCheck(isMatched: shown.kind == .hold && canCheck && coach.handToCheck == nil) || looksAtHand {
             targetLock.withLock { wantsFrame = true }
         }
         if shown.kind == .hold, let detail = detailTips.current() { shown = .detail(detail) }
+        recorder?.write(.frame(.init(time: now, reading: reading, pitch: pitch, roll: roll, zoom: zoom, canZoomOut: coach.canZoomOut,
+                                     canZoomIn: coach.canZoomIn, canBrighten: coach.canBrighten, canEnlarge: coach.canEnlarge,
+                                     region: region, details: coach.details, tip: next.shootText, shown: shown.shootText,
+                                     looksAtHands: coach.looksAtHands, handIsEmpty: coach.handIsEmpty)))
         if shown.correction != nil || shown.kind == .panLeft || shown.kind == .panRight {
             let seen = (reading.body?.visible ?? reading.joints).mapValues(frame.shown)
             var joints = seen
@@ -363,6 +385,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                         connection.isCameraIntrinsicMatrixDeliveryEnabled = true
                     }
                     self.session.commitConfiguration()
+                    self.turnUpright()
                     if let connection = layer.connection, connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
                     self.isConfigured = true
                     self.device = camera
@@ -418,15 +441,26 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         #endif
     }
 
-    func capture(sample: UIImage?, completion: @escaping (UIImage) -> Void) {
+    /// Turning takes a moment, so it is done before the first photo and not while someone waits for it.
+    private func turnUpright() {
+        guard let connection = output.connection(with: .video), connection.videoRotationAngle != 90, connection.isVideoRotationAngleSupported(90) else { return }
+        connection.videoRotationAngle = 90
+    }
+
+    /// `print` gets the live picture right away, since the photo takes up to a second or so to be ready.
+    func capture(sample: UIImage?, print: @escaping (UIImage) -> Void, completion: @escaping (UIImage) -> Void) {
         guard canShoot else { return }
+        recorder?.write(.shot(Date()))
         message = nil
         let settings = AVCapturePhotoSettings()
         let id = settings.uniqueID
-        developing[id] = (frame.source(of: visibleRegion), completion)
+        let part = frame.source(of: visibleRegion)
+        developing[id] = (part, CMClockGetTime(CMClockGetHostTimeClock()), completion)
         #if targetEnvironment(simulator)
+        if let sample { print(Self.crop(sample, to: part)) }
         finish(id, sample)
         #else
+        targetLock.withLock { wantsPrint = (part, print) }
         readiness.startTrackingCaptureRequest(using: settings)
         queue.async {
             guard self.session.isRunning, let connection = self.output.connection(with: .video), connection.isActive else {
@@ -436,7 +470,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 }
                 return
             }
-            if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
+            self.turnUpright()
             self.output.capturePhoto(with: settings, delegate: self)
         }
         #endif
@@ -449,8 +483,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let image = error == nil ? photo.fileDataRepresentation().flatMap(UIImage.init(data:)) : nil
-        let id = photo.resolvedSettings.uniqueID
-        DispatchQueue.main.async { self.finish(id, image) }
+        let id = photo.resolvedSettings.uniqueID, taken = photo.timestamp
+        DispatchQueue.main.async {
+            if let pressed = self.developing[id]?.pressed {
+                self.recorder?.write(.photo(ready: (CMClockGetTime(CMClockGetHostTimeClock()) - pressed).seconds, moment: taken.isValid ? (taken - pressed).seconds : nil))
+            }
+            self.finish(id, image)
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
@@ -580,6 +619,17 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             framesSeen += 1
             if framesSeen == 6 { DispatchQueue.main.async { self.isLive = true } }
         }
+        let wanted = targetLock.withLock {
+            defer { wantsPrint = nil }
+            return wantsPrint
+        }
+        if let wanted, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            let image = CIImage(cvPixelBuffer: pixels).oriented(.right), size = image.extent.size, part = wanted.part
+            let shown = CGRect(x: part.minX * size.width, y: (1 - part.maxY) * size.height, width: part.width * size.width, height: part.height * size.height)
+            let scale = min(1, 1200 / max(shown.height, 1))
+            let small = image.cropped(to: shown).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            if let print = frameContext.createCGImage(small, from: small.extent) { DispatchQueue.main.async { wanted.show(UIImage(cgImage: print)) } }
+        }
         guard let current = targetLock.withLock({ target }) else { return }
         if analyzedTargetID != current.id {
             analyzer = LiveFrameAnalyzer()
@@ -653,8 +703,8 @@ struct ShootView: View {
     @State private var showReference = false
     @State private var review: CompletedShot?
     @State private var pile: [CompletedShot] = []
-    @State private var pileAppearance = 0
-    @State private var dropping: UIImage?
+    @State private var presses = 0
+    @State private var dropping: Drop?
     @State private var frames = ScreenFrames()
     @State private var matchesShown = false
     @State private var pending: [PendingTake] = []
@@ -685,7 +735,16 @@ struct ShootView: View {
         self.onClose = onClose
     }
 
+    /// A print on its way to the pile, from the live picture. It stays on top until the photo itself is there.
+    private struct Drop {
+        let press: Int
+        let picture: UIImage
+        var shot: UUID?
+        var hasLanded = false
+    }
+
     private struct PendingTake {
+        let press: Int
         let image: UIImage
         let reference: PoseChoice
         let date: Date
@@ -827,13 +886,17 @@ struct ShootView: View {
         } message: {
             Text("You can keep it here and try saving again.")
         }
-        .sensoryFeedback(.impact(weight: .light), trigger: pileAppearance)
+        .sensoryFeedback(.impact(weight: .medium), trigger: presses)
+        .onChange(of: camera.message) { _, problem in if problem != nil { dropping = nil } }
         .sensoryFeedback(.impact(weight: .light), trigger: matched) { _, now in now && !waiting }
         .overlay {
             if let dropping, let from = frames["finder"], let to = frames["pile"] {
-                ShotDrop(photo: dropping, from: from,
-                         to: CGRect(x: to.midX - 30, y: to.midY - 39, width: 60, height: 78)) { self.dropping = nil }
-                    .id(pileAppearance)
+                ShotDrop(photo: dropping.picture, from: from, to: CGRect(x: to.midX - 30, y: to.midY - 39, width: 60, height: 78)) {
+                    guard self.dropping?.press == dropping.press else { return }
+                    self.dropping?.hasLanded = true
+                    if self.dropping?.shot != nil { self.dropping = nil }
+                }
+                .id(dropping.press)
             }
         }
     }
@@ -848,6 +911,13 @@ struct ShootView: View {
                         } else {
                             picture(in: frame.size)
                         }
+                        Color.black
+                            .keyframeAnimator(initialValue: 0.0, trigger: presses) { $0.opacity($1) } keyframes: { _ in
+                                LinearKeyframe(0.85, duration: 0.03)
+                                LinearKeyframe(0, duration: 0.16, timingCurve: .easeOut)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                         if showsGrid, pose != nil, !saveFailed {
                             ThirdsGrid().stroke(.white.opacity(0.6), lineWidth: 1)
                                 .shadow(color: .black.opacity(0.5), radius: 1)
@@ -1088,7 +1158,7 @@ struct ShootView: View {
                             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.white, lineWidth: 4) }
                             .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
                             .rotationEffect(.degrees([-1, 6, -8][index]))
-                            .opacity(index == 0 && dropping != nil ? 0 : 1)
+                            .opacity(dropping?.shot == take.id ? 0 : 1)
                     }
                 }
                 .frame(width: 76, height: 78)
@@ -1340,13 +1410,18 @@ struct ShootView: View {
     }
 
     private func takePhoto() {
-        guard camera.finderSize.width > 0, camera.finderSize.height > 0, !saveFailed, pose != nil || !isBusy else { return }
+        guard camera.canShoot, camera.finderSize.width > 0, camera.finderSize.height > 0, !saveFailed, pose != nil || !isBusy else { return }
         let selected = pose
         let date = Date()
         let wasMatched = matched
-        camera.capture(sample: sample) { image in
+        presses += 1
+        let press = presses
+        camera.capture(sample: sample) { picture in
+            // Nothing would take a print off the pile again if the photo beat it there.
+            if selected != nil, !reduceMotion, press == presses, camera.photosDeveloping > 0 { dropping = Drop(press: press, picture: picture) }
+        } completion: { image in
             if let selected {
-                pending.append(PendingTake(image: image, reference: selected, date: date, matched: wasMatched))
+                pending.append(PendingTake(press: press, image: image, reference: selected, date: date, matched: wasMatched))
                 savePending()
             } else {
                 isScanning = true
@@ -1370,10 +1445,10 @@ struct ShootView: View {
             if reduceMotion {
                 withAnimation(.easeOut(duration: 0.15)) { pile.insert(shot, at: 0) }
             } else {
-                dropping = shoots.photoThumbnail(for: shot)
                 pile.insert(shot, at: 0)
+                if dropping?.press == take.press { dropping?.shot = shot.id }
+                if dropping?.shot != nil, dropping?.hasLanded == true { dropping = nil }
             }
-            pileAppearance += 1
             matchedPoseID = take.matched ? take.reference.id : nil
             savedBanner = true
             bannerTask?.cancel()
@@ -1398,6 +1473,7 @@ struct ShootView: View {
             return true
         } catch {
             saveFailed = true
+            dropping = nil
             return false
         }
     }

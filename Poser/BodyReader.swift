@@ -1,5 +1,7 @@
 import CoreImage
 import CoreML
+import Vision
+import simd
 
 /// Reads the whole body from a photo on the phone, for photos that aren't in the library.
 /// Uses SAM 3D Body, the model behind the library's poses, or InstantHMR when that one is missing or won't fit.
@@ -186,5 +188,54 @@ enum BodyReader {
         guard let bytes = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let stride = CVPixelBufferGetBytesPerRow(buffer)
         return (0..<512 * 512).map { Float(bytes[$0 / 512 * stride + $0 % 512 * 4 + 3]) / 255 }
+    }
+}
+
+/// Where hands are. The body models stop at the wrist, which hardly moves between a hand in the hair and one under the chin.
+enum HandReader {
+    private static let knuckles: [VNHumanHandPoseObservation.JointName] = [.indexMCP, .middleMCP, .ringMCP, .littleMCP]
+
+    /// The middle of each hand, by the wrist of `body` it belongs to.
+    static func hands(of body: Body3D, aspect: CGFloat, using handler: VNImageRequestHandler) -> [PoseJoint: CGPoint] {
+        let request = VNDetectHumanHandPoseRequest()
+        // Room for the people around them.
+        request.maximumHandCount = 6
+        VisionRunner.perform(request, on: handler)
+        let torso = length(of: body, aspect: aspect)
+        var found: [(gap: CGFloat, wrist: PoseJoint, index: Int, hand: CGPoint)] = []
+        for (index, observation) in (request.results ?? []).enumerated() {
+            let points = ((try? observation.recognizedPoints(.all)) ?? [:]).filter { $0.value.confidence > 0.3 }
+                .mapValues { CGPoint(x: $0.location.x, y: 1 - $0.location.y) }
+            let spots = knuckles.compactMap { points[$0] }
+            guard spots.count >= 2 else { continue }
+            let hand = CGPoint(x: spots.map(\.x).reduce(0, +) / CGFloat(spots.count), y: spots.map(\.y).reduce(0, +) / CGFloat(spots.count))
+            for wrist in [PoseJoint.leftWrist, .rightWrist] {
+                let place = body.points[wrist]!
+                let gap = [points[.wrist] ?? hand, hand].map { hypot(($0.x - place.x) * aspect, $0.y - place.y) }.min()! / torso
+                if gap < 0.3 { found.append((gap, wrist, index, hand)) }
+            }
+        }
+        var hands: [PoseJoint: CGPoint] = [:], used: Set<Int> = []
+        for match in found.sorted(by: { $0.gap < $1.gap }) where hands[match.wrist] == nil && !used.contains(match.index) {
+            hands[match.wrist] = match.hand
+            used.insert(match.index)
+        }
+        return hands
+    }
+
+    /// A closer look, which finds small and dark hands that the whole picture misses.
+    static func shows(_ wrist: PoseJoint, of body: Body3D, aspect: CGFloat, using handler: VNImageRequestHandler) -> Bool {
+        let place = body.points[wrist]!, reach = length(of: body, aspect: aspect) * 0.6
+        let part = CGRect(x: place.x - reach / aspect, y: 1 - place.y - reach, width: reach * 2 / aspect, height: reach * 2)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard part.width > 0.02, part.height > 0.02 else { return false }
+        let request = VNDetectHumanHandPoseRequest()
+        request.regionOfInterest = part
+        VisionRunner.perform(request, on: handler)
+        return request.results?.isEmpty == false
+    }
+
+    private static func length(of body: Body3D, aspect: CGFloat) -> CGFloat {
+        max(CGFloat(simd_length(BodyShape(body, aspect: aspect).back)) * body.pointsPerMeter, 0.01)
     }
 }

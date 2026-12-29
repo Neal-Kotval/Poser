@@ -94,6 +94,10 @@ struct LiveReading: Codable {
     var confirmed: Set<PoseJoint> = []
     /// Ankles that neither Vision nor their outline shows. From the last full look.
     var hiddenAnkles: Set<PoseJoint> = []
+    /// See `HandReader.hands`. Nil before the first full look.
+    var hands: [PoseJoint: CGPoint]?
+    /// Wrists whose hand shows nowhere, even up close. From the last full look.
+    var hiddenHands: Set<PoseJoint>?
     var silhouette: [CGPoint] = []
     /// The whole body in 3D, including joints Vision missed.
     var body: Body3D?
@@ -135,6 +139,7 @@ struct AutoFrame: Codable, Equatable {
         copy.subjectBox = reading.subjectBox.map(shown)
         copy.joints = reading.joints.mapValues(shown)
         copy.torsoJoints = reading.torsoJoints.mapValues(shown)
+        copy.hands = reading.hands?.mapValues(shown)
         copy.silhouette = reading.silhouette.map(shown)
         copy.body = reading.body?.moved(by: shown)
         return copy
@@ -248,6 +253,11 @@ final class LiveFrameAnalyzer {
               next.miss(body, aspect: aspect) < 0.2, !next.visible.isEmpty else { return nil }
         var reading = last
         reading.body = next
+        // They move with their wrists until the next full look.
+        reading.hands = last.hands?.reduce(into: [:]) {
+            let from = body.points[$1.key]!, to = next.points[$1.key]!
+            $0[$1.key] = CGPoint(x: $1.value.x + to.x - from.x, y: $1.value.y + to.y - from.y)
+        }
         reading.subjectBox = last.subjectBox?.offsetBy(dx: next.head.x - body.head.x, dy: next.head.y - body.head.y)
         return reading
     }
@@ -367,6 +377,11 @@ final class LiveFrameAnalyzer {
             reading.joints = body.matched(points, aspect: aspect)
             reading.disputed = body.disputed(by: reading.joints, aspect: aspect)
             reading.confirmed = Set(reading.joints.keys).subtracting(reading.disputed)
+            let hands = HandReader.hands(of: body, aspect: aspect, using: handler)
+            reading.hands = hands
+            reading.hiddenHands = Set([PoseJoint.leftWrist, .rightWrist].filter {
+                hands[$0] == nil && reading.joints[$0] == nil && !HandReader.shows($0, of: body, aspect: aspect, using: handler)
+            })
             if reading.silhouette.count >= 3 {
                 let outline = CGMutablePath()
                 outline.addLines(between: reading.silhouette)
@@ -553,13 +568,13 @@ struct CoachInstruction: Equatable {
 
     /// Where the hand belongs, which says more than how to move the arm. The 3D body makes these words true for any photo;
     /// only a pocket has to be seen in the photo itself.
-    static func place(_ spot: BodyShape.HandSpot, hand: PoseJoint, both: Bool, inPocket: Bool) -> CoachInstruction {
+    static func place(_ spot: BodyShape.HandSpot, hand: PoseJoint, both: Bool, inPocket: Bool, byHead: String? = nil) -> CoachInstruction {
         let side = hand == .leftWrist ? "left" : "right"
         let what = both ? "both hands" : "their \(side) hand"
         let text: String
         switch spot {
         case .aboveHead: text = "raise \(what) above their head"
-        case .face: text = "bring \(what) to their face or hair"
+        case .face: text = "bring \(what) \(byHead ?? "to their face or hair")"
         case .crossed: text = "cross their arms"
         case .together: text = "bring their hands together"
         case .knee: text = both ? "rest their hands on their knees" : "rest \(what) on their knee"
@@ -570,6 +585,12 @@ struct CoachInstruction: Equatable {
                 : both ? "bring both hands to their hips" : "bring \(what) to their hip"
         }
         return goal(text, correction: hand)
+    }
+
+    /// For a hand the photo shows and the camera can't see. `object` is what it holds in the photo.
+    static func show(_ hand: PoseJoint, holding object: String?) -> CoachInstruction {
+        let what = hand == .leftWrist ? "their left hand" : "their right hand"
+        return goal(object.map { "hold \($0) in \(what)" } ?? "show \(what)", correction: hand)
     }
 
     /// `object` is what the hand rests on in the photo, such as "a railing".
@@ -588,6 +609,12 @@ struct CoachInstruction: Equatable {
     }
 
     static let showLegs = goal("move to where their legs show", about: "legs")
+
+    /// For a limb the camera can't judge.
+    static func compare(_ limb: PoseJoint) -> CoachInstruction {
+        let name = switch limb { case .leftWrist: "left arm"; case .rightWrist: "right arm"; case .leftAnkle: "left leg"; default: "right leg" }
+        return .detail("Ask them to match their \(name) to the photo")
+    }
 
     static func lean(on object: String?) -> CoachInstruction { goal("lean on \(object ?? "something")", about: "lean") }
 
@@ -685,6 +712,8 @@ struct CoachTolerances {
     var cutOffMeters = 0.02
     /// Long enough for two full looks to agree that something hides their legs.
     var hiddenSeconds = 1.5
+    /// The longest to wait for a close look at a hand before a match counts without it.
+    var lookSeconds = 5.0
     /// Wider, because turning the body also changes the spacing between joints.
     var torsoSizeFraction = 0.2
     var poseScore = 85
@@ -734,8 +763,35 @@ final class LiveCoach {
     private var whole: [PoseJoint?] = []
     /// Around the same parts of the person, in meters past each edge of the picture.
     private var past: Edges?
+    /// A match can't start while a hand or the legs from the photo are out of sight. Once it has, one bad look doesn't end it.
+    private var isMissingSomething: Bool {
+        instruction?.kind.isMatch != true && (legsHiddenFor != nil || !handsHiddenFor.isEmpty
+            || (handToCheck != nil && handIsEmpty == nil && waitedForLook < tolerances.lookSeconds))
+    }
+    /// The hand that holds something in the photo, and what.
+    private var holding: (hand: PoseJoint, object: String)? {
+        let held = details?.touches?.filter(\.isHeld) ?? []
+        return (held.first { spec.hands?[$0.hand] != nil } ?? held.first).map { ($0.hand, $0.object) }
+    }
+    /// Someone has to look closely at this hand, because the body can't show whether it holds anything.
+    var handToCheck: PoseJoint? {
+        guard looksAtHands, handIsEmpty != false, let hand = holding?.hand, shape?.hands[hand] != nil else { return nil }
+        return hand
+    }
+    /// Set when there is a model that can look.
+    var looksAtHands = false
+    /// What the last look said. Nil before the first one, and false for good once the hand holds something.
+    var handIsEmpty: Bool? {
+        didSet {
+            // Where the arm is starts over once there is something in the hand.
+            if oldValue == true, handIsEmpty == false, let hand = holding?.hand { (givenUp[hand.rawValue], attempts[hand.rawValue]) = (nil, nil) }
+        }
+    }
+    private var waitedForLook = 0.0
     private var ankles: Set<PoseJoint> { Set(whole.compactMap { $0 }) }
-    private var legsHiddenFor = 0.0
+    /// Nil while they show.
+    private var legsHiddenFor: Double?
+    private var handsHiddenFor: [PoseJoint: Double] = [:]
     private var bearings: [PoseJoint: SIMD3<Float>] = [:]
     private let referenceFocalRatio: CGFloat
     /// Moving the guide only moves the target. The coach keeps what it already knows about the subject.
@@ -757,6 +813,9 @@ final class LiveCoach {
     private var bestFaceLight: Double?
     /// How long each light tip has been up.
     private var lightTipShown: [CoachInstruction.Kind: Double] = [:]
+    private let unreadable: [PoseJoint]
+    /// How long each limb the camera can't judge has been asked about.
+    private var compareShown: [PoseJoint: Double] = [:]
     private var clock = Date()
     private var sinceLastUpdate = 0.0
     private var attempts: [String: (best: Double, worst: Double, seconds: Double)] = [:]
@@ -794,7 +853,8 @@ final class LiveCoach {
         self.guidePlacement = guidePlacement
         self.liveAspect = liveAspect
         self.referencePose = referencePose
-        referenceShapes = spec.body.map { [$0, spec.quickBody].compactMap { $0.map { BodyShape($0, aspect: spec.imageAspect) } } } ?? []
+        referenceShapes = spec.body.map { [$0, spec.quickBody].compactMap { $0.map { BodyShape($0, aspect: spec.imageAspect, hands: spec.hands ?? [:]) } } } ?? []
+        unreadable = PoseMatcher.unreadable(referenceShapes, seen: spec.seenJoints)
         framesHead = referenceShapes.first.map { !$0.shown.isSuperset(of: [.leftHip, .rightHip]) } ?? false
         self.tolerances = tolerances
         self.switchAfter = switchAfter
@@ -896,7 +956,7 @@ final class LiveCoach {
                 givenUp[part] = nil
                 if part == CoachInstruction.zoomOut.part { givenUp[CoachInstruction.stepBack(meters: nil).part] = nil }
             }
-            let limit = isShowing ? tolerances.releaseFraction : instruction?.kind == .hold ? tolerances.leaveHold : 1
+            let limit = isShowing ? tolerances.releaseFraction : instruction?.kind.isMatch == true ? tolerances.leaveHold : 1
             return coming > limit && canStillHelp(problem)
         }
         if let worst = open.max(by: { $0.urgency < $1.urgency }) {
@@ -919,8 +979,13 @@ final class LiveCoach {
         }
         if (shape == nil && spec.distanceMeters != nil && smoothed.distanceMeters == nil)
             || ((canJudgePose || spec.silhouette.count >= 3) && poseMatch == nil)
-            || !givenUp.isEmpty {
+            || !givenUp.isEmpty || isMissingSomething {
             return .checkSetup
+        }
+        for limb in unreadable {
+            let tip = CoachInstruction.compare(limb)
+            compareShown[limb, default: 0] += instruction == tip ? sinceLastUpdate : 0
+            if compareShown[limb]! < tolerances.lightTipSeconds { return tip }
         }
         return .hold
     }
@@ -1048,24 +1113,32 @@ final class LiveCoach {
         let posture = postureProblem
         if let posture { problems.append(posture) }
         if let head = headProblem { problems.append(head) }
-        let legsHidden = legsHiddenFor > tolerances.hiddenSeconds
+        let legsHidden = (legsHiddenFor ?? 0) > tolerances.hiddenSeconds
         let legs = legsHidden ? Problem(tip: .showLegs, error: 2) : legProblem, lean = leanProblem
         if (posture?.error ?? 0) == 0 { problems += [legs, lean].compactMap { $0 } }
         // These change both legs or the whole back at once, so one limb at a time would only be confusing.
         let legsMove = (posture?.error ?? 0) > 0 || (legs?.error ?? 0) > 1, backMoves = (lean?.error ?? 0) > 1
-        let fixes = poseMatch.fixes.filter {
-            $0.joint == .leftAnkle || $0.joint == .rightAnkle ? !legsMove : $0.joint != nil || !backMoves
+        let hidden = [PoseJoint.leftWrist, .rightWrist].filter { handsHiddenFor[$0, default: 0] > tolerances.hiddenSeconds }
+        problems += hidden.map { hand in
+            Problem(tip: .show(hand, holding: details?.touches?.first { $0.hand == hand && $0.isHeld }?.object), error: 2)
+        }
+        if handIsEmpty == true, let holding, !hidden.contains(holding.hand) {
+            problems.append(Problem(tip: .show(holding.hand, holding: holding.object), error: 2))
+        }
+        let fixes = poseMatch.fixes.filter { fix in
+            fix.joint == .leftAnkle || fix.joint == .rightAnkle ? !legsMove : fix.joint.map { !hidden.contains($0) } ?? !backMoves
         }
         let misplaced = fixes.filter { $0.spot != nil && !$0.isThere && $0.degrees > tolerances.limbDegrees }
         let resting = fixes.filter { $0.spot == nil && !$0.isNear && $0.degrees > tolerances.limbDegrees }
             .compactMap { $0.joint.flatMap { details?.support(of: $0) } }
         return problems + fixes.map { fix in
-            let error = fix.degrees / (fix.joint == nil ? tolerances.leanDegrees : tolerances.limbDegrees) * (fix.isThere ? tolerances.placedHandRoom : 1)
+            let error = max(fix.handGap, fix.degrees / (fix.joint == nil ? tolerances.leanDegrees : tolerances.limbDegrees) * (fix.isThere ? tolerances.placedHandRoom : 1))
             if let hand = fix.joint, let spot = fix.spot, !fix.isThere {
                 let inPocket = details?.isInPocket(hand) ?? false
                 let both = misplaced.count == 2 && misplaced[0].spot == misplaced[1].spot
                     && (spot != .hip || misplaced.allSatisfy { $0.joint.map { details?.isInPocket($0) ?? false } == inPocket })
-                return Problem(tip: .place(spot, hand: hand, both: both, inPocket: inPocket), error: error)
+                let places = Set([true, false].filter { both || $0 == (hand == .leftWrist) }.map { referenceShapes.first?.placeByHead(isLeft: $0) })
+                return Problem(tip: .place(spot, hand: hand, both: both, inPocket: inPocket, byHead: places.count == 1 ? places.first! : nil), error: error)
             }
             if let hand = fix.joint, fix.spot == nil, !fix.isNear, let object = details?.support(of: hand) {
                 return Problem(tip: .rest(on: object, hand: hand, both: resting == [object, object]), error: error)
@@ -1095,11 +1168,21 @@ final class LiveCoach {
 
     /// The ears show which way a head points from any side. Looking up or down needs a face.
     private var headProblem: Problem? {
+        let looksAway = spec.faceTurn == nil && details?.looksAtCamera != true
+            && spec.body.map { $0.pointsPerMeter > 0.25 && CGRect(x: 0, y: 0, width: 1, height: 1).contains($0.head) } ?? false
         // From the wrong side, a head points the wrong way too.
         guard let poseMatch, abs(poseMatch.turnDegrees) <= tolerances.yawDegrees, let yaw = shape?.headYawDegrees,
               let wanted = referenceShapes.compactMap(\.headYawDegrees).min(by: {
                   abs(Self.angleDifference($0, yaw)) < abs(Self.angleDifference($1, yaw))
               }) else { return nil }
+        // The ears miss how far a head is turned when a hand or hair is in the way. A big head without a face in the photo
+        // is turned well away, so a live face that looks at the camera can't match it.
+        if looksAway, abs(wanted) > 25, let face = smoothed.faceTurn {
+            let side = wanted > 0 ? 1.0 : -1, toward = face.yaw * side
+            if toward < 25 {
+                return Problem(tip: .head(from: face, to: FaceTurn(yaw: 70 * side, pitch: face.pitch), looksAtCamera: false), error: (70 - toward) / 45, weight: 0.7)
+            }
+        }
         let target = FaceTurn(yaw: wanted, pitch: spec.faceTurn?.pitch ?? 0)
         let live = FaceTurn(yaw: yaw, pitch: smoothed.faceTurn?.pitch ?? target.pitch)
         return Problem(tip: .head(from: live, to: target, looksAtCamera: details?.looksAtCamera, body: referenceShapes.first?.yawDegrees.map { -$0 }),
@@ -1237,7 +1320,8 @@ final class LiveCoach {
         shape = nil
         spot = nil
         past = nil
-        legsHiddenFor = 0
+        legsHiddenFor = nil
+        handsHiddenFor = [:]
         bearings = [:]
     }
 
@@ -1367,8 +1451,15 @@ final class LiveCoach {
                 BodySpot(center: CGPoint(x: blend(old.center.x, new.center.x), y: blend(old.center.y, new.center.y)), size: blend(old.size, new.size), scale: blend(old.scale, new.scale))
             } ?? new
             measureEdges(of: body, hidden: reading.hiddenAnkles)
-            let look = BodyShape(body, aspect: reading.frameAspect ?? liveAspect)
+            for hand in spec.hands?.keys ?? [:].keys {
+                let isHidden = reading.hiddenHands?.contains(hand) == true
+                // Giving up on seeing a hand says nothing about where it is once it shows.
+                if !isHidden, handsHiddenFor[hand, default: 0] > tolerances.hiddenSeconds { (givenUp[hand.rawValue], attempts[hand.rawValue]) = (nil, nil) }
+                handsHiddenFor[hand] = isHidden ? handsHiddenFor[hand, default: 0] + sinceLastUpdate : nil
+            }
+            let look = BodyShape(body, aspect: reading.frameAspect ?? liveAspect, hands: reading.hands ?? [:])
             shape = look.blended(from: shape, by: Float(smoothing))
+            if handToCheck != nil, handIsEmpty == nil { waitedForLook += sinceLastUpdate }
             for limb in PoseMatcher.limbs {
                 for (joint, line) in [(limb.bend, look.line(limb.root, limb.bend)), (limb.end, look.line(limb.bend, limb.end))] {
                     let way = line / max(simd_length(line), 0.001)
@@ -1393,7 +1484,7 @@ final class LiveCoach {
                      top: meters(region.minY - keep.minY, past?.top), bottom: meters(keep.maxY - region.maxY, past?.bottom))
         // Feet below the picture are a matter of framing.
         let covered = !ankles.isEmpty && ankles.allSatisfy { hidden.contains($0) && region.contains(body.points[$0]!) }
-        legsHiddenFor = covered ? legsHiddenFor + sinceLastUpdate : 0
+        legsHiddenFor = covered ? (legsHiddenFor ?? 0) + sinceLastUpdate : nil
     }
 
     private func blend(_ old: Double?, _ new: Double) -> Double {
@@ -1542,6 +1633,11 @@ final class ShootRecorder {
     enum Line: Codable {
         case coach(spec: ShotSpec, pose: PoseSkeleton?, aspect: CGFloat)
         case frame(Frame)
+        /// One look for a missing detail, such as a cup.
+        case look(tip: String?, saw: PhotoDetails?, seconds: Double)
+        case shot(Date)
+        /// Seconds from the press until the photo was ready, and until the moment it shows.
+        case photo(ready: Double, moment: Double?)
     }
 
     struct Frame: Codable {
@@ -1555,6 +1651,9 @@ final class ShootRecorder {
         let details: PhotoDetails?
         /// What the coach said at the time.
         let tip: String
+        /// What was on screen, which can also be a detail.
+        var shown: String?
+        var looksAtHands, handIsEmpty: Bool?
     }
 
     private static let kept = 20
@@ -1601,9 +1700,11 @@ final class ShootRecorder {
                 coach.canEnlarge = frame.canEnlarge
                 coach.visibleRegion = frame.region
                 coach.details = frame.details
+                (coach.looksAtHands, coach.handIsEmpty) = (frame.looksAtHands ?? false, frame.handIsEmpty)
                 (coach.zoom, coach.canZoomOut, coach.canZoomIn, coach.canBrighten) = (frame.zoom, frame.canZoomOut, frame.canZoomIn, frame.canBrighten)
                 let tip = coach.update(reading: frame.reading, pitchDegrees: frame.pitch, rollDegrees: frame.roll, now: frame.time)
                 result.append((frame.time, frame.tip, tip.shootText))
+            case .look, .shot, .photo: continue
             }
         }
         return result

@@ -197,8 +197,6 @@ struct PhotoDetails: Codable {
     func support(of hand: PoseJoint) -> String? { touches?.first { $0.hand == hand && !$0.isHeld }?.object }
     /// Something to lean on, so not the ground.
     var support: String? { touches?.first { !$0.isHeld && Self.supports.values.contains($0.object) }?.object }
-    /// `tip` already covers a phone or cup it saw in the whole photo.
-    var heldObject: String? { prop == nil ? touches?.first(where: \.isHeld)?.object : nil }
 
     static let wristGapLimit: CGFloat = 0.4
 
@@ -221,7 +219,7 @@ struct PhotoDetails: Codable {
         return details
     }
 
-    private static var hasModel: Bool {
+    static var hasModel: Bool {
         if #available(iOS 27.0, *), case .available = SystemLanguageModel.default.availability { return true }
         return false
     }
@@ -312,15 +310,16 @@ struct PhotoDetails: Codable {
         return seen?.way == .mirrorSelfie
     }
 
-    /// True only when every hand that shows is clearly not holding anything.
-    static func handsAreEmpty(in image: UIImage, body: Body3D) async -> Bool {
-        guard #available(iOS 27.0, *), hasModel else { return false }
-        let hands = [(PoseJoint.leftWrist, true), (.rightWrist, false)].filter { body.visible[$0.0] != nil }
-        for (_, isLeft) in hands {
-            guard let seen = await lookAtHand(isLeft: isLeft, in: image, body: body, meters: 0.7),
-                  seen.use != .holdingAnObject, seen.use != .cannotTell else { return false }
-        }
-        return !hands.isEmpty
+    /// Loads the model, since the first look otherwise takes a few seconds longer.
+    static func prepare() {
+        if #available(iOS 27.0, *), hasModel { LanguageModelSession().prewarm() }
+    }
+
+    /// Nil when it can't tell. On retakes it was right about 39 of 40 held objects and 34 of 40 empty hands, and wrong about 1 and 2.
+    static func handIsEmpty(isLeft: Bool, in image: UIImage, body: Body3D) async -> Bool? {
+        guard #available(iOS 27.0, *), hasModel, let seen = await lookAtHand(isLeft: isLeft, in: image, body: body, meters: 0.7),
+              seen.use != .cannotTell else { return nil }
+        return seen.use != .holdingAnObject
     }
 
     @available(iOS 27.0, *)

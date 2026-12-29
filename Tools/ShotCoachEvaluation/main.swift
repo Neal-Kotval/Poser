@@ -60,7 +60,7 @@ func passerby(_ image: UIImage, _ analysis: PhotoAnalysis) -> UIImage? {
     }
 }
 
-let good: Set<CoachInstruction.Kind> = [.hold, .checkSetup]
+let good: Set<CoachInstruction.Kind> = [.hold, .detail, .checkSetup]
 let breaks = [
     Break(name: "unchanged", expected: good) { image, _ in render(image) { frame, _ in image.draw(in: frame) } },
     Break(name: "tiny crop", expected: good) { image, _ in crop(image, x: 0.01, y: 0.01, scale: 0.98) },
@@ -165,7 +165,7 @@ func record(_ outcome: Outcome?) {
         guard let item = breaks.first(where: { $0.name == name }) else { continue }
         var row = results[name] ?? (0, 0)
         row.total += 1
-        if instruction.kind == .hold { ready[name, default: 0] += 1 }
+        if instruction.kind.isMatch { ready[name, default: 0] += 1 }
         if item.expected.contains(instruction.kind) { row.hit += 1 }
         else { wrong[name, default: [:]][instruction.text, default: 0] += 1 }
         results[name] = row

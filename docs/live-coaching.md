@@ -17,6 +17,8 @@ The big body model isn't in git. In a new worktree, copy `BodyFeatures.mlmodelc`
 | Too close or far | 12% | 1.5x | Length of the 3D torso, or of the neck and shoulders in a portrait |
 | Head or feet cut off, once the two above are fine | 2 cm | 1.5x | 3D body |
 | Legs hidden by something | 1.5 s | 2 in total | Vision's joints and the outline |
+| Hand in the wrong place | 0.25 torso lengths | 1x | Vision's hands |
+| Hand hidden | 1.5 s | 2 in total | Vision's hands and joints |
 | Facing the wrong way | 25° | 1x | 3D body |
 | Phone too high or low | 15° | 1x | 3D body |
 | Sitting instead of standing, or the reverse | | 8 in total | 3D body |
@@ -72,10 +74,19 @@ Of 290 views that were turned over 45° too far, 282 got the right turn tip and 
 
 ## What has to be in the picture
 
-A pose can match while part of it is missing, so "take the shot" also checks two things the photo shows:
+A pose can match while part of it is missing, so "take the shot" also checks what the photo shows. A match can't start while any of it is out of sight:
 
 - **Head and feet.** If the photo shows them with room to spare, `framing(for:)` doesn't crop them off, and the coach asks for "Move the phone back" or a small turn when the lens itself misses them. People have longer or shorter legs than the photo, so this happens even when the torso lines up. With someone 10% bigger, 4 of 139 full-body photos still lose part of a foot (18 before), and with legs 10% longer 2 (6 before).
 - **Legs.** The body model draws legs behind a counter as if it saw them. An ankle counts as hidden when Vision doesn't find it and the lower shin isn't on the person's outline (`Body3D.hiddenAnkles`). Either sign alone was wrong on 3% to 8% of 184 legs in plain view, both together on none. After 1.5 seconds, so two full looks agree, the coach says "Ask them to move to where their legs show". Of 63 photos with the legs covered from mid thigh, 2 still got "take the shot" (30 before), and from the knees 4 (46 before).
+- **Hands.** The body models stop at the wrist, and a wrist is in nearly the same place for a hand in the hair and one under the chin. So each full look also finds the hands themselves (`HandReader`, about 6 ms on a Mac). A hand more than 0.25 torso lengths from its place gets a tip such as "bring their left hand beside their head". On a retake of the same photo hands moved less than 0.1 in 97 of 100 cases.
+- **Hands without a named place.** A hand that isn't by the face, a hip or a knee has 0.4 torso lengths of room. In one shoot a bottle at face height, 0.6 too high, passed because only the arm's angle was checked.
+- **Something in the hand.** When the photo has a cup in a hand, Apple's on-device model looks at a close crop of that hand as soon as it shows (`PhotoDetails.handIsEmpty`). A match waits up to 5 seconds for the first answer. While the hand is empty the tip is "hold a cup in their right hand", and it looks again every 2 seconds. On retakes it was right about 39 of 40 held objects, and it called 2 of 40 empty hands full. Anything in the hand counts. It replaced a look at the whole photo, which took about 3 seconds on the phone, had to agree with a second one, and missed a real bottle in half of the frames.
+- **Looking away.** If the photo has a big head turned to a side and no face Vision can find, a face within 25° of the camera is not a match. On retakes of 40 such photos this was wrong twice.
+- **Hidden hands.** A hand counts as hidden when there is no hand, no wrist, and nothing in a closer look. That was wrong for 2% of 303 hands in plain view and caught 77% of 258 covered ones. The tip is "show their right hand", or "hold a cup in their right hand" when the photo has one there.
+- **A knee below the frame.** If the photo shows it, it can't be where the photo has it, so it is compared anyway.
+- **Limbs the live model can't read.** In 31 of 400 photos it reads a visible arm or leg over 60° wrong, and would read the right pose just as wrong. The coach can't check those, so once the rest matches it asks "Ask them to match their right leg to the photo" for 6 seconds. The shutter doesn't wait for it.
+
+These came from two shoots on December 29, 2026. One got "take the shot" with a hand under the chin instead of in the hair and the other behind a laptop, the other with both knees down instead of one raised. Played back, the first no longer passes on any frame without the blue figure drawn over the person.
 
 ## Goals instead of joint moves
 
@@ -122,7 +133,7 @@ A hidden arm is a guess, and the two models can guess differently. A tip needs b
 
 ## One detail at the end
 
-Once everything matches, "take the shot" shows right away. Behind it, Apple's on-device model (iOS 27 with Apple Intelligence) looks at one live frame and compares smile, gaze, hands and a held phone or cup with the photo (`PhotoDetails`). If something differs, a second frame has to agree before the coach says so, such as "Ask them to put a hand in their pocket". The tip shows for 6 seconds, the shutter still counts as matched, and the same detail is only asked for once per person. `DetailTips` holds the timing.
+Once everything matches, "take the shot" shows right away. Behind it, Apple's on-device model (iOS 27 with Apple Intelligence) looks at one live frame and compares smile, gaze and hands with the photo (`PhotoDetails`). It also compares a held phone or cup if the closer look at the hand hasn't answered that. If something differs, a second frame has to agree before the coach says so, such as "Ask them to put a hand in their pocket". The tip shows for 6 seconds, the shutter still counts as matched, and the same detail is only asked for once per person. `DetailTips` holds the timing.
 
 The photo's own details are read shortly after the camera opens. If the phone can't run the model or refuses the picture, there is simply no tip.
 
@@ -201,10 +212,13 @@ xcrun devicectl device copy from --device <name> --domain-type appDataContainer 
 Tools/ShotCoachEvaluation/run.sh replay recordings
 ```
 
-It prints each tip with its time, and where the new code would say something else. The recording holds readings, not video, so it can't show whether a change to the detection itself helps. It also can't show how the person would have reacted to a different tip.
+It also holds what each look for a detail saw, how long it took, when the shutter was pressed, how long the photo took to be ready, and how far its moment was from the press. It prints each tip with its time, and where the new code would say something else. The recording holds readings, not video, so it can't show whether a change to the detection itself helps. It also can't show how the person would have reacted to a different tip.
 
 ## Not tested yet
 
+- Hand placement and hidden hands on a phone, only on frames from a screen recording.
+- The closer look at a hand and the looking away check on a phone, only on a Mac with frames and recordings from the phone.
+- How long the photo itself takes on a phone since the print stopped waiting for it. The recorder saves it.
 - Portraits, touching someone to follow them, hidden legs, cut-off feet and the recorder on a phone. All were checked on a Mac with edited photos and in the simulator.
 - Self-framing on a phone: whether the glide feels steady in the hand, and whether tapping to focus still lands on the right spot while the picture is moved.
 - A real shoot. The phone hasn't run this version, so heat, battery and following while the phone itself moves are unknown.

@@ -177,11 +177,13 @@ struct BodyShape {
     private(set) var joints: [PoseJoint: SIMD3<Float>]
     private(set) var head: SIMD3<Float>
     private(set) var ears: SIMD3<Float>?
+    /// See `HandReader`. As deep as their wrists, by wrist.
+    private(set) var hands: [PoseJoint: SIMD3<Float>] = [:]
     /// Joints inside the photo, without legs that are hidden behind something.
     let shown: Set<PoseJoint>
 
     /// `aspect` is the width of the photo or frame over its height.
-    init(_ body: Body3D, aspect: CGFloat) {
+    init(_ body: Body3D, aspect: CGFloat, hands places: [PoseJoint: CGPoint] = [:]) {
         let scale = body.pointsPerMeter
         joints = body.points.reduce(into: [:]) {
             $0[$1.key] = SIMD3(Float($1.value.x * aspect / scale), Float(-$1.value.y / scale), body.depth[$1.key] ?? 0)
@@ -190,6 +192,9 @@ struct BodyShape {
         joints = joints.mapValues { $0 - hips }
         head = SIMD3(Float(body.head.x * aspect / scale), Float(-body.head.y / scale), body.headDepth) - hips
         ears = body.ears
+        hands = places.reduce(into: [:]) {
+            $0[$1.key] = SIMD3(Float($1.value.x * aspect / scale), Float(-$1.value.y / scale), body.depth[$1.key] ?? 0) - hips
+        }
         var hidden: Set<PoseJoint> = []
         if body.hiddenLegs.contains(.leftHip) { hidden.formUnion([.leftKnee, .leftAnkle]) }
         if body.hiddenLegs.contains(.rightHip) { hidden.formUnion([.rightKnee, .rightAnkle]) }
@@ -201,6 +206,7 @@ struct BodyShape {
         var copy = self
         copy.joints = joints.reduce(into: [:]) { $0[$1.key] = simd_mix(old.joints[$1.key]!, $1.value, SIMD3(repeating: amount)) }
         copy.head = simd_mix(old.head, head, SIMD3(repeating: amount))
+        copy.hands = hands.reduce(into: [:]) { $0[$1.key] = simd_mix(old.hands[$1.key] ?? $1.value, $1.value, SIMD3(repeating: amount)) }
         if let ears, let before = old.ears { copy.ears = simd_mix(before, ears, SIMD3(repeating: amount)) }
         return copy
     }
@@ -216,6 +222,7 @@ struct BodyShape {
         var copy = self
         copy.joints = joints.mapValues { turn.act($0) }
         copy.head = turn.act(head)
+        copy.hands = hands.mapValues { turn.act($0) }
         return copy
     }
 
@@ -306,7 +313,7 @@ extension BodyShape {
 
     /// The hand measured from what it rests on, as if their torso were a meter long. Unlike the name of the spot, this doesn't
     /// jump when a reading is slightly off.
-    func handOffset(from spot: HandSpot, isLeft: Bool) -> SIMD3<Float> {
+    func handOffset(from spot: HandSpot, isLeft: Bool, byHand: Bool = false) -> SIMD3<Float> {
         let base: SIMD3<Float>
         switch spot {
         case .aboveHead, .face: base = head
@@ -315,7 +322,17 @@ extension BodyShape {
         case .knee, .lap, .hip: base = joints[isLeft ? .leftHip : .rightHip]!
         case .side: base = joints[isLeft ? .leftShoulder : .rightShoulder]!
         }
-        return (joints[isLeft ? .leftWrist : .rightWrist]! - base) / max(simd_length(back), 0.01)
+        let wrist: PoseJoint = isLeft ? .leftWrist : .rightWrist
+        // A hand is only seen flat.
+        if byHand, let hand = hands[wrist] { return (hand - base) * SIMD3(1, 1, 0) / max(simd_length(back), 0.01) }
+        return (joints[wrist]! - base) / max(simd_length(back), 0.01)
+    }
+
+    /// Where a hand near the face is, in words that are true of any hand there. Nil when only the wrist is known.
+    func placeByHead(isLeft: Bool) -> String? {
+        guard hands[isLeft ? .leftWrist : .rightWrist] != nil else { return nil }
+        let offset = handOffset(from: .face, isLeft: isLeft, byHand: true)
+        return offset.y > 0.12 ? "to the top of their head" : offset.y < -0.24 ? "to their chin" : abs(offset.x) > 0.22 ? "beside their head" : "to their face"
     }
 
     /// Nil in between, or when their legs don't show.

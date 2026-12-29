@@ -64,6 +64,8 @@ struct ShotSpec: Codable, Equatable {
     var quickBody: Body3D? = nil
     /// Joints Vision sees anywhere in the photo, by the body's names. Without them, a limb is hidden. Nil when Vision didn't find the person.
     var seenJoints: Set<PoseJoint>? = nil
+    /// See `HandReader.hands`.
+    var hands: [PoseJoint: CGPoint]? = nil
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,

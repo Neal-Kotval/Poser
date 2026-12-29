@@ -28,6 +28,8 @@ struct PoseFix {
     var spot: BodyShape.HandSpot?
     /// Whether the live hand is about where the reference has it.
     var isNear = false
+    /// How far the hand itself is from its place, where 1 is the most that still counts as there. Zero when only the wrist is known.
+    var handGap = 0.0
     var isThere: Bool { spot != nil && isNear }
     var best: Move { gains.max { $0.value < $1.value }?.key ?? .raise }
 }
@@ -105,13 +107,51 @@ enum PoseMatcher {
     }
     private static let agreement = 40.0
 
+    /// Joints to compare. A knee the photo shows and the live view doesn't is below the frame, so it can't be where the photo has it.
+    private static func compared(_ references: [BodyShape], _ live: BodyShape) -> Set<PoseJoint> {
+        let first = references[0]
+        let below = limbs.filter { limb in
+            limb.root == .leftHip || limb.root == .rightHip ? first.shown.isSuperset(of: [limb.root, limb.bend]) && !live.shown.contains(limb.bend)
+                && references.allSatisfy { degrees($0.line(limb.root, limb.bend), first.line(limb.root, limb.bend)) < agreement } : false
+        }
+        return first.shown.intersection(live.shown).union(below.flatMap { [$0.root, $0.bend] })
+    }
+
+    /// Limbs in plain sight in the photo that the live camera's model reads as pointing somewhere else entirely. It would
+    /// read the right pose just as wrong, so only a person can compare them. `seen` is what Vision found in the photo, if it found anyone.
+    static func unreadable(_ references: [BodyShape], seen: Set<PoseJoint>?) -> [PoseJoint] {
+        guard references.count > 1 else { return [] }
+        let shown = references[0].shown.intersection(seen ?? references[0].shown)
+        return limbs.filter { limb in
+            shown.isSuperset(of: [limb.root, limb.bend]) && [limb.bend, limb.end].contains { end in
+                shown.contains(end) && references.dropFirst().allSatisfy { degrees($0.line(limb.root, end), references[0].line(limb.root, end)) > 60 }
+            }
+        }.map(\.end)
+    }
+
     /// `live` already faces the way the reference does.
     /// How far a hand can be from its place, in torso lengths. Two readings of the same photo are almost never this far apart.
     private static let handRoom: Float = 0.3
+    /// The same for the hand itself. On a retake it moved less than 0.1 in 97 of 100 photos.
+    private static let handSpace: Float = 0.25
+    /// Where there is no name for the place, people have more room.
+    private static let openSpace: Float = 0.4
+
+    /// In the same units as `PoseFix.handGap`. Nil unless both show the hand.
+    private static func handGap(_ references: [BodyShape], _ live: BodyShape, from spot: BodyShape.HandSpot?, wrist: PoseJoint) -> Double? {
+        guard live.hands[wrist] != nil, references.first?.hands[wrist] != nil else { return nil }
+        let isLeft = wrist == .leftWrist, base = spot ?? .side, hand = live.handOffset(from: base, isLeft: isLeft, byHand: true)
+        return references.map { Double(simd_distance($0.handOffset(from: base, isLeft: isLeft, byHand: true), hand) / (spot == nil ? openSpace : handSpace)) }.min()
+    }
+
+    private static func spot(_ references: [BodyShape], wrist: PoseJoint) -> BodyShape.HandSpot? {
+        let spots = Set(references.compactMap { $0.handSpot(isLeft: wrist == .leftWrist) })
+        return spots.count == 1 ? references[0].handSpot(isLeft: wrist == .leftWrist) : nil
+    }
 
     static func fixes(references: [BodyShape], live: BodyShape, doubt: [PoseJoint: Double], exposed: Set<PoseJoint> = []) -> [PoseFix] {
         guard let first = references.first else { return [] }
-        let shown = first.shown.intersection(live.shown)
+        let shown = compared(references, live)
         var fixes: [PoseFix] = []
         for limb in limbs where shown.isSuperset(of: [limb.root, limb.bend]) {
             let showsEnd = shown.contains(limb.end)
@@ -131,7 +171,11 @@ enum PoseMatcher {
             }
             let now = errors(live)
             let worst = max(now.upper - (doubt[limb.bend] ?? 0), showsEnd ? now.lower - (doubt[limb.end] ?? 0) : 0)
-            guard worst > 0 else { continue }
+            let isArm = showsEnd && (limb.end == .leftWrist || limb.end == .rightWrist)
+            let spot = isArm ? spot(references, wrist: limb.end) : nil
+            let gap = isArm ? handGap(references, live, from: spot, wrist: limb.end) : nil
+            // Without a place to name, only a wrong angle says which way to move.
+            guard worst > 0 || (spot != nil && (gap ?? 0) > 0) else { continue }
             let isLeft = limb.root == .leftShoulder || limb.root == .leftHip
             var gains: [PoseFix.Move: Double] = [:]
             for (move, body) in moves(limb.root, limb.bend, limb.end, of: live, isLeft: isLeft, bends: showsEnd) {
@@ -143,10 +187,11 @@ enum PoseMatcher {
             for move in vague { gains[move]? -= 1 }
             var fix = PoseFix(joint: limb.end, degrees: worst, gains: gains)
             if showsEnd, limb.root == .leftShoulder || limb.root == .rightShoulder {
-                let spots = Set(references.compactMap { $0.handSpot(isLeft: isLeft) })
-                fix.spot = spots.count == 1 ? first.handSpot(isLeft: isLeft) : nil
-                let base = fix.spot ?? .side, hand = live.handOffset(from: base, isLeft: isLeft)
-                fix.isNear = references.contains { simd_distance($0.handOffset(from: base, isLeft: isLeft), hand) < handRoom }
+                fix.spot = spot
+                fix.handGap = gap ?? 0
+                let base = spot ?? .side, hand = live.handOffset(from: base, isLeft: isLeft)
+                let wristIsNear = references.contains { simd_distance($0.handOffset(from: base, isLeft: isLeft), hand) < handRoom }
+                fix.isNear = spot == nil ? wristIsNear : gap.map { $0 < 1 } ?? wristIsNear
             }
             fixes.append(fix)
         }
@@ -195,7 +240,7 @@ enum PoseMatcher {
 
     /// Empty when too little of the body shows in both.
     private static func differences(references: [BodyShape], live: BodyShape, doubt: [PoseJoint: Double], exposed: Set<PoseJoint>) -> [Part] {
-        let shown = references[0].shown.intersection(live.shown)
+        let shown = compared(references, live)
         func least(_ difference: (BodyShape) -> Double) -> Double { references.map(difference).min() ?? 0 }
 
         var parts: [Part] = []

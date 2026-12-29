@@ -441,6 +441,7 @@ enum AnalysisService {
                quick.miss(body, aspect: uprightAspect) < 0.3 {
                 estimate.spec.quickBody = quick
             }
+            estimate.spec.hands = body.map { HandReader.hands(of: $0, aspect: uprightAspect, using: handler) }
             estimate.spec.seenJoints = pose.flatMap { seen in body.map { Set($0.matched(Pose2DReader.points(seen), aspect: uprightAspect).keys) } }
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)

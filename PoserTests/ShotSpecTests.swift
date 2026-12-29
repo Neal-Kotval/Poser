@@ -481,7 +481,12 @@ final class ShotSpecTests: XCTestCase {
         var order: [Int] = []
         for number in 0..<3 {
             XCTAssertTrue(camera.canShoot)
-            camera.capture(sample: photo) { image in
+            var showed = false
+            camera.capture(sample: photo) { print in
+                XCTAssertEqual(print.size.width / print.size.height, 0.5, accuracy: 0.01)
+                showed = true
+            } completion: { image in
+                XCTAssertTrue(showed, "the live picture doesn't wait for the photo")
                 XCTAssertEqual(image.size.width / image.size.height, 0.5, accuracy: 0.01)
                 order.append(number)
                 arrived.fulfill()
