@@ -14,6 +14,7 @@ struct ShotsView: View {
 
     @EnvironmentObject private var store: ShootStore
     @EnvironmentObject private var profile: UserProfileStore
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         let days = store.outings
@@ -33,8 +34,9 @@ struct ShotsView: View {
                     if days.isEmpty {
                         emptyShots(width: geometry.size.width)
                     } else {
-                        ForEach(days) { day in
-                            daySection(day)
+                        // Bigger text needs the whole width for a date.
+                        ForEach(ShotRows.shelves(days, sharing: textSize <= .large) { $0.poses.count }, id: \.[0].id) { days in
+                            shelf(days)
                         }
                     }
                 }
@@ -49,15 +51,14 @@ struct ShotsView: View {
         .foregroundStyle(Color.poserInk)
     }
 
-    private func daySection(_ day: ShotOuting) -> some View {
-        let rows = ShotRows.split(day.poses)
-        return DayBlock(rows: rows.map(\.count)) {
-            Text(shotDay(day.date)).font(.poser(17, .semibold)).accessibilityAddTraits(.isHeader)
-            ForEach(Array(rows.enumerated()), id: \.element[0].id) { index, row in
-                ForEach(row) { pose in
-                    ShotCover(pose: pose, wide: row.count == 1,
-                              shape: ShotRows.shape(first: index == 0, last: index == rows.count - 1,
-                                                    left: pose.id == row.first?.id, right: pose.id == row.last?.id),
+    private func shelf(_ days: [ShotOuting]) -> some View {
+        DayShelf(days: days.map(\.poses.count)) {
+            ForEach(days) { day in
+                Text(shotDay(day.date)).font(.poser(17, .semibold))
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(Array(day.poses.enumerated()), id: \.element.id) { index, pose in
+                    ShotCover(pose: pose, shape: ShotRows.shape(index, of: day.poses.count),
                               transition: transition, onOpen: onOpen, onPeel: onPeel)
                         .id(pose.best.id)
                 }
@@ -89,8 +90,55 @@ struct ShotsView: View {
 
 }
 
-/// Lays a day's photos out as one block, with every row filled from edge to edge.
+/// Lays photos out in blocks. Shots keeps every photo one size, and a day's own grid fills each row from edge to edge.
 enum ShotRows {
+    static let across = 3
+
+    /// Puts short days next to each other while they fit.
+    static func shelves<Day>(_ days: [Day], sharing: Bool = true, count: (Day) -> Int) -> [[Day]] {
+        var shelves: [[Day]] = []
+        var used = across
+        for day in days {
+            if sharing, used + count(day) <= across {
+                shelves[shelves.count - 1].append(day)
+            } else {
+                shelves.append([day])
+                used = 0
+            }
+            used += count(day)
+        }
+        return shelves
+    }
+
+    /// Where each day's photos go on a shelf. Whole points only, like `frames`.
+    static func shelf(_ days: [Int], width: CGFloat, gap: CGFloat = 2, between: CGFloat = 10) -> [[CGRect]] {
+        let width = width.rounded(.down)
+        let column = (width - between * CGFloat(across - 1)) / CGFloat(across)
+        let height = (width / CGFloat(across) / aspect(across)).rounded()
+        var start = 0
+        return days.map { count in
+            let columns = min(count, across)
+            let left = (CGFloat(start) * (column + between)).rounded()
+            let right = (CGFloat(start + columns) * (column + between) - between).rounded()
+            let room = right - left - gap * CGFloat(columns - 1)
+            start += columns
+            return (0..<count).map { index in
+                let place = CGFloat(index % across), row = CGFloat(index / across)
+                let x = (room * place / CGFloat(columns)).rounded(), end = (room * (place + 1) / CGFloat(columns)).rounded()
+                return CGRect(x: left + x + gap * place, y: row * (height + gap), width: end - x, height: height)
+            }
+        }
+    }
+
+    /// Rounds the outside corners of a day, including where its last row stops short.
+    static func shape(_ index: Int, of count: Int) -> UnevenRoundedRectangle {
+        let endsRow = index % across == across - 1
+        return UnevenRoundedRectangle(topLeadingRadius: index == 0 ? 20 : 0,
+                                      bottomLeadingRadius: index == (count - 1) / across * across ? 20 : 0,
+                                      bottomTrailingRadius: index == count - 1 || endsRow && index + across >= count ? 20 : 0,
+                                      topTrailingRadius: index == min(count, across) - 1 ? 20 : 0)
+    }
+
     static func split<Item>(_ items: [Item]) -> [[Item]] {
         var pairs = items.count == 1 ? 0 : (3 - items.count % 3) % 3
         var rows: [[Item]] = []
@@ -142,7 +190,7 @@ enum ShotRows {
     }
 }
 
-/// A day's name with its photos under it.
+/// A pose's line with its takes under it, filling the width.
 private struct DayBlock: Layout {
     let rows: [Int]
 
@@ -164,16 +212,50 @@ private struct DayBlock: Layout {
     }
 }
 
+/// Days side by side, each with its name over its photos.
+private struct DayShelf: Layout {
+    let days: [Int]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 362
+        let photos = ShotRows.shelf(days, width: width)
+        return CGSize(width: width, height: top(subviews, photos) + (photos.joined().map(\.maxY).max() ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let photos = ShotRows.shelf(days, width: bounds.width)
+        let top = top(subviews, photos)
+        var next = 0
+        for day in photos {
+            subviews[next].place(at: CGPoint(x: bounds.minX + day[0].minX, y: bounds.minY), proposal: ProposedViewSize(width: room(day), height: nil))
+            for (index, frame) in day.enumerated() {
+                subviews[next + 1 + index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + top + frame.minY), proposal: ProposedViewSize(frame.size))
+            }
+            next += day.count + 1
+        }
+    }
+
+    /// A day alone on its shelf can use the whole width for its name.
+    private func room(_ day: [CGRect]) -> CGFloat? { days.count == 1 ? nil : (day.map(\.maxX).max() ?? 0) - day[0].minX }
+
+    private func top(_ subviews: Subviews, _ photos: [[CGRect]]) -> CGFloat {
+        var next = 0, height: CGFloat = 0
+        for day in photos {
+            height = max(height, subviews[next].sizeThatFits(ProposedViewSize(width: room(day), height: nil)).height)
+            next += day.count + 1
+        }
+        return height.rounded(.up) + 9
+    }
+}
+
 private struct ShotCover: View {
     let pose: ShotPose
-    let wide: Bool
     let shape: UnevenRoundedRectangle
     let transition: Namespace.ID
     let onOpen: (CompletedShot) -> Void
     let onPeel: (CompletedShot) -> Void
 
     @EnvironmentObject private var store: ShootStore
-    @State private var top: CGFloat = 0.3
     @State private var hold = CardHold()
 
     var body: some View {
@@ -185,7 +267,7 @@ private struct ShotCover: View {
         } label: {
             Color.poserTile
                 .overlay {
-                    if let image { CoverPhoto(thumbnail: image, url: store.photoURL(for: shot), top: top) }
+                    if let image { CoverPhoto(thumbnail: image, url: store.photoURL(for: shot), top: 0.3) }
                 }
                 .overlay(alignment: .bottomLeading) {
                     if pose.takes.count > 1 {
@@ -219,12 +301,11 @@ private struct ShotCover: View {
             }
             .opacity(hold.id == nil ? 1 : 0)
         }
-        .keepsPerson(in: image, wide: wide, top: $top)
     }
 
     private func still(_ image: UIImage?) -> some View {
         Color.poserTile
-            .overlay { if let image { CroppedShot(image: image, top: top) } }
+            .overlay { if let image { CroppedShot(image: image, top: 0.3) } }
             .clipShape(shape)
     }
 }

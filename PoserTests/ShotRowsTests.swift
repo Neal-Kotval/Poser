@@ -2,6 +2,27 @@ import XCTest
 @testable import Poser
 
 final class ShotRowsTests: XCTestCase {
+    func testShortDaysShareAShelfInOrder() {
+        func shelves(_ days: [Int], sharing: Bool = true) -> [[Int]] { ShotRows.shelves(days, sharing: sharing) { $0 } }
+        XCTAssertEqual(shelves([2, 1, 5, 3, 1, 1, 2]), [[2, 1], [5], [3], [1, 1], [2]])
+        XCTAssertEqual(shelves([1, 1, 1, 1]), [[1, 1, 1], [1]])
+        XCTAssertEqual(shelves([1, 4, 1]), [[1], [4], [1]])
+        XCTAssertEqual(shelves([1, 1], sharing: false), [[1], [1]])
+        XCTAssertTrue(shelves([]).isEmpty)
+    }
+
+    func testEveryPhotoOnAShelfIsTheSameSize() {
+        for width in [280, 320, 335, 353, 362, 390, 400, 610] as [CGFloat] {
+            let shelves = [[1], [2], [3], [7], [1, 1], [1, 2], [2, 1], [1, 1, 1]].map { ShotRows.shelf($0, width: width) }
+            let photos = shelves.flatMap { $0.flatMap { $0 } }
+            XCTAssertTrue(photos.allSatisfy { [$0.minX, $0.minY, $0.width, $0.height].allSatisfy { $0 == $0.rounded() } && $0.maxX <= width })
+            XCTAssertEqual(Set(photos.map(\.height)).count, 1)
+            XCTAssertLessThanOrEqual(photos.map(\.width).max()! - photos.map(\.width).min()!, 7)
+            for shelf in shelves[2...3] + shelves[5...] { XCTAssertEqual(shelf.joined().map(\.maxX).max(), width) }
+            for shelf in shelves { for (a, b) in zip(shelf, shelf.dropFirst()) { XCTAssertEqual(b[0].minX - a.last!.maxX, 10, accuracy: 1) } }
+        }
+    }
+
     func testEveryRowIsFilled() {
         XCTAssertEqual((1...8).map { ShotRows.split(Array(0..<$0)).map(\.count) },
                        [[1], [2], [3], [2, 2], [2, 3], [3, 3], [2, 2, 3], [2, 3, 3]])
