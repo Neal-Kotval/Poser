@@ -748,6 +748,8 @@ struct HomeView: View {
                     .buttonStyle(PoserPressStyle(depth: 1, onPress: { if !selecting { hold.press(tile.id) } }))
                     .accessibilityLabel(selecting ? tile.title : "Try \(tile.title)")
                     .accessibilityAddTraits(picked ? .isSelected : [])
+                    // Before the menu, so it lifts and lands as part of the card.
+                    .overlay(alignment: .topTrailing) { if !saved { bookmark(tile) } }
                     .contextMenu {
                         if !selecting {
                             Button(isSaved(tile) ? "Remove from Saved" : "Save pose",
@@ -765,7 +767,6 @@ struct HomeView: View {
                     }
                     .overlay(alignment: .topTrailing) { if picked { PickedMark().padding(10).allowsHitTesting(false) } }
                     .scaleEffect(picked && !reduceMotion ? 0.92 : 1)
-                    .overlay(alignment: .topTrailing) { if !saved { bookmark(tile).opacity(hold.id == tile.id ? 0 : 1) } }
                     .scrollTransition(.interactive) { [reduceMotion] card, phase in
                         card.scaleEffect(phase == .bottomTrailing && !reduceMotion ? 0.94 : 1)
                     }
