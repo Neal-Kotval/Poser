@@ -141,6 +141,8 @@ struct HomeView: View {
     @State private var replacementPhotos: [PhotosPickerItem] = []
     @State private var importBusy = false
     @State private var hold = CardHold()
+    @State private var selecting = false
+    @State private var selection: Set<UUID> = []
     @State private var shownCover: UUID?
     @State private var choosingPhotos = false
     @State private var importing: Task<Void, Never>?
@@ -431,12 +433,32 @@ struct HomeView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isSaved, !searching, notice == nil, !inspiration.pending.isEmpty {
+            if selecting {
+                if !selection.isEmpty {
+                    FilledAction(selection.count == 1 ? "Remove 1 pose" : "Remove \(selection.count) poses", fill: .poserDeleteFill) {
+                        remove(wallTiles.filter { selection.contains($0.id) })
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                    .transition(.bar(reduceMotion))
+                }
+            } else if isSaved, !searching, notice == nil, !inspiration.pending.isEmpty {
                 pendingBar
             } else if !searching, let pose = retainedReference(retainedPose) {
                 TextAction("Try the pose you picked", wide: true) { begin(Launch(pose: pose)) }
                     .background(Color.poserPage)
             }
+        }
+        .sensoryFeedback(.selection, trigger: selection)
+        .onChange(of: placeID) { select(false) }
+        .onChange(of: destination) { select(false) }
+    }
+
+    private func select(_ on: Bool) {
+        guard selecting != on else { return }
+        withAnimation(.poserFade) {
+            selecting = on
+            selection = []
         }
     }
 
@@ -453,9 +475,10 @@ struct HomeView: View {
 
     private var posesHeader: some View {
         HStack(spacing: 0) {
-            Text("Poses")
+            Text(selecting ? "\(selection.count) selected" : "Poses")
                 .font(.poser(34, .bold))
                 .tracking(-0.7)
+                .lineLimit(1).minimumScaleFactor(0.4)
                 .accessibilityAddTraits(.isHeader)
                 .zIndex(1)
             if let art = Self.places.first(where: { $0.id == placeID })?.art {
@@ -472,6 +495,20 @@ struct HomeView: View {
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 4)
+            if isSaved, selecting || !wallTiles.isEmpty {
+                TextAction(selecting ? "Cancel" : "Select") { select(!selecting) }
+                    .lineLimit(1).minimumScaleFactor(0.4)
+                    .padding(.trailing, selecting ? 0 : 12)
+            }
+            if !selecting { headerButtons }
+        }
+        .padding(.horizontal, 20)
+        .frame(minHeight: 62)
+        .padding(.top, 12)
+    }
+
+    private var headerButtons: some View {
+        HStack(spacing: 0) {
             Button {
                 openSearch()
             } label: {
@@ -501,9 +538,6 @@ struct HomeView: View {
             .photosPicker(isPresented: $choosingPhotos, selection: $pickedPhotos, maxSelectionCount: 10,
                           selectionBehavior: .ordered, matching: .images)
         }
-        .padding(.horizontal, 20)
-        .frame(minHeight: 62)
-        .padding(.top, 12)
     }
 
     private var placeRail: some View {
@@ -619,13 +653,13 @@ struct HomeView: View {
             ForEach(starts, id: \.self) { start in
                 Group {
                     if singleColumn {
-                        poseCard(tiles[start], height: 210)
+                        poseCard(tiles[start], height: 210, saved: saved)
                     } else {
                         HStack(alignment: .top, spacing: 14) {
                             ForEach(0..<2, id: \.self) { column in
                                 VStack(spacing: gap) {
                                     ForEach([column, column + 2], id: \.self) { slot in
-                                        if start + slot < tiles.count { poseCard(tiles[start + slot], height: heights[slot]) }
+                                        if start + slot < tiles.count { poseCard(tiles[start + slot], height: heights[slot], saved: saved) }
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -663,13 +697,20 @@ struct HomeView: View {
         if case .reference(let asset) = tile.entry { asset } else { nil }
     }
 
-    private func poseCard(_ tile: PoseTile, height: CGFloat) -> some View {
-        Color.clear
+    private func poseCard(_ tile: PoseTile, height: CGFloat, saved: Bool) -> some View {
+        let picked = selection.contains(tile.id)
+        return Color.clear
             .aspectRatio(168 / height, contentMode: .fit)
             .overlay {
                 if let image = tileImage(tile) {
                     Button {
                         hold.release()
+                        if selecting {
+                            withAnimation(reduceMotion ? .poserFade : .poserRise) {
+                                if selection.remove(tile.id) == nil { selection.insert(tile.id) }
+                            }
+                            return
+                        }
                         guard let full = tileImage(tile, full: true) else { return }
                         if isSaved { notice = nil }
                         addRecent(query)
@@ -679,11 +720,14 @@ struct HomeView: View {
                         PopoutCard(image: image, asset: asset(tile))
                             .contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
                     }
-                    .buttonStyle(PoserPressStyle(onPress: { hold.press(tile.id) }))
-                    .accessibilityLabel("Try \(tile.title)")
+                    .buttonStyle(PoserPressStyle(onPress: { if !selecting { hold.press(tile.id) } }))
+                    .accessibilityLabel(selecting ? tile.title : "Try \(tile.title)")
+                    .accessibilityAddTraits(picked ? .isSelected : [])
                     .contextMenu {
-                        Button(isSaved(tile) ? "Remove from Saved" : "Save pose",
-                               image: isSaved(tile) ? .iconBookmarkOff : .iconBookmark) { toggleSaved(tile) }
+                        if !selecting {
+                            Button(isSaved(tile) ? "Remove from Saved" : "Save pose",
+                                   image: isSaved(tile) ? .iconBookmarkOff : .iconBookmark) { toggleSaved(tile) }
+                        }
                     }
                     .background {
                         // The camera grows from and shrinks back into this copy, so it lands on the same picture.
@@ -694,7 +738,9 @@ struct HomeView: View {
                             .opacity(hold.id == tile.id ? 0 : 1)
                             .matchedTransitionSource(id: tile.id, in: cameraTransition) { $0.clipShape(RoundedRectangle(cornerRadius: 20)) }
                     }
-                    .overlay(alignment: .topTrailing) { bookmark(tile).opacity(hold.id == tile.id ? 0 : 1) }
+                    .overlay(alignment: .topTrailing) { if picked { PickedMark().padding(10).allowsHitTesting(false) } }
+                    .scaleEffect(picked && !reduceMotion ? 0.92 : 1)
+                    .overlay(alignment: .topTrailing) { if !saved { bookmark(tile).opacity(hold.id == tile.id ? 0 : 1) } }
                     .scrollTransition(.interactive) { [reduceMotion] card, phase in
                         card.scaleEffect(phase == .bottomTrailing && !reduceMotion ? 0.94 : 1)
                     }
@@ -708,17 +754,15 @@ struct HomeView: View {
     private func bookmark(_ tile: PoseTile) -> some View {
         let saved = isSaved(tile)
         return Button { toggleSaved(tile) } label: {
-            Icon(name: saved ? "bookmark-on" : "bookmark", size: 18)
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(.black.opacity(0.5), in: Circle())
+            Icon(name: saved ? "bookmark-on" : "bookmark", size: 20)
+                .background { if !saved { Icon(name: "bookmark-on", size: 20).foregroundStyle(.black.opacity(0.4)) } }
+                .markOnPhoto()
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.poser)
         .sensoryFeedback(.selection, trigger: saved)
         .accessibilityLabel(saved ? "Remove \(tile.title) from Saved" : "Save \(tile.title)")
-        .padding(3)
     }
 
     private func isSaved(_ tile: PoseTile) -> Bool {
@@ -727,25 +771,38 @@ struct HomeView: View {
     }
 
     private func toggleSaved(_ tile: PoseTile) {
+        guard case .reference(let asset) = tile.entry, !bookmarks.isLiked(asset.assetName) else { return remove([tile]) }
         let motion: Animation = reduceMotion ? .poserFade : .poserRise
-        switch tile.entry {
-        case .reference(let asset):
-            let removing = bookmarks.isLiked(asset.assetName)
-            withAnimation(motion) { bookmarks.toggle(asset.assetName) }
-            notice = removing
-                ? Notice(title: "Removed from Saved", actionTitle: "Undo") { bookmarks.setSaved(asset.assetName, true) }
-                : Notice(title: "Saved", actionTitle: "View") {
-                    searching = false
-                    query = ""
-                    poseAnchor = nil
-                    withAnimation(motion) { placeID = "saved" }
-                }
-        case .imported(let item):
-            do {
-                let undo = try inspiration.removeForUndo(item)
-                notice = Notice(title: "Removed from Saved", actionTitle: "Undo", action: undo)
-            } catch { self.error = error.localizedDescription }
+        withAnimation(motion) { bookmarks.setSaved(asset.assetName, true) }
+        notice = Notice(title: "Saved", actionTitle: "View") {
+            searching = false
+            query = ""
+            poseAnchor = nil
+            withAnimation(motion) { placeID = "saved" }
         }
+    }
+
+    private func remove(_ tiles: [PoseTile]) {
+        var names: [String] = []
+        var photos: Set<UUID> = []
+        for tile in tiles {
+            switch tile.entry {
+            case .reference(let asset): names.append(asset.assetName)
+            case .imported(let item): photos.insert(item.id)
+            }
+        }
+        do {
+            try withAnimation(reduceMotion ? .poserFade : .poserRise) {
+                let restorePhotos = try inspiration.removeForUndo(ids: photos)
+                for name in names { bookmarks.setSaved(name, false) }
+                selecting = false
+                selection = []
+                notice = Notice(title: tiles.count == 1 ? "Removed from Saved" : "\(tiles.count) poses removed", actionTitle: "Undo") {
+                    try restorePhotos()
+                    for name in names { bookmarks.setSaved(name, true) }
+                }
+            }
+        } catch { self.error = error.message(or: "Nothing was removed. Try again.") }
     }
 
     private var pendingBar: some View {
@@ -780,7 +837,10 @@ struct HomeView: View {
             Spacer(minLength: 12)
             TextAction(item.actionTitle, size: 15, color: .white) {
                 notice = nil
-                do { try item.action() } catch { self.error = error.localizedDescription }
+                do { try item.action() } catch {
+                    notice = item
+                    self.error = error.message(or: "That couldn’t be undone. Try again.")
+                }
             }
         }
         .padding(.leading, 22)
@@ -1766,7 +1826,7 @@ struct HomeView: View {
             if showingReview {
                 review = Review(item: item, inspect: result, photo: result?.photo ?? image, quick: previous.quick)
             }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.message(or: "That photo couldn’t be opened. Try again, or choose another one.") }
     }
 
     private func openNextReview() {
@@ -1821,7 +1881,7 @@ struct HomeView: View {
                 afterReview = Launch(pose: PoseChoice(id: saved.id, image: image))
                 closeReview()
             } else { openNextReview() }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.message(or: "This pose couldn’t be saved. Try again.") }
     }
 
     private func scanPhoto(_ review: Review) {
@@ -1845,7 +1905,7 @@ struct HomeView: View {
                     do {
                         try inspiration.remove(review.item)
                         if review.quick { closeReview() } else { openNextReview() }
-                    } catch { self.error = error.localizedDescription }
+                    } catch { self.error = error.message(or: "This photo couldn’t be skipped. Try again.") }
                 })
                 .id(review.id)
             } else {

@@ -551,6 +551,40 @@ final class MatchingTests: XCTestCase {
     }
 
     @MainActor
+    func testRemovingSeveralPhotosCanBeUndone() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let image = solidImage(.systemGreen)
+        let original = try XCTUnwrap(image.pngData())
+        let store = InspirationStore(folder: folder)
+        let first = try store.add(image, source: .photoLibrary, originalData: original)
+        let kept = try store.add(image, source: .photoLibrary)
+        let last = try store.add(image, source: .photoLibrary)
+
+        let undo = try store.removeForUndo(ids: [first.id, last.id])
+        XCTAssertEqual(store.items, [kept])
+        XCTAssertNil(store.image(for: first))
+
+        try undo()
+        try undo()
+        let reopened = InspirationStore(folder: folder)
+        XCTAssertEqual(reopened.items.map(\.id), [last.id, kept.id, first.id])
+        XCTAssertNotNil(reopened.image(for: last))
+        XCTAssertEqual(reopened.originalData(for: first), original)
+
+        let late = try reopened.removeForUndo(ids: [first.id])
+        try reopened.clearSaved()
+        try late()
+        XCTAssertTrue(reopened.items.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "nothing removed is left behind")
+    }
+
+    func testErrorsSayWhatToDoNext() {
+        XCTAssertEqual(CocoaError(.fileNoSuchFile).message(or: "Try again."), "Try again.")
+        XCTAssertTrue(CocoaError(.fileWriteOutOfSpace).message(or: "Try again.").contains("storage"))
+    }
+
+    @MainActor
     func testOriginalReferenceDataSurvivesLibraryReload() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -189,11 +189,12 @@ private struct ShotCover: View {
                 }
                 .overlay(alignment: .bottomLeading) {
                     if pose.takes.count > 1 {
-                        Text("\(pose.takes.count)").font(.poser(13, .semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .frame(minWidth: 24, minHeight: 24)
-                            .background(.black.opacity(0.55), in: Capsule())
-                            .padding(8)
+                        HStack(spacing: 4) {
+                            Icon(name: "takes", size: 18)
+                            Text("\(pose.takes.count)").font(.poser(15, .semibold))
+                        }
+                        .markOnPhoto()
+                        .padding(10)
                     }
                 }
                 .clipShape(shape)
@@ -382,7 +383,7 @@ struct ShotReviewView: View {
             PeelView(shot: shot)
         }
         .fullScreenCover(item: $pulled) { PeelView($0) }
-        .alert("Couldn’t update shots", isPresented: errorBinding) {
+        .alert("Couldn’t finish", isPresented: errorBinding) {
             Button("OK") { phaseError = nil }
         } message: { Text(phaseError ?? "") }
     }
@@ -601,7 +602,7 @@ struct ShotReviewView: View {
                     undoBar
                 } else if selecting, !selection.isEmpty {
                     FilledAction("Delete \(takeLabel(selection.count))",
-                                 fill: Color(red: 0.851, green: 0.176, blue: 0.227)) { delete(selection) }
+                                 fill: .poserDeleteFill) { delete(selection) }
                     if includesBest {
                         Text("Includes your best take").font(.poser(15)).foregroundStyle(Color.poserDelete)
                     }
@@ -789,7 +790,7 @@ struct ShotReviewView: View {
 
     private func shootAgain(_ shot: CompletedShot) {
         guard let photo = store.reference(for: shot) else {
-            phaseError = "The pose reference is unavailable."
+            phaseError = "The photo for this pose is missing, so it can’t be shot again."
             return
         }
         onShoot(PoseChoice(id: shot.poseID, image: photo))
@@ -797,7 +798,7 @@ struct ShotReviewView: View {
 
     private func perform(_ action: () throws -> Void) {
         do { try action() }
-        catch { phaseError = "Try again. \(error.localizedDescription)" }
+        catch { phaseError = error.message(or: "Your shots couldn’t be updated. Try again.") }
     }
 }
 

@@ -31,6 +31,14 @@ enum InspirationStoreError: LocalizedError {
     }
 }
 
+extension Error {
+    /// Says what to do next instead of showing the system's own wording.
+    func message(or fallback: String) -> String {
+        (self as? CocoaError)?.code == .fileWriteOutOfSpace
+            ? "Your iPhone is out of storage. Free up some space, then try again." : fallback
+    }
+}
+
 extension UIImage {
     func resized(maxDimension: CGFloat) -> UIImage {
         let ratio = min(1, maxDimension / max(size.width, size.height, 1))
@@ -55,6 +63,8 @@ final class InspirationStore: ObservableObject {
 
     private let folder: URL
     private let indexURL: URL
+    /// The last removed photos, kept until the next removal or launch.
+    private let undoFolder: URL
     private let fileManager: FileManager
     private(set) var clearGeneration = 0
     private let imageCache: NSCache<NSString, UIImage> = {
@@ -69,6 +79,8 @@ final class InspirationStore: ObservableObject {
         let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
         folder = customFolder ?? documents.appendingPathComponent("Inspiration", isDirectory: true)
         indexURL = folder.appendingPathComponent("library.json")
+        undoFolder = folder.appendingPathComponent("Removed", isDirectory: true)
+        try? fileManager.removeItem(at: undoFolder)
         if let decoded = StorePersistence.decodeOrBackup([InspirationItem].self, from: indexURL, fileManager: fileManager) {
             library = decoded
         }
@@ -147,25 +159,33 @@ final class InspirationStore: ObservableObject {
         library = []
     }
 
-    func removeForUndo(_ item: InspirationItem) throws -> () throws -> Void {
-        let imageURL = folder.appendingPathComponent(item.filename)
-        let originalURL = folder.appendingPathComponent("\(item.id.uuidString).original")
-        let data = try Data(contentsOf: imageURL)
-        let original = fileManager.fileExists(atPath: originalURL.path) ? try Data(contentsOf: originalURL) : nil
+    func removeForUndo(ids: Set<UUID>) throws -> () throws -> Void {
+        let removed = library.filter { ids.contains($0.id) }
+        guard !removed.isEmpty else { return {} }
+        let names = removed.flatMap { [$0.filename, "\($0.id.uuidString).original"] }
+            .filter { fileManager.fileExists(atPath: folder.appendingPathComponent($0).path) }
+        try? fileManager.removeItem(at: undoFolder)
+        try fileManager.createDirectory(at: undoFolder, withIntermediateDirectories: true)
+        for name in names {
+            try fileManager.copyItem(at: folder.appendingPathComponent(name), to: undoFolder.appendingPathComponent(name))
+        }
         let generation = clearGeneration
-        try remove(item)
+        try remove(ids: ids)
         return { [weak self] in
-            guard let self, generation == self.clearGeneration,
-                  !self.library.contains(where: { $0.id == item.id }) else { return }
-            let updated = (self.library + [item]).sorted { $0.createdAt > $1.createdAt }
+            guard let self, generation == self.clearGeneration else { return }
+            let current = Set(self.library.map(\.id))
+            let missing = removed.filter { !current.contains($0.id) }
+            guard !missing.isEmpty else { return }
             do {
-                try data.write(to: imageURL, options: .atomic)
-                try original?.write(to: originalURL, options: .atomic)
-                try self.persist(updated)
+                for name in names {
+                    try self.fileManager.copyItem(at: self.undoFolder.appendingPathComponent(name), to: self.folder.appendingPathComponent(name))
+                }
+                try self.persist((self.library + missing).sorted { $0.createdAt > $1.createdAt })
             } catch {
-                self.deleteFiles([item])
+                self.deleteFiles(missing)
                 throw error
             }
+            try? self.fileManager.removeItem(at: self.undoFolder)
         }
     }
 

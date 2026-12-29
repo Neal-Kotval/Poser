@@ -19,6 +19,7 @@ extension Color {
     static let poserAvatar = tone(0xD6E4FF, 0x3A3A3E)
     static let poserBlank = tone(0xE8E8EA, 0x2A2A2D)
     static let poserLink = tone(0x2F4DFF, 0xFFFFFF)
+    static let poserDeleteFill = tone(0xD92D3A, 0xD92D3A)
     static let poserDelete = tone(0xD92D3A, 0xFF7F86)
 
     private static func tone(_ light: Int, _ dark: Int) -> Color {
@@ -75,6 +76,23 @@ struct Icon: View {
 
 extension View {
     func stickerShadow() -> some View { shadow(color: .black.opacity(0.32), radius: 2.5, y: 3) }
+
+    func markOnPhoto() -> some View { modifier(MarkOnPhoto()) }
+}
+
+/// A small white mark straight on a photo. The tight shadow is what keeps it readable on a white one.
+private struct MarkOnPhoto: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if contrast == .increased {
+            content.foregroundStyle(.white).padding(7).background(.black.opacity(0.8), in: Capsule())
+        } else {
+            content.foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 1)
+                .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+        }
+    }
 }
 
 enum BundledStickers {
