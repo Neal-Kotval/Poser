@@ -17,12 +17,13 @@ extension Color {
     static let poserToast = tone(0x1C1C1E, 0x2A2A2D)
     static let poserSheet = tone(0xFFFFFF, 0x222224)
     static let poserAvatar = tone(0xD6E4FF, 0x3A3A3E)
+    static let poserPaperTile = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 1, alpha: 0.72) })
     static let poserBlank = tone(0xE8E8EA, 0x2A2A2D)
     static let poserLink = tone(0x2F4DFF, 0xFFFFFF)
     static let poserDeleteFill = tone(0xD92D3A, 0xD92D3A)
     static let poserDelete = tone(0xD92D3A, 0xFF7F86)
 
-    private static func tone(_ light: Int, _ dark: Int) -> Color {
+    static func tone(_ light: Int, _ dark: Int) -> Color {
         Color(UIColor { traits in
             let hex = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
@@ -287,7 +288,7 @@ actor StickerRenderer {
 
 /// Stickers with the same white edge on screen, whatever size they are drawn at.
 enum StickerEdge {
-    static let width: CGFloat = 3
+    static let width: CGFloat = 2
 
     final class Drawn {
         let image: UIImage

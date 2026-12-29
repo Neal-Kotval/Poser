@@ -41,14 +41,25 @@ struct StickerPlacement: Codable, Equatable {
         return (found.first { hypot($0.1, $0.2) <= 1 } ?? found.first { max($0.1, $0.2) <= 1 })?.0
     }
 
+    /// The first few stickers are big enough to fill the page on their own.
+    static func room(after count: Int) -> CGSize {
+        switch count {
+        case 0..<3: CGSize(width: 215, height: 340)
+        case 3..<6: CGSize(width: 180, height: 290)
+        default: CGSize(width: 150, height: 240)
+        }
+    }
+
     /// The highest spot with room for a new sticker. It may tuck under its neighbors a little.
     static func open(for image: CGSize, among placed: [StickerPlacement]) -> StickerPlacement {
-        let size = image.fitted(in: CGRect(x: 0, y: 0, width: 150, height: 240)).size
+        let room = room(after: placed.count)
+        let size = image.fitted(in: CGRect(origin: .zero, size: room)).size
+        let left = room.width / 2 + 1
         let taken = placed.map(\.frame)
         let bottom = taken.map(\.maxY).max() ?? 0
         let angle = [-4.0, 3, -2, 5][placed.count % 4]
         for top in stride(from: 0, to: bottom, by: 20) {
-            for x in [CGFloat(76), 195, 314] {
+            for x in [left, pageWidth / 2, pageWidth - left] {
                 let spot = CGRect(x: x - size.width / 2, y: top, width: size.width, height: size.height)
                 let covered = taken.reduce(0) { total, other in
                     let shared = spot.intersection(other)
@@ -59,7 +70,7 @@ struct StickerPlacement: Codable, Equatable {
                 }
             }
         }
-        return StickerPlacement(x: 76, y: bottom + size.height / 2, width: size.width, height: size.height, angle: angle)
+        return StickerPlacement(x: left, y: bottom + size.height / 2, width: size.width, height: size.height, angle: angle)
     }
 }
 
@@ -77,10 +88,12 @@ struct PageDraft {
     }
 
     var places: [UUID: StickerPlacement]
+    var paper: PagePaper
     private(set) var selected: UUID?
     var arrival: Arrival?
 
-    init(_ placed: [CompletedShot], arrival: Arrival? = nil) {
+    init(_ placed: [CompletedShot], paper: PagePaper, arrival: Arrival? = nil) {
+        self.paper = paper
         places = Dictionary(uniqueKeysWithValues: placed.compactMap { shot in shot.placement.map { (shot.id, $0) } })
         self.arrival = arrival
     }
@@ -195,6 +208,7 @@ struct StickerPage<Item: View>: View {
 /// The person's page. Tapping a sticker shows where it came from. Holding one starts arranging, and a peeled one arrives that way.
 struct StickerBoard<Header: View, Blank: View>: View {
     @Binding var draft: PageDraft?
+    let paperScroll: PaperScroll
     /// Still on its way here, so its old spot stays empty.
     var peeling: UUID?
     /// Without it, stickers can only be arranged.
@@ -204,6 +218,8 @@ struct StickerBoard<Header: View, Blank: View>: View {
     @ViewBuilder let blank: Blank
 
     @EnvironmentObject private var store: ShootStore
+    @EnvironmentObject private var profile: UserProfileStore
+    @Environment(\.pagePaper) private var paper
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var images: [UUID: UIImage] = [:]
     @State private var cutouts: [UUID: Sticker] = [:]
@@ -251,6 +267,7 @@ struct StickerBoard<Header: View, Blank: View>: View {
                 .padding(.top, 22)
                 .padding(.bottom, max(draft == nil ? 22 : area.height * 0.4, roomBelow))
                 .tracked("content", in: frames)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { paperScroll.top = $0 }
             }
             .scrollPosition($scroll)
             .onChange(of: draft?.arrival?.id) { _, id in
@@ -296,7 +313,7 @@ struct StickerBoard<Header: View, Blank: View>: View {
                 .opacity(gone ? 0 : opened == nil || opened == shot.id || justBack == shot.id ? 1 : 0.3)
                 .animation(gone ? nil : .poserFade, value: opened)
                 .background {
-                    if gone { StickerArt(image: image, width: width, template: true).scaledToFit().foregroundStyle(Color.poserBlank) }
+                    if gone { StickerArt(image: image, width: width, template: true).scaledToFit().foregroundStyle(paper.blank) }
                 }
                 .transition(.opacity)
                 .accessibilityElement(children: .ignore)
@@ -415,6 +432,7 @@ struct StickerBoard<Header: View, Blank: View>: View {
             }
         }
         .padding(.bottom, 4)
+        .environment(\.pagePaper, .plain)
     }
 
     private func open(_ id: UUID?) {
@@ -450,24 +468,31 @@ struct StickerBoard<Header: View, Blank: View>: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 12) {
-            if let id = draft?.selected, let image = images[id] {
-                FilledAction("Done", action: save)
-                ShareStickerCircle(image: image).id(id)
-                    .transition(.opacity)
-            } else {
-                FilledAction("Done", action: save)
+        VStack(spacing: 14) {
+            if onShoot != nil, let draft {
+                PaperPicker(picked: draft.paper) { paper in
+                    withAnimation(.poserFade) { self.draft?.paper = paper }
+                }
+            }
+            HStack(spacing: 12) {
+                if let id = draft?.selected, let image = images[id] {
+                    FilledAction("Done", action: save)
+                    ShareStickerCircle(image: image).id(id)
+                        .transition(.opacity)
+                } else {
+                    FilledAction("Done", action: save)
+                }
             }
         }
         .disabled(saving)
-        .modifier(StickerBar())
+        .modifier(StickerBar(paper: paper, scroll: paperScroll))
     }
 
     private func arrange(_ id: UUID?) {
         guard draft == nil else { return }
         withAnimation(reduceMotion ? .poserFade : .poserSlap) {
             pressed = nil
-            draft = PageDraft(store.placed)
+            draft = PageDraft(store.placed, paper: profile.paper)
             draft?.select(id)
         }
     }
@@ -514,6 +539,7 @@ struct StickerBoard<Header: View, Blank: View>: View {
         defer { saving = false }
         do {
             try store.arrange(page.places)
+            try profile.use(page.paper)
         } catch {
             draft = page
             squash = 1
@@ -762,6 +788,9 @@ private struct PhotoWindow: Shape {
 
 /// Holds the buttons under the page, the same height whether a sticker is in hand or just stuck.
 struct StickerBar: ViewModifier {
+    var paper = PagePaper.plain
+    var scroll: PaperScroll?
+
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 20)
@@ -769,12 +798,13 @@ struct StickerBar: ViewModifier {
             .padding(.bottom, 8)
             .frame(maxWidth: 540)
             .frame(maxWidth: .infinity)
-            .background(Color.poserPage)
+            .background { PaperSheet(paper: paper, scroll: scroll).ignoresSafeArea(edges: .bottom) }
     }
 }
 
 struct ShareStickerCircle: View {
     let image: UIImage
+    @Environment(\.pagePaper) private var paper
     @State private var data: Data?
 
     var body: some View {
@@ -782,7 +812,7 @@ struct ShareStickerCircle: View {
             Icon(name: "share")
                 .frame(width: 54, height: 54)
                 .foregroundStyle(Color.poserInk)
-                .background(Color.poserTile, in: Circle())
+                .background(paper.tile, in: Circle())
         }
         .buttonStyle(.poser)
         .disabled(data == nil)
@@ -797,6 +827,7 @@ struct ShareStickerCircle: View {
 /// Person-shaped gaps, like a sticker sheet with everything peeled off.
 struct StickerBlanks: View {
     let scale: CGFloat
+    @Environment(\.pagePaper) private var paper
 
     private static let blanks: [(pin: String, x: CGFloat, y: CGFloat, height: CGFloat, angle: Double)] = [
         ("1060668149757162760", 26, 0, 322, -2), ("1000573242233044334", 122, 18, 300, 0), ("1059964462312971609", 276, 0, 322, 2)
@@ -807,7 +838,7 @@ struct StickerBlanks: View {
             ForEach(Self.blanks, id: \.pin) { blank in
                 if let image = ReferenceCatalog.byPin[blank.pin]?.sticker?.image {
                     StickerArt(image: image, template: true).scaledToFit()
-                        .foregroundStyle(Color.poserBlank)
+                        .foregroundStyle(paper.blank)
                         .frame(height: blank.height * scale)
                         .rotationEffect(.degrees(blank.angle))
                         .offset(x: blank.x * scale, y: blank.y * scale)

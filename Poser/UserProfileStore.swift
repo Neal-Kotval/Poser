@@ -10,6 +10,7 @@ struct UserProfile: Codable, Equatable {
     var avatarFilename: String?
     var bio: String?
     var look: AvatarLook?
+    var paper: PagePaper?
 
     static func initials(_ name: String) -> String {
         let letters = name.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap { $0.first.map(String.init) }
@@ -85,6 +86,16 @@ final class UserProfileStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
         profile.displayName = String(trimmed.prefix(UserProfile.nameLimit))
         saveBestEffort()
+    }
+
+    var paper: PagePaper { profile.paper ?? .plain }
+
+    func use(_ paper: PagePaper) throws {
+        guard paper != self.paper else { return }
+        var updated = profile
+        updated.paper = paper
+        try save(updated)
+        profile = updated
     }
 
     func updateBio(_ bio: String) {

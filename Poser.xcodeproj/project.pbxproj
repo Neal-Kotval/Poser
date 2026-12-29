@@ -27,6 +27,7 @@
 		D1E2F3A4B5C6071829304A63 /* StickerInk.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A64 /* StickerInk.swift */; };
 		D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A62 /* PeelView.swift */; };
 		D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */; };
+		D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B72 /* PagePaper.swift */; };
 		D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */; };
 		D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C282 /* AccountView.swift */; };
 		D1E2F3A4B5C607182930C181 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C182 /* Account.swift */; };
@@ -74,6 +75,7 @@
 		D1E2F3A4B5C6071829304A64 /* StickerInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerInk.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A62 /* PeelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeelView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerBoard.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C6071829304B72 /* PagePaper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PagePaper.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilePicture.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C282 /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C182 /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
@@ -173,6 +175,7 @@
 				D1E2F3A4B5C6071829304A64 /* StickerInk.swift */,
 				D1E2F3A4B5C6071829304A62 /* PeelView.swift */,
 				D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */,
+				D1E2F3A4B5C6071829304B72 /* PagePaper.swift */,
 				D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */,
 				D1E2F3A4B5C607182930C282 /* AccountView.swift */,
 				D1E2F3A4B5C607182930C182 /* Account.swift */,
@@ -319,6 +322,7 @@
 				D1E2F3A4B5C6071829304A63 /* StickerInk.swift in Sources */,
 				D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */,
 				D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */,
+				D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */,
 				D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */,
 				D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */,
 				D1E2F3A4B5C607182930C181 /* Account.swift in Sources */,

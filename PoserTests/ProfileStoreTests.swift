@@ -221,7 +221,7 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertTrue(store.placed.isEmpty)
 
         let spot = StickerPlacement(x: 90, y: 130, width: 100, height: 200, angle: 4)
-        var page = PageDraft(store.placed)
+        var page = PageDraft(store.placed, paper: .plain)
         for id in [first.id, second.id, first.id] {
             if page.places[id] == nil { page.places[id] = spot }
             page.select(id)
@@ -233,7 +233,7 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(store.placed.map(\.id), [second.id])
         try store.undoDeletion()
         XCTAssertEqual(store.placed.map(\.id), [second.id, first.id])
-        page = PageDraft(store.placed)
+        page = PageDraft(store.placed, paper: .plain)
         page.select(first.id)
         page.removeSelected()
         XCTAssertEqual(store.placed.count, 2)
@@ -253,7 +253,7 @@ final class ProfileStoreTests: XCTestCase {
 
     func testArrangingMovesOnlyTheStickerThatWasTouched() {
         let low = UUID(), high = UUID()
-        var page = PageDraft([])
+        var page = PageDraft([], paper: .plain)
         page.places = [low: StickerPlacement(x: 100, y: 200, width: 100, height: 300, angle: 90, order: 1),
                        high: StickerPlacement(x: 200, y: 200, width: 100, height: 100, angle: 0, order: 2)]
         func hit(_ x: CGFloat, _ y: CGFloat) -> UUID? {
@@ -337,10 +337,27 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertTrue(DeletionSummary.text(shots: 2, saved: 1, pending: 0).hasPrefix("This removes 2 shots, 1 saved pose, your name"))
     }
 
+    func testThePaperIsRememberedAndOldProfilesArePlain() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"displayName":"Sam"}"#.utf8).write(to: folder.appendingPathComponent("profile.json"))
+        let store = UserProfileStore(folder: folder)
+        XCTAssertEqual(store.paper, .plain)
+        try store.use(.kraft)
+        store.updateDisplayName("Lee")
+        let reopened = UserProfileStore(folder: folder)
+        XCTAssertEqual(reopened.paper, .kraft)
+        XCTAssertEqual(reopened.profile.displayName, "Lee")
+        try reopened.clearProfile()
+        XCTAssertEqual(reopened.paper, .plain)
+    }
+
     func testNewStickersFindOpenSpotsAndStayOnThePage() {
         var placed: [StickerPlacement] = []
         for _ in 0..<7 { placed.append(.open(for: CGSize(width: 300, height: 600), among: placed)) }
-        XCTAssertEqual(placed.prefix(3).map(\.x), [76, 195, 314])
+        XCTAssertEqual(placed.prefix(2).map(\.x), [108.5, 281.5])
+        XCTAssertEqual(placed.map(\.height), [340, 340, 340, 290, 290, 290, 240], "big until the page fills up")
         for (index, one) in placed.enumerated() {
             for other in placed.dropFirst(index + 1) {
                 let shared = one.frame.intersection(other.frame)

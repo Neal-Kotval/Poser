@@ -455,8 +455,10 @@ struct PeelView: View {
     private let alreadyPulled: Bool
     private let pulledHeight: CGFloat?
     @EnvironmentObject private var store: ShootStore
+    @EnvironmentObject private var profile: UserProfileStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
+    @State private var paperScroll = PaperScroll()
     @State private var stage: PeelStage
     @State private var photo: UIImage?
     @State private var sticker: Sticker?
@@ -492,6 +494,7 @@ struct PeelView: View {
             let frame = CGRect(x: 0, y: 0, width: full.width, height: pulledHeight ?? max(245, full.height - 264))
             ZStack(alignment: .top) {
                 Color.poserPage
+                PaperSheet(paper: profile.paper, scroll: paperScroll).opacity(off ? 1 : 0)
                 page
                     .padding(.top, insets.top + 62)
                     .padding(.bottom, insets.bottom)
@@ -533,7 +536,7 @@ struct PeelView: View {
     }
 
     private var page: some View {
-        StickerBoard(draft: $draft, peeling: landed ? nil : shot.id, onSaved: {
+        StickerBoard(draft: $draft, paperScroll: paperScroll, peeling: landed ? nil : shot.id, onSaved: {
             Task {
                 // Long enough to see it stick.
                 try? await Task.sleep(for: .milliseconds(450))
@@ -544,6 +547,7 @@ struct PeelView: View {
         } blank: {
             EmptyView()
         }
+        .environment(\.pagePaper, profile.paper)
     }
 
     private func photoLayer(_ frame: CGRect) -> some View {
@@ -624,7 +628,7 @@ struct PeelView: View {
         hasPeeled = true
         guard !landed, let home = stage.peel?.home else { return }
         landed = true
-        draft = PageDraft(store.placed, arrival: .init(id: shot.id, image: sticker.image, center: CGPoint(x: home.midX, y: home.midY),
+        draft = PageDraft(store.placed, paper: profile.paper, arrival: .init(id: shot.id, image: sticker.image, center: CGPoint(x: home.midX, y: home.midY),
                                                        size: CGSize(width: home.width / PageDraft.raise, height: home.height / PageDraft.raise),
                                                        angle: Double(Peel.turn) * 180 / .pi))
     }

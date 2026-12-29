@@ -939,6 +939,7 @@ struct ReviewCircle: View {
     var overPhoto = false
     var size: CGFloat = 46
     let action: () -> Void
+    @Environment(\.pagePaper) private var paper
 
     init(_ label: String, symbol: String, overPhoto: Bool = false, size: CGFloat = 46, action: @escaping () -> Void) {
         self.size = size
@@ -953,7 +954,7 @@ struct ReviewCircle: View {
             Icon(name: symbol)
                 .frame(width: size, height: size)
                 .foregroundStyle(overPhoto ? .white : Color.poserInk)
-                .background(overPhoto ? Color.black.opacity(0.5) : .poserTile, in: Circle())
+                .background(overPhoto ? Color.black.opacity(0.5) : paper.tile, in: Circle())
         }
         .buttonStyle(.poser)
         .accessibilityLabel(label)
@@ -1182,6 +1183,7 @@ struct SaveButton: View {
 struct ProfileHeader: View {
     var onEdit: (() -> Void)?
     var onJoin: (() -> Void)?
+    @Environment(\.pagePaper) private var paper
     @EnvironmentObject private var profile: UserProfileStore
     @EnvironmentObject private var accounts: AccountStore
 
@@ -1195,7 +1197,7 @@ struct ProfileHeader: View {
                 Text(profile.profile.displayName).font(.poser(34, .bold)).tracking(-0.7)
                     .accessibilityAddTraits(.isHeader)
                 if let username = accounts.account?.username {
-                    Text("@\(username)").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                    Text("@\(username)").font(.poser(17)).foregroundStyle(paper.secondary)
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { actions }
@@ -1222,7 +1224,7 @@ struct ProfileHeader: View {
     private func pill(_ title: String) -> some View {
         Text(title).font(.poser(15, .semibold)).lineLimit(1)
             .padding(.horizontal, 14).frame(minHeight: 32)
-            .background(Color.poserTile, in: Capsule())
+            .background(paper.tile, in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
     }
@@ -1241,12 +1243,14 @@ struct ProfileSheet: View {
     @State private var share = false
     @State private var settings = false
     @State private var draft: PageDraft?
+    @State private var paperScroll = PaperScroll()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var peel: CompletedShot?
     @State private var adding = false
     @State private var next: CompletedShot?
 
     private var bestTakes: [CompletedShot] { store.outings.flatMap { $0.poses.map(\.best) } }
+    private var paper: PagePaper { draft?.paper ?? profile.paper }
 
     var body: some View {
         NavigationStack {
@@ -1264,14 +1268,14 @@ struct ProfileSheet: View {
                         ReviewCircle("Close profile", symbol: "back") { dismiss() }
                         Spacer()
                         if !store.placed.isEmpty {
-                            Button { withAnimation(.poserFade) { draft = PageDraft(store.placed) } } label: {
+                            Button { withAnimation(.poserFade) { draft = PageDraft(store.placed, paper: profile.paper) } } label: {
                                 Text("Arrange").font(.poser(15, .semibold))
                                     .lineLimit(1).minimumScaleFactor(0.6)
                                     .padding(.horizontal, 16).frame(height: 46)
-                                    .background(Color.poserTile, in: Capsule())
+                                    .background(paper.tile, in: Capsule())
                             }
                             .buttonStyle(.poser)
-                            .accessibilityHint("Move, resize, turn or remove your stickers")
+                            .accessibilityHint("Move, resize, turn or remove your stickers, and pick the paper")
                             ReviewCircle("Add a sticker", symbol: "plus") { adding = true }
                             ReviewCircle("Share your stickers", symbol: "share") { share = true }
                         }
@@ -1281,12 +1285,14 @@ struct ProfileSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 9)
 
-                StickerBoard(draft: $draft, onShoot: onShoot) {
+                StickerBoard(draft: $draft, paperScroll: paperScroll, onShoot: onShoot) {
                     ProfileHeader(onEdit: draft == nil ? { edit = true } : nil, onJoin: { joining = true })
                 } blank: {
                     emptyPage
                 }
             }
+            .background { PaperSheet(paper: paper, scroll: paperScroll).ignoresSafeArea() }
+            .environment(\.pagePaper, paper)
             .navigationBarHidden(true)
             .navigationDestination(isPresented: $settings) { PoserSettings(onSignOut: onSignOut) }
             .fullScreenCover(isPresented: $edit) { ProfileEditor(shots: bestTakes, profile: profile, username: accounts.account?.username) }
@@ -1319,7 +1325,7 @@ struct ProfileSheet: View {
             Text("No stickers yet").font(.poser(22, .semibold)).accessibilityAddTraits(.isHeader)
                 .padding(.top, 12)
             Text(bestTakes.isEmpty ? "Take a shot, then peel yourself off it." : "Peel one off a photo and stick it here.")
-                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                .font(.poser(17)).foregroundStyle(paper.secondary)
             FilledAction(bestTakes.isEmpty ? "Pick a pose" : "Peel your first sticker") {
                 if bestTakes.count > 1 { adding = true }
                 else if let shot = bestTakes.first { withoutSlide { peel = shot } }
@@ -1343,6 +1349,7 @@ private struct StickerSheetPreview: View {
     @EnvironmentObject private var profile: UserProfileStore
     @EnvironmentObject private var store: ShootStore
     @EnvironmentObject private var accounts: AccountStore
+    @Environment(\.colorScheme) private var scheme
     @State private var sheet: UIImage?
     @State private var data: Data?
     @State private var loaded = false
@@ -1355,7 +1362,7 @@ private struct StickerSheetPreview: View {
                     Image(uiImage: sheet).resizable().scaledToFit()
                         .frame(width: 200)
                         .frame(minHeight: 500, alignment: .top)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 20))
+                        .background { PaperSheet(paper: profile.paper) }
                         .clipShape(RoundedRectangle(cornerRadius: 20))
                         .accessibilityLabel("Complete sticker sheet preview")
                 }
@@ -1379,7 +1386,7 @@ private struct StickerSheetPreview: View {
         .presentationCornerRadius(36)
         .presentationDetents([.height(666), .large])
         .presentationDragIndicator(.visible)
-        .task {
+        .task(id: scheme) {
             var images: [UUID: UIImage] = [:]
             for shot in shots {
                 guard !Task.isCancelled else { return }
@@ -1405,7 +1412,7 @@ private struct StickerSheetPreview: View {
                         Text(profile.profile.displayName).font(.poser(34, .bold)).tracking(-0.7)
                             .lineLimit(2).minimumScaleFactor(0.5)
                         if let username = accounts.account?.username {
-                            Text("@\(username)").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                            Text("@\(username)").font(.poser(17)).foregroundStyle(profile.paper.secondary)
                         }
                     }
                 }
@@ -1420,9 +1427,9 @@ private struct StickerSheetPreview: View {
             .foregroundStyle(Color.poserInk)
             .padding(.vertical, 28)
             .frame(height: height, alignment: .top)
-            .background(.white)
+            .background { PaperSheet(paper: profile.paper) }
             .clipped()
-            .environment(\.colorScheme, .light)
+            .environment(\.colorScheme, scheme)
             .environment(\.dynamicTypeSize, .large))
             renderer.scale = min(2, 9000 / height)
             renderer.isOpaque = true
