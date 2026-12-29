@@ -8,7 +8,7 @@ Photos and coaching stay on the phone, except poses someone chooses to share. Sa
 
 **Shared poses:** people can add one of their shots to Poses. It is off until `config/sharing` in Firestore has `on` set to `true` and a `contact` email, and turning it off hides everything about it right away. Nothing is public until a reviewer adds it on `web/review.html`. The app side is `Poser/Sharing.swift`, `Poser/FirebaseSharing.swift` and `Poser/SharingView.swift`, and `firestore.rules` decides who can do what.
 
-- **Set it up:** add a web app to the Firebase project, then run `firebase deploy --only firestore,hosting --project poser-d7d98`. To let someone review, add a document to `reviewers` named after their account ID, which the review page shows after they log in.
+- **Set it up:** the rules, index and review page are live at https://poser-d7d98.web.app/review.html. After changing them, run `firebase deploy --only firestore,hosting --project poser-d7d98`. To let someone review, add a document to `reviewers` named after their account ID, which the review page shows after they log in.
 - **Deploy the rules before a build that has sharing in it,** or deleting an account will fail.
 - **Try it without the real server:** `firebase emulators:start --project poser-d7d98` and the debug launch argument `-PoserLocalServer`, or `-PoserDemoAccounts` for a stand-in that adds a pose by itself after a few seconds.
 - **Test the rules:** `firebase emulators:exec --only firestore --project demo-poser "python3 -m unittest Tests/test_firestore_rules.py"`
