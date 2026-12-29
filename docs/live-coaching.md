@@ -1,6 +1,6 @@
 # Live coaching
 
-How the camera decides what to say, what was measured, and what to do next. Last updated December 29, 2026, when coaching started following people between full looks and picking tips by urgency.
+How the camera decides what to say, what was measured, and what to do next. Last updated December 29, 2026, when portraits, hidden legs, cut-off feet and choosing the right person were added.
 
 The big body model isn't in git. In a new worktree, copy `BodyFeatures.mlmodelc` and `BodyJoints.mlmodelc` into `Poser/BodyModels` from another one, or make them again ([steps](../Poser/BodyModels/README.md)). Without them the app still builds, but imported photos get a rougher pose.
 
@@ -13,8 +13,10 @@ The big body model isn't in git. In a new worktree, copy `BodyFeatures.mlmodelc`
 
 | Problem | Limit | Urgency | Based on |
 | --- | --- | --- | --- |
-| Off center | 8% of the frame | 2x | Middle of the 3D torso |
-| Too close or far | 12% | 1.5x | Length of the 3D torso |
+| Off center | 8% of the frame | 2x | Middle of the 3D torso, or of the head and shoulders in a portrait |
+| Too close or far | 12% | 1.5x | Length of the 3D torso, or of the neck and shoulders in a portrait |
+| Head or feet cut off, once the two above are fine | 2 cm | 1.5x | 3D body |
+| Legs hidden by something | 1.5 s | 2 in total | Vision's joints and the outline |
 | Facing the wrong way | 25° | 1x | 3D body |
 | Phone too high or low | 15° | 1x | 3D body |
 | Sitting instead of standing, or the reverse | | 8 in total | 3D body |
@@ -49,6 +51,31 @@ So `LiveCoach` first works out how to slide and enlarge the picture so the perso
 | Off target in the photo, worst tenth | 9%, 8% | 14%, 9% |
 
 The pose in the photo is as accurate as before. What is left is mostly arms, legs and turning, which only the person can do.
+
+## Who it follows
+
+When several people are in view, `LiveSubjectSelector` starts with whoever is closest to the photo's place **and size**. Place alone made it follow a small passerby in the middle instead of the person standing off to the side (10 of 10 made-up scenes, now 0). After that it stays with the same person. Touching someone in the finder, which also focuses, follows them instead. It never switches by itself, because a half-hidden person can look like a different one.
+
+## Portraits
+
+In a head and shoulders photo the hips and legs are guesses, and there is hardly an arm to compare. `BodyShape.isPortrait` says so, and then the turn, the shoulder line and the head are enough to coach on. Where someone is and how big they are comes from the head and shoulders when the photo cuts off the hips. On retakes that was off by 0.7% of the frame up and down, against 2.7% for the guessed torso.
+
+On crops of library photos:
+
+| | Before | Now |
+| --- | --- | --- |
+| Head and shoulders gets a coach | 0 of 16 | 16 of 16 |
+| Chest up gets a coach | 14 of 26 | 26 of 26 |
+| Waist up gets a coach | 39 of 43 | 43 of 43 |
+
+Of 290 views that were turned over 45° too far, 282 got the right turn tip and 4 the wrong one. Within 10°, 4 of 76 got a false tip. Vision finds nobody when the face is covered, in deep shadow or against the sun (4 of 28), so those still get "Bring them back into view".
+
+## What has to be in the picture
+
+A pose can match while part of it is missing, so "take the shot" also checks two things the photo shows:
+
+- **Head and feet.** If the photo shows them with room to spare, `framing(for:)` doesn't crop them off, and the coach asks for "Move the phone back" or a small turn when the lens itself misses them. People have longer or shorter legs than the photo, so this happens even when the torso lines up. With someone 10% bigger, 4 of 139 full-body photos still lose part of a foot (18 before), and with legs 10% longer 2 (6 before).
+- **Legs.** The body model draws legs behind a counter as if it saw them. An ankle counts as hidden when Vision doesn't find it and the lower shin isn't on the person's outline (`Body3D.hiddenAnkles`). Either sign alone was wrong on 3% to 8% of 184 legs in plain view, both together on none. After 1.5 seconds, so two full looks agree, the coach says "Ask them to move to where their legs show". Of 63 photos with the legs covered from mid thigh, 2 still got "take the shot" (30 before), and from the knees 4 (46 before).
 
 ## Goals instead of joint moves
 
@@ -115,7 +142,7 @@ On 76 library photos on a Mac, false tips on a retake of the same photo fell fro
 - **The guide follows the viewfinder's real shape.** `CameraModel.finderSize` sets `LiveCoach.visibleRegion`.
 - **Leaning isn't camera height.** Someone leaning toward the camera looks a lot like a higher camera. A higher camera tips their legs too, so the legs decide first. If they don't settle it, the phone's own tilt (motion sensor) has to show the same difference before the coach asks for a new height.
 - **Moving the phone is one tip.** "Lower the phone and tilt it up a little" keeps them where they are in the frame. If moving the phone also fixes where they are, the tilt is left out and the "aim up" or "aim down" tip waits.
-- **Left and right are the body model's.** Vision sometimes swaps them from behind.
+- **Left and right are the body model's.** Vision sometimes swaps them from behind. `Body3D.matched` translates its names once, in `LiveFrameAnalyzer.reading`, so everything after that agrees.
 - **The background's brightness isn't the place's.** The camera exposes for the person, so the light tip also checks the brightness the camera reports for the scene.
 - **Keep InstantHMR on the GPU.** On an iPhone 18 Pro the Neural Engine took 28 s to load after an install and 6 s on later launches. The GPU took 7 s and about 1 s. Each frame takes about 14 ms either way.
 
@@ -164,8 +191,21 @@ The body model measures tipping against the camera, not the line to the person: 
 
 `Tools/ShotCoachEvaluation/run.sh 80` adds known problems to photos (about 35 s). First tips that fit, before and now: unchanged 74 and 76 of 80, tiny crop 70 and 75, slightly darker 73 and 75, passerby 48 and 51 of 56, too close 70 and 78, bottom cut off 68 and 78, much darker 69 and 74, much brighter 60 and 58. The two sideways checks now also accept "step back", because that crop brings the person a third closer, so they can't be compared with older runs (69 and 68 of 74).
 
+## Record a real shoot
+
+Debug builds on a phone write down everything the coach was told and what it said (`ShootRecorder`): joints, outlines, tilt, zoom and tips, but no photos. The newest 20 recordings stay in the app's `Documents/Recordings`, about 3 MB per minute with someone in view. Copy them to a Mac and run them through the current code:
+
+```sh
+xcrun devicectl device copy from --device <name> --domain-type appDataContainer --domain-identifier <bundle id> \
+    --source Documents/Recordings --destination recordings
+Tools/ShotCoachEvaluation/run.sh replay recordings
+```
+
+It prints each tip with its time, and where the new code would say something else. The recording holds readings, not video, so it can't show whether a change to the detection itself helps. It also can't show how the person would have reacted to a different tip.
+
 ## Not tested yet
 
+- Portraits, touching someone to follow them, hidden legs, cut-off feet and the recorder on a phone. All were checked on a Mac with edited photos and in the simulator.
 - Self-framing on a phone: whether the glide feels steady in the hand, and whether tapping to focus still lands on the right spot while the picture is moved.
 - A real shoot. The phone hasn't run this version, so heat, battery and following while the phone itself moves are unknown.
 - Whether brightening by hand really saves a dark face, and whether people understand that tip.
@@ -177,10 +217,11 @@ The body model measures tipping against the camera, not the line to the person: 
 
 ## Next
 
-1. Try a real shoot with someone standing, sitting, side on and from behind. Write down tips that are wrong, late or flicker.
+1. Try a real shoot with someone standing, sitting, side on, from behind and as a portrait, with a debug build. Write down when tips are wrong, late or flicker, then replay the recording.
 2. If tips flicker, raise `interruptFactor` or `wobbleRoom`. If they are too picky, raise the limit for that problem.
 3. The coach only looks at the person. Comparing where the horizon sits could catch too much sky or ground, but many photos have no clear horizon, so test it on the library first.
 4. Hands behind a table or out of frame are still the weakest case.
+5. The match score tops out at 100 for any good take, so "Closest" can't tell two of them apart.
 
 ## Tried and dropped
 

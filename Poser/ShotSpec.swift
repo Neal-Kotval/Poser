@@ -29,9 +29,9 @@ enum CameraHeightBucket: String, CaseIterable {
 
 /// Where the reference photo was taken from. Camera height and angles are relative to the
 /// subject's body; distance is absolute for a subject of `subjectHeightMeters`.
-struct ShotSpec: Equatable {
-    enum Source: String { case pose3D, pose2D, fallback }
-    enum FocalSource: Equatable { case exif(millimeters: Double), assumedPhoneLens }
+struct ShotSpec: Codable, Equatable {
+    enum Source: String, Codable { case pose3D, pose2D, fallback }
+    enum FocalSource: Codable, Equatable { case exif(millimeters: Double), assumedPhoneLens }
 
     let source: Source
     /// Camera height above the ground divided by the subject's height.

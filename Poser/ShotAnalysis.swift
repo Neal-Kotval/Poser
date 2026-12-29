@@ -41,7 +41,7 @@ struct PhotoAnalysis {
 }
 
 /// Where a face points, in degrees. Seen straight on, both are zero.
-struct FaceTurn: Equatable {
+struct FaceTurn: Codable, Equatable {
     /// Positive to their left.
     let yaw: Double
     /// Positive when they look down.
@@ -93,7 +93,7 @@ enum FaceLight {
 
 /// Brightness in stops. Never compares one face's brightness with another's, which would
 /// mistake skin tone for bad light; a face is only compared with its own other side.
-struct PhotoLight: Equatable {
+struct PhotoLight: Codable, Equatable {
     let backgroundStops: Double
     /// Fraction of the background that is pure white.
     let blownBackground: Double
@@ -188,7 +188,7 @@ enum PoseJoint: String, CaseIterable, Codable {
     }
 }
 
-struct PoseSkeleton {
+struct PoseSkeleton: Codable {
     let points: [PoseJoint: CGPoint]
 
     subscript(_ joint: PoseJoint) -> CGPoint? { points[joint] }
@@ -438,10 +438,10 @@ enum AnalysisService {
             estimate.spec.body = estimate.spec.silhouette.count < 3 ? body : body?.trimmed { outline.contains($0) }
             if let body, let person = FrameMapping.boundingBox(of: estimate.spec.silhouette) ?? estimate.spec.subjectBox,
                let quick = BodyReader.quicklySettled(CIImage(cgImage: cgImage).oriented(orientation), person: person),
-               quick.miss(body.points, aspect: uprightAspect) < 0.3 {
+               quick.miss(body, aspect: uprightAspect) < 0.3 {
                 estimate.spec.quickBody = quick
             }
-            estimate.spec.seenJoints = pose.flatMap { seen in body?.matched(Pose2DReader.points(seen), aspect: uprightAspect) }
+            estimate.spec.seenJoints = pose.flatMap { seen in body.map { Set($0.matched(Pose2DReader.points(seen), aspect: uprightAspect).keys) } }
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)

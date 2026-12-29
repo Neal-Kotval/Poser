@@ -77,7 +77,7 @@ enum PoseGuideSnapping {
 }
 
 /// What the live camera currently sees, in the same terms as `ShotSpec`.
-struct LiveReading {
+struct LiveReading: Codable {
     /// Width divided by height after applying the video orientation.
     var frameAspect: CGFloat?
     var distanceMeters: Double?
@@ -86,11 +86,14 @@ struct LiveReading {
     /// `subjectBox` is only a face, so it says nothing about how a body is framed.
     var isFaceOnly = false
     var pose: PoseSkeleton?
+    /// What Vision sees, by the names of `body` if there is one.
     var joints: [PoseJoint: CGPoint] = [:]
     /// See `Body3D.disputed`. From the last full look.
     var disputed: Set<PoseJoint> = []
     /// Joints of `body` that Vision sees in the same place. From the last full look.
     var confirmed: Set<PoseJoint> = []
+    /// Ankles that neither Vision nor their outline shows. From the last full look.
+    var hiddenAnkles: Set<PoseJoint> = []
     var silhouette: [CGPoint] = []
     /// The whole body in 3D, including joints Vision missed.
     var body: Body3D?
@@ -106,7 +109,7 @@ struct LiveReading {
 
 /// How the camera frames the shot by itself, so people only hear about what it can't fix.
 /// It enlarges and slides the picture within what the lens sees. Both the finder and the saved photo use it.
-struct AutoFrame: Equatable {
+struct AutoFrame: Codable, Equatable {
     /// How much closer the picture may get. More than this and walking closer looks better.
     static let maxScale: CGFloat = 1.35
 
@@ -144,23 +147,29 @@ struct AutoFrame: Equatable {
     }
 }
 
-/// Chooses one person to follow when Vision finds several. The reference position
-/// starts the selection; proximity to the previous frame prevents score hopping.
+/// Chooses one person to follow when Vision finds several. The reference's place and size
+/// start the selection; proximity to the previous frame prevents score hopping.
 enum LiveSubjectSelector {
-    static func select(boxes: [CGRect], targetX: CGFloat, previousBox: CGRect?) -> Int? {
-        boxes.indices.filter { index in
+    /// Someone in the middle who fills the frame, for when there is no reference to go by.
+    static let anywhere = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    /// `tapped` is where someone touched the picture. Whoever is there wins.
+    static func select(boxes: [CGRect], target: CGRect, previousBox: CGRect?, tapped: CGPoint? = nil) -> Int? {
+        let people = boxes.indices.filter { index in
             let box = boxes[index]
             return box.width > 0.03 && box.height > 0.06 && box.midX.isFinite && box.midY.isFinite
-        }.min { lhs, rhs in
-            cost(boxes[lhs], targetX: targetX, previousBox: previousBox) <
-                cost(boxes[rhs], targetX: targetX, previousBox: previousBox)
         }
+        // With some room, because joints leave out hair and hands.
+        if let tapped, let chosen = people.filter({ boxes[$0].insetBy(dx: -0.04, dy: -0.06).contains(tapped) })
+            .min(by: { abs(boxes[$0].midX - tapped.x) < abs(boxes[$1].midX - tapped.x) }) { return chosen }
+        return people.min { cost(boxes[$0], target: target, previousBox: previousBox) < cost(boxes[$1], target: target, previousBox: previousBox) }
     }
 
-    private static func cost(_ box: CGRect, targetX: CGFloat, previousBox: CGRect?) -> CGFloat {
-        let referenceOffset = abs(box.midX - targetX)
+    private static func cost(_ box: CGRect, target: CGRect, previousBox: CGRect?) -> CGFloat {
+        let referenceOffset = abs(box.midX - target.midX)
         let prominence = min(box.width * box.height, 1)
-        guard let previousBox else { return referenceOffset - prominence * 0.2 }
+        // Someone half as big as in the photo is as unlikely as someone half a frame away.
+        guard let previousBox else { return referenceOffset + abs(log2(box.height / max(target.height, 0.06))) * 0.5 }
         let movement = hypot(box.midX - previousBox.midX, box.midY - previousBox.midY)
         let sizeChange = abs(box.height - previousBox.height)
         return movement * 3 + sizeChange + referenceOffset * 0.3 - prominence * 0.1
@@ -179,6 +188,8 @@ final class LiveFrameAnalyzer {
     private var lastRun = Date.distantPast
     private var lastLook = Date.distantPast
     private var last: LiveReading?
+    /// Where someone touched the picture, until the next full look picks whoever is there.
+    var tapped: CGPoint?
 
     init(subjectHeightMeters: Double = ShotSpecEstimator.defaultSubjectHeight, minimumInterval: TimeInterval = 0.1,
          lookInterval: TimeInterval = 1) {
@@ -190,14 +201,14 @@ final class LiveFrameAnalyzer {
     /// Returns nil when throttled. Enable `isCameraIntrinsicMatrixDeliveryEnabled` on the video
     /// connection so distances use the real lens instead of an assumed one. References are taken to be
     /// unzoomed, so a zoomed frame is measured as if it were too: filling the frame alike counts as equally far.
-    func analyze(_ sampleBuffer: CMSampleBuffer, targetX: CGFloat = 0.5, isZoomed: Bool = false,
+    func analyze(_ sampleBuffer: CMSampleBuffer, target: CGRect = LiveSubjectSelector.anywhere, isZoomed: Bool = false,
                  orientation: CGImagePropertyOrientation = .right) -> LiveReading? {
         let now = Date()
         let thermal = ProcessInfo.processInfo.thermalState
         let pause = thermal == .serious || thermal == .critical ? max(minimumInterval, 0.3) : minimumInterval
         guard now.timeIntervalSince(lastRun) >= pause, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return nil }
         let image = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
-        if now.timeIntervalSince(lastLook) < lookInterval, let last, let next = Self.follow(last, in: image) {
+        if tapped == nil, now.timeIntervalSince(lastLook) < lookInterval, let last, let next = Self.follow(last, in: image) {
             lastRun = now
             self.last = next
             return next
@@ -220,8 +231,9 @@ final class LiveFrameAnalyzer {
         let options: [VNImageOption: Any] = delivered == nil ? [.cameraIntrinsics: intrinsics as CFData] : [:]
         let handler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, orientation: orientation, options: options)
         var reading = Self.reading(using: handler, image: image, frameSize: frameSize, focalPixels: focalPixels,
-                                   subjectHeightMeters: subjectHeightMeters, targetX: targetX,
-                                   previousSubjectBox: last?.subjectBox)
+                                   subjectHeightMeters: subjectHeightMeters, target: target,
+                                   previousSubjectBox: last?.subjectBox, tapped: tapped)
+        tapped = nil
         Self.measureLight(in: image, using: handler, for: &reading)
         reading.sceneBrightness = (CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary, attachmentModeOut: nil) as? [CFString: Any])?[
             kCGImagePropertyExifBrightnessValue] as? Double
@@ -233,7 +245,7 @@ final class LiveFrameAnalyzer {
     static func follow(_ last: LiveReading, in image: CIImage) -> LiveReading? {
         let aspect = image.extent.width / image.extent.height
         guard let body = last.body, let next = BodyReader.quickly(image, person: body.box(aspect: aspect)),
-              next.miss(body.points, aspect: aspect) < 0.2, !next.visible.isEmpty else { return nil }
+              next.miss(body, aspect: aspect) < 0.2, !next.visible.isEmpty else { return nil }
         var reading = last
         reading.body = next
         reading.subjectBox = last.subjectBox?.offsetBy(dx: next.head.x - body.head.x, dy: next.head.y - body.head.y)
@@ -262,8 +274,8 @@ final class LiveFrameAnalyzer {
 
     /// `image` is the frame the handler reads, already upright.
     static func reading(using handler: VNImageRequestHandler, image: CIImage, frameSize: CGSize, focalPixels: Double,
-                        subjectHeightMeters: Double, targetX: CGFloat = 0.5,
-                        previousSubjectBox: CGRect? = nil) -> LiveReading {
+                        subjectHeightMeters: Double, target: CGRect = LiveSubjectSelector.anywhere,
+                        previousSubjectBox: CGRect? = nil, tapped: CGPoint? = nil) -> LiveReading {
         let pose2D = VNDetectHumanBodyPoseRequest()
         let failure = VisionRunner.perform(pose2D, on: handler)
         #if DEBUG
@@ -284,8 +296,8 @@ final class LiveFrameAnalyzer {
         reading.frameAspect = frameSize.width / max(frameSize.height, 1)
         let observations = pose2D.results ?? []
         let boxes = observations.map { Pose2DReader.box(Pose2DReader.points($0)) ?? .null }
-        let selectedIndex = LiveSubjectSelector.select(boxes: boxes, targetX: targetX,
-                                                        previousBox: previousSubjectBox)
+        let selectedIndex = LiveSubjectSelector.select(boxes: boxes, target: target,
+                                                        previousBox: previousSubjectBox, tapped: tapped)
         let observation2D = selectedIndex.map { observations[$0] }
         let points = observation2D.map(Pose2DReader.points) ?? [:]
         reading.subjectBox = Pose2DReader.box(points)
@@ -306,7 +318,7 @@ final class LiveFrameAnalyzer {
                     CGRect(x: $0.boundingBox.minX, y: 1 - $0.boundingBox.maxY,
                            width: $0.boundingBox.width, height: $0.boundingBox.height)
                 }
-                return LiveSubjectSelector.select(boxes: boxes, targetX: targetX, previousBox: previousSubjectBox).map { boxes[$0] }
+                return LiveSubjectSelector.select(boxes: boxes, target: target, previousBox: previousSubjectBox, tapped: tapped).map { boxes[$0] }
             }
             let face = pick(faces.results)
             guard let found = face ?? pick(fullBodies.results) ?? pick(upperBodies.results) else {
@@ -352,8 +364,14 @@ final class LiveFrameAnalyzer {
            let body = BodyReader.quicklySettled(image, person: person),
            points.count < 3 || body.named(like: points, aspect: aspect).miss(points, aspect: aspect) < 0.3 {
             reading.body = body
-            reading.disputed = body.disputed(by: points, aspect: aspect)
-            reading.confirmed = body.matched(points.filter { !reading.disputed.contains($0.key) }, aspect: aspect)
+            reading.joints = body.matched(points, aspect: aspect)
+            reading.disputed = body.disputed(by: reading.joints, aspect: aspect)
+            reading.confirmed = Set(reading.joints.keys).subtracting(reading.disputed)
+            if reading.silhouette.count >= 3 {
+                let outline = CGMutablePath()
+                outline.addLines(between: reading.silhouette)
+                reading.hiddenAnkles = body.hiddenAnkles { outline.contains($0) }.subtracting(reading.joints.keys)
+            }
         }
         return reading
     }
@@ -569,6 +587,8 @@ struct CoachInstruction: Equatable {
         }
     }
 
+    static let showLegs = goal("move to where their legs show", about: "legs")
+
     static func lean(on object: String?) -> CoachInstruction { goal("lean on \(object ?? "something")", about: "lean") }
 
     /// `looksAtCamera` is whether the reference's eyes meet the camera, if known. `body` is which way the reference's body faces,
@@ -661,6 +681,10 @@ struct CoachTolerances {
     var leaveHold = 1.2
     var centerOffset = 0.08
     var sizeFraction = 0.12
+    /// Meters of the head or a foot past the edge, when the photo shows all of it.
+    var cutOffMeters = 0.02
+    /// Long enough for two full looks to agree that something hides their legs.
+    var hiddenSeconds = 1.5
     /// Wider, because turning the body also changes the spacing between joints.
     var torsoSizeFraction = 0.2
     var poseScore = 85
@@ -704,6 +728,14 @@ final class LiveCoach {
     private var shape: BodyShape?
     private var spot: BodySpot?
     private var wantedSpot: BodySpot?
+    /// The photo cuts off the hips, so where they are is a guess and the head and shoulders say how someone is framed.
+    private let framesHead: Bool
+    /// The head and feet the photo shows with room to spare. Nil stands for the head.
+    private var whole: [PoseJoint?] = []
+    /// Around the same parts of the person, in meters past each edge of the picture.
+    private var past: Edges?
+    private var ankles: Set<PoseJoint> { Set(whole.compactMap { $0 }) }
+    private var legsHiddenFor = 0.0
     private var bearings: [PoseJoint: SIMD3<Float>] = [:]
     private let referenceFocalRatio: CGFloat
     /// Moving the guide only moves the target. The coach keeps what it already knows about the subject.
@@ -763,6 +795,7 @@ final class LiveCoach {
         self.liveAspect = liveAspect
         self.referencePose = referencePose
         referenceShapes = spec.body.map { [$0, spec.quickBody].compactMap { $0.map { BodyShape($0, aspect: spec.imageAspect) } } } ?? []
+        framesHead = referenceShapes.first.map { !$0.shown.isSuperset(of: [.leftHip, .rightHip]) } ?? false
         self.tolerances = tolerances
         self.switchAfter = switchAfter
         let focalRatio: CGFloat
@@ -781,7 +814,21 @@ final class LiveCoach {
         targetBox = FrameMapping.mapTarget(silhouette: spec.silhouette, fallback: spec.subjectBox,
                                            fromAspect: spec.imageAspect, intoAspect: liveAspect,
                                            focalRatio: referenceFocalRatio, region: visibleRegion).map { guidePlacement.applying(to: $0) }
-        wantedSpot = placed(spec.quickBody ?? spec.body).map { BodySpot($0, aspect: liveAspect) }
+        let wanted = placed(spec.quickBody ?? spec.body)
+        wantedSpot = wanted.map(spot(of:))
+        whole = wanted.map { body in
+            ([nil, .leftAnkle, .rightAnkle] as [PoseJoint?]).filter { part in
+                part.map { spec.seenJoints?.contains($0) ?? false } ?? true && visibleRegion.contains(area(of: part, on: body))
+            }
+        } ?? []
+    }
+
+    private func spot(of body: Body3D) -> BodySpot { BodySpot(body, aspect: liveAspect, byHead: framesHead) }
+
+    /// Room for the whole head or foot.
+    private func area(of part: PoseJoint?, on body: Body3D) -> CGRect {
+        let room = body.pointsPerMeter * (part == nil ? 0.12 : 0.07)
+        return CGRect(origin: part.flatMap { body.points[$0] } ?? body.head, size: .zero).insetBy(dx: -room / liveAspect, dy: -room)
     }
 
     /// Call on every motion update. Pass `reading` only when a new Vision result is available.
@@ -940,8 +987,15 @@ final class LiveCoach {
                     error: Double(size >= 1 ? size - 1 : 1 / max(size, 0.01) - 1) / limit, weight: 1.5)
         }
         if let spot, let wantedSpot {
-            return [across(spot.center.x - wantedSpot.center.x), upDown(spot.center.y - wantedSpot.center.y),
-                    distance(spot.size / wantedSpot.size, limit: tolerances.sizeFraction)]
+            var problems = [across(spot.center.x - wantedSpot.center.x), upDown(spot.center.y - wantedSpot.center.y),
+                            distance(spot.size / wantedSpot.size, limit: tolerances.sizeFraction)]
+            // Only once the rest lines up, because standing in the right place usually brings the feet back too.
+            if problems.allSatisfy({ $0.error <= 1 }), let fix = cutOffProblem(spot, wantedSpot),
+               !problems.contains(where: { $0.part == fix.part && $0.error >= fix.error }) {
+                problems.removeAll { $0.part == fix.part }
+                problems.append(fix)
+            }
+            return problems
         }
         guard let target = targetBox else { return [] }
         if let fix = cutOffFix(box, target: target) { return [Problem(tip: fix, error: 4)] }
@@ -956,6 +1010,22 @@ final class LiveCoach {
         let around = box.minY < target.minY + 0.03 && box.maxY > target.maxY - 0.03
         if size.error > 1, size.tip.kind == .stepCloser ? inside : around { return [across(offset.width), size] }
         return [across(offset.width), upDown(offset.height), size]
+    }
+
+    /// A head or foot past the edge although the photo shows it. Longer legs do that even when everything else lines up.
+    private func cutOffProblem(_ spot: BodySpot, _ wanted: BodySpot) -> Problem? {
+        // A leg in the wrong place comes first. Its foot may well fit once it is right.
+        guard let past, poseMatch?.fixes.contains(where: { $0.joint.map(ankles.contains) ?? false && $0.degrees > tolerances.limbDegrees }) != true else { return nil }
+        let scale = spot.scale, sides = max(past.left, past.right), ends = max(past.top, past.bottom), out = max(sides, ends)
+        guard out > 0 else { return nil }
+        // Aiming only helps when the other side has room and they stay about where the photo has them.
+        let x = sides < ends ? 0 : (past.right > past.left ? 1 : -1) * CGFloat(sides) * scale / liveAspect
+        let y = sides < ends ? (past.bottom > past.top ? 1 : -1) * CGFloat(ends) * scale : 0
+        let fits = sides < ends ? past.top + past.bottom < 0 : past.left + past.right < 0
+        let after = max(abs(spot.center.x - x - wanted.center.x), abs(spot.center.y - y - wanted.center.y))
+        let tip: CoachInstruction = !fits || Double(after) > tolerances.centerOffset ? .stepBack(meters: nil)
+            : y > 0 ? .aimDown : y < 0 ? .aimUp : x > 0 ? .panRight : .panLeft
+        return Problem(tip: tip, error: out / tolerances.cutOffMeters, weight: 1.5)
     }
 
     private var poseProblems: [Problem] {
@@ -978,7 +1048,8 @@ final class LiveCoach {
         let posture = postureProblem
         if let posture { problems.append(posture) }
         if let head = headProblem { problems.append(head) }
-        let legs = legProblem, lean = leanProblem
+        let legsHidden = legsHiddenFor > tolerances.hiddenSeconds
+        let legs = legsHidden ? Problem(tip: .showLegs, error: 2) : legProblem, lean = leanProblem
         if (posture?.error ?? 0) == 0 { problems += [legs, lean].compactMap { $0 } }
         // These change both legs or the whole back at once, so one limb at a time would only be confusing.
         let legsMove = (posture?.error ?? 0) > 0 || (legs?.error ?? 0) > 1, backMoves = (lean?.error ?? 0) > 1
@@ -1104,41 +1175,54 @@ final class LiveCoach {
     /// `body` is from the camera's whole frame.
     private func framing(for body: Body3D) -> AutoFrame? {
         guard let wantedSpot else { return nil }
-        let spot = BodySpot(body, aspect: liveAspect), region = visibleRegion
+        let spot = spot(of: body), region = visibleRegion, keep = whole.map { area(of: $0, on: body) }.reduce(CGRect.null) { $0.union($1) }
         guard spot.size > 0 else { return nil }
-        let scale = min(max(wantedSpot.size / spot.size, 1), canEnlarge ? AutoFrame.maxScale : 1)
-        func slide(_ wanted: CGFloat, _ live: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
-            min(max(wanted - live * scale, high - scale), low)
+        let room = keep.isNull ? .infinity : min(region.width / keep.width, region.height / keep.height)
+        let scale = max(min(wantedSpot.size / spot.size, canEnlarge ? AutoFrame.maxScale : 1, room), 1)
+        /// `from` to `to` has to stay in the picture, unless it doesn't fit anyway.
+        func slide(_ wanted: CGFloat, _ live: CGFloat, _ low: CGFloat, _ high: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat {
+            var offset = wanted - live * scale
+            if !keep.isNull, (to - from) * scale <= high - low { offset = max(min(offset, high - to * scale), low - from * scale) }
+            return min(max(offset, high - scale), low)
         }
-        return AutoFrame(scale: scale, offset: CGPoint(x: slide(wantedSpot.center.x, spot.center.x, region.minX, region.maxX),
-                                                       y: slide(wantedSpot.center.y, spot.center.y, region.minY, region.maxY)))
+        return AutoFrame(scale: scale, offset: CGPoint(x: slide(wantedSpot.center.x, spot.center.x, region.minX, region.maxX, keep.minX, keep.maxX),
+                                                       y: slide(wantedSpot.center.y, spot.center.y, region.minY, region.maxY, keep.minY, keep.maxY)))
     }
 
     /// Slides the picture toward `framing(for:)`. Small differences are left alone, so it doesn't sway with every reading.
     private func reframe(for body: Body3D) {
         guard framesItself, let wanted = framing(for: body) else { return }
         frameGoal = wanted
-        let middle = BodySpot(body, aspect: liveAspect).center, from = frame.shown(middle), to = wanted.shown(middle)
+        let middle = spot(of: body).center, from = frame.shown(middle), to = wanted.shown(middle)
         let gap = max(hypot(to.x - from.x, to.y - from.y), abs(wanted.scale / frame.scale - 1))
         isReframing = gap > (isReframing ? 0.01 : 0.03)
         if isReframing { frame = frame.eased(to: wanted, by: 0.35) }
     }
 
-    private struct BodySpot {
-        /// The middle of the torso.
-        var center: CGPoint
-        /// How long the torso is, in frame heights.
-        var size: CGFloat
+    /// How many meters each side of someone is past the edge of the picture. Below zero is room to spare.
+    private struct Edges { var left, right, top, bottom: Double }
 
-        init(center: CGPoint, size: CGFloat) {
+    private struct BodySpot {
+        /// The middle of the torso, or of the head and shoulders.
+        var center: CGPoint
+        /// How long the torso is, or the neck and shoulders, in frame heights.
+        var size: CGFloat
+        /// Frame heights per meter.
+        var scale: CGFloat
+
+        init(center: CGPoint, size: CGFloat, scale: CGFloat) {
             self.center = center
             self.size = size
+            self.scale = scale
         }
 
-        init(_ body: Body3D, aspect: CGFloat) {
-            let torso = [PoseJoint.leftShoulder, .rightShoulder, .leftHip, .rightHip].compactMap { body.points[$0] }
-            center = CGPoint(x: torso.map(\.x).reduce(0, +) / 4, y: torso.map(\.y).reduce(0, +) / 4)
-            size = body.pointsPerMeter * CGFloat(BodyShape(body, aspect: aspect).torsoLength)
+        init(_ body: Body3D, aspect: CGFloat, byHead: Bool) {
+            let joints: [PoseJoint] = byHead ? [.leftShoulder, .rightShoulder] : [.leftShoulder, .rightShoulder, .leftHip, .rightHip]
+            let spots = joints.compactMap { body.points[$0] } + (byHead ? [body.head] : [])
+            center = CGPoint(x: spots.map(\.x).reduce(0, +) / CGFloat(spots.count), y: spots.map(\.y).reduce(0, +) / CGFloat(spots.count))
+            let shape = BodyShape(body, aspect: aspect)
+            scale = body.pointsPerMeter
+            size = scale * CGFloat(byHead ? shape.neckAndShoulders : shape.torsoLength)
         }
     }
 
@@ -1152,6 +1236,8 @@ final class LiveCoach {
         poseMatch = nil
         shape = nil
         spot = nil
+        past = nil
+        legsHiddenFor = 0
         bearings = [:]
     }
 
@@ -1274,12 +1360,13 @@ final class LiveCoach {
         smoothed.frameAspect = reading.frameAspect
         smoothed.pose = reading.pose
         if let body = reading.body {
-            let new = BodySpot(body, aspect: reading.frameAspect ?? liveAspect)
+            let new = spot(of: body)
             // Someone else, or the zoom changed: old readings say nothing about this one.
             if let spot, hypot(new.center.x - spot.center.x, new.center.y - spot.center.y) > 0.25 || !(0.75...1.33).contains(new.size / spot.size) { forgetPose() }
             spot = spot.map { old in
-                BodySpot(center: CGPoint(x: blend(old.center.x, new.center.x), y: blend(old.center.y, new.center.y)), size: blend(old.size, new.size))
+                BodySpot(center: CGPoint(x: blend(old.center.x, new.center.x), y: blend(old.center.y, new.center.y)), size: blend(old.size, new.size), scale: blend(old.scale, new.scale))
             } ?? new
+            measureEdges(of: body, hidden: reading.hiddenAnkles)
             let look = BodyShape(body, aspect: reading.frameAspect ?? liveAspect)
             shape = look.blended(from: shape, by: Float(smoothing))
             for limb in PoseMatcher.limbs {
@@ -1295,6 +1382,18 @@ final class LiveCoach {
                                                                     exposed: exposed(reading.confirmed), uprightTip: uprightTip) }
             ?? PoseMatcher.compare(reference: referencePose, live: reading.pose)
         smoothed.silhouette = reading.silhouette
+    }
+
+    /// `body` is where it shows in the picture.
+    private func measureEdges(of body: Body3D, hidden: Set<PoseJoint>) {
+        let region = visibleRegion, keep = whole.map { area(of: $0, on: body) }.reduce(CGRect.null) { $0.union($1) }
+        guard !keep.isNull, body.pointsPerMeter > 0 else { past = nil; return }
+        func meters(_ gap: CGFloat, _ old: Double?) -> Double { blend(old, Double(gap / body.pointsPerMeter)) }
+        past = Edges(left: meters((region.minX - keep.minX) * liveAspect, past?.left), right: meters((keep.maxX - region.maxX) * liveAspect, past?.right),
+                     top: meters(region.minY - keep.minY, past?.top), bottom: meters(keep.maxY - region.maxY, past?.bottom))
+        // Feet below the picture are a matter of framing.
+        let covered = !ankles.isEmpty && ankles.allSatisfy { hidden.contains($0) && region.contains(body.points[$0]!) }
+        legsHiddenFor = covered ? legsHiddenFor + sinceLastUpdate : 0
     }
 
     private func blend(_ old: Double?, _ new: Double) -> Double {
@@ -1435,4 +1534,78 @@ enum FrameMapping {
     }
 
     private static func diagonal(_ size: CGSize) -> CGFloat { hypot(size.width, size.height) }
+}
+
+/// Everything the coach was told during a shoot, one line of JSON at a time, so it can be replayed on a Mac after the code
+/// changes (Tools/ShotCoachEvaluation). It holds joints, outlines and tips, and no photos.
+final class ShootRecorder {
+    enum Line: Codable {
+        case coach(spec: ShotSpec, pose: PoseSkeleton?, aspect: CGFloat)
+        case frame(Frame)
+    }
+
+    struct Frame: Codable {
+        let time: Date
+        let reading: LiveReading
+        let pitch: Double?
+        let roll: Double
+        let zoom: CGFloat
+        let canZoomOut, canZoomIn, canBrighten, canEnlarge: Bool
+        let region: CGRect
+        let details: PhotoDetails?
+        /// What the coach said at the time.
+        let tip: String
+    }
+
+    private static let kept = 20
+    private let folder: URL
+    private let queue = DispatchQueue(label: "poser.recorder", qos: .utility)
+    private var file: FileHandle?
+
+    init(folder: URL = .documentsDirectory.appending(path: "Recordings")) { self.folder = folder }
+
+    func write(_ line: Line) {
+        queue.async { [self] in
+            guard let data = try? JSONEncoder().encode(line) else { return }
+            file = file ?? open()
+            try? file?.write(contentsOf: data + Data("\n".utf8))
+        }
+    }
+
+    func finish() { queue.sync { } }
+
+    private func open() -> FileHandle? {
+        let manager = FileManager.default
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jsonl" }
+        for url in old.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).dropFirst(Self.kept - 1) { try? manager.removeItem(at: url) }
+        let name = Date().formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
+                                              locale: Locale(identifier: "en_US_POSIX"), timeZone: .current, calendar: .init(identifier: .gregorian)))
+        let url = folder.appending(path: "\(name).jsonl")
+        manager.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUnlessOpen])
+        return try? FileHandle(forWritingTo: url)
+    }
+
+    /// What the coach said then, and what it says now about the same frames.
+    static func replay(_ data: Data) throws -> [(time: Date, then: String, now: String)] {
+        var coach: LiveCoach?, result: [(time: Date, then: String, now: String)] = []
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            switch try JSONDecoder().decode(Line.self, from: line) {
+            case .coach(let spec, let pose, let aspect):
+                coach = LiveCoach(spec: spec, referencePose: pose, liveAspect: aspect)
+                coach?.framesItself = true
+            case .frame(let frame):
+                guard let coach else { continue }
+                // Choosing a zoom puts the picture back.
+                if coach.canEnlarge, !frame.canEnlarge { coach.frame = AutoFrame() }
+                coach.canEnlarge = frame.canEnlarge
+                coach.visibleRegion = frame.region
+                coach.details = frame.details
+                (coach.zoom, coach.canZoomOut, coach.canZoomIn, coach.canBrighten) = (frame.zoom, frame.canZoomOut, frame.canZoomIn, frame.canBrighten)
+                let tip = coach.update(reading: frame.reading, pitchDegrees: frame.pitch, rollDegrees: frame.roll, now: frame.time)
+                result.append((frame.time, frame.tip, tip.shootText))
+            }
+        }
+        return result
+    }
 }

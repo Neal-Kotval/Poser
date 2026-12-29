@@ -32,8 +32,8 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
     struct Photo { let exact: BodyShape, first: Look, again: Look }
     func look(_ url: URL) -> Photo? {
         guard let image = load(url), let body = bodies[url.deletingPathExtension().lastPathComponent].flatMap(Body3D.init(values:)),
-              let first = liveReading(image, targetX: 0.5), let other = retake(image),
-              let again = liveReading(other, targetX: first.subjectBox?.midX ?? 0.5) else { return nil }
+              let first = liveReading(image), let other = retake(image),
+              let again = liveReading(other, target: first.subjectBox ?? LiveSubjectSelector.anywhere) else { return nil }
         let aspect = image.size.width / image.size.height
         // Vision may have followed someone else in the photo.
         if let live = first.body, live.miss(body.points, aspect: aspect) >= 0.3 { return nil }

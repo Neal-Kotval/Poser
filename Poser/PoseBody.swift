@@ -5,7 +5,7 @@ import Metal
 import simd
 
 /// The whole person in a photo, including the joints that are hidden or outside it.
-struct Body3D: Equatable {
+struct Body3D: Codable, Equatable {
     static let joints: [PoseJoint] = [.leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist,
                                       .leftHip, .rightHip, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
     static let valueCount = 40
@@ -126,19 +126,36 @@ struct Body3D: Equatable {
         return total / CGFloat(shared.count) / size
     }
 
+    /// The same for another reading of this person. Whatever is outside the photo is a guess, so it doesn't count.
+    func miss(_ other: Body3D, aspect: CGFloat) -> CGFloat {
+        let xs = points.values.map { $0.x * aspect }, ys = points.values.map(\.y)
+        let size = hypot(xs.max()! - xs.min()!, ys.max()! - ys.min()!)
+        guard size > 0 else { return .infinity }
+        let gaps = [(head, other.head)] + other.visible.map { (points[$0.key]!, $0.value) }
+        return gaps.reduce(0) { $0 + hypot(($1.0.x - $1.1.x) * aspect, $1.0.y - $1.1.y) } / CGFloat(gaps.count) / size
+    }
+
     /// Joints that Vision, which looks on its own, clearly sees somewhere else. One of the two is wrong, and there is no telling which.
+    /// `seen` goes by this body's names, see `matched`.
     func disputed(by seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Set<PoseJoint> {
-        let body = named(like: seen, aspect: aspect)
         let room = CGFloat(simd_length(BodyShape(self, aspect: aspect).back)) * pointsPerMeter * 0.35
         return Set(seen.filter { joint, spot in
-            body.points[joint].map { hypot(($0.x - spot.x) * aspect, $0.y - spot.y) > room } ?? false
+            points[joint].map { hypot(($0.x - spot.x) * aspect, $0.y - spot.y) > room } ?? false
         }.keys)
     }
 
     /// Vision's joints under this body's own names.
-    func matched(_ seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Set<PoseJoint> {
-        let isSwapped = named(like: seen, aspect: aspect).points != points
-        return Set(seen.keys.map { isSwapped ? $0.mirrored : $0 })
+    func matched(_ seen: [PoseJoint: CGPoint], aspect: CGFloat) -> [PoseJoint: CGPoint] {
+        guard named(like: seen, aspect: aspect).points != points else { return seen }
+        return Dictionary(uniqueKeysWithValues: seen.map { ($0.key.mirrored, $0.value) })
+    }
+
+    /// Ankles whose lower leg isn't on the person, because it is behind something or below the frame.
+    func hiddenAnkles(_ onPerson: (CGPoint) -> Bool) -> Set<PoseJoint> {
+        Set([(PoseJoint.leftKnee, PoseJoint.leftAnkle), (.rightKnee, .rightAnkle)].filter { knee, ankle in
+            let a = points[knee]!, b = points[ankle]!, spots = stride(from: 0.4, through: 1, by: 0.05)
+            return spots.filter { onPerson(CGPoint(x: a.x + (b.x - a.x) * $0, y: a.y + (b.y - a.y) * $0)) }.count < 4
+        }.map(\.1))
     }
 
     /// Vision sometimes calls the left side the right one, mostly from behind. This takes on its names, to compare the two.
@@ -217,6 +234,14 @@ struct BodyShape {
     }
 
     var showsLegs: Bool { shown.contains(.leftKnee) || shown.contains(.rightKnee) }
+    /// The same for a photo without the hips.
+    var neckAndShoulders: Float {
+        simd_length(line(.leftShoulder, .rightShoulder)) + 2 * simd_distance(head, (joints[.leftShoulder]! + joints[.rightShoulder]!) / 2)
+    }
+    /// Too little of the arms and legs shows to compare them, as in a head and shoulders photo.
+    var isPortrait: Bool {
+        PoseMatcher.limbs.reduce(0) { $0 + (shown.isSuperset(of: [$1.root, $1.bend]) ? shown.contains($1.end) ? 2 : 1 : 0) } < 2
+    }
 
     func line(_ from: PoseJoint, _ to: PoseJoint) -> SIMD3<Float> { joints[to]! - joints[from]! }
 

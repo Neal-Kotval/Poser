@@ -75,14 +75,14 @@ let breaks = [
 ]
 
 /// The same steps the camera runs on each frame.
-func liveReading(_ image: UIImage, targetX: CGFloat) -> LiveReading? {
+func liveReading(_ image: UIImage, target: CGRect = LiveSubjectSelector.anywhere) -> LiveReading? {
     guard let cgImage = image.cgImage else { return nil }
     let size = CGSize(width: cgImage.width, height: cgImage.height)
     let focal = LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM)
     let intrinsics = LensModel.intrinsicsData(width: cgImage.width, height: cgImage.height, focalPixels: focal)
     let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [.cameraIntrinsics: intrinsics as CFData])
     var reading = LiveFrameAnalyzer.reading(using: handler, image: CIImage(cgImage: cgImage), frameSize: size, focalPixels: focal,
-                                            subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targetX: targetX)
+                                            subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, target: target)
     LiveFrameAnalyzer.measureLight(in: CIImage(cgImage: cgImage), using: handler, for: &reading)
     return reading
 }
@@ -100,6 +100,19 @@ func load(_ url: URL) -> UIImage? {
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+if CommandLine.arguments.contains("replay") {
+    let files = folder.pathExtension == "jsonl" ? [folder] : try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension == "jsonl" }.sorted { $0.path < $1.path }
+    for file in files {
+        let frames = try ShootRecorder.replay(Data(contentsOf: file))
+        guard let start = frames.first?.time else { continue }
+        print("\(file.lastPathComponent): \(frames.count) frames, the same tip on \(100 * frames.filter { $0.then == $0.now }.count / frames.count)%")
+        for (index, frame) in frames.enumerated() where index == 0 || frames[index - 1].then != frame.then || frames[index - 1].now != frame.now {
+            print(String(format: "%6.1f s  ", frame.time.timeIntervalSince(start)) + (frame.then == frame.now ? frame.now : "then: \(frame.then) | now: \(frame.now)"))
+        }
+    }
+    exit(0)
+}
 let limit = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2]) ?? 40 : 40
 let photos = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
     .filter { ["jpg", "jpeg"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
@@ -133,7 +146,7 @@ func evaluate(_ url: URL) async -> Outcome? {
     var outcome = Outcome(guideMoved: false)
     for item in breaks {
         guard let broken = item.apply(image, reference),
-              let reading = liveReading(broken, targetX: target.midX) else { continue }
+              let reading = liveReading(broken, target: target) else { continue }
         outcome.given.append((item.name, coach(placement).update(reading: reading, pitchDegrees: nil, rollDegrees: 0)))
     }
     return outcome

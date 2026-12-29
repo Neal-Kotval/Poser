@@ -53,10 +53,18 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var device: AVCaptureDevice?
     private let motion = CMMotionManager()
     private let targetLock = NSLock()
-    private var target: (id: UUID, x: CGFloat)?
+    private var target: (id: UUID, box: CGRect)?
+    /// Where someone touched the picture, for the next frame. Guarded by `targetLock`.
+    private var tapped: CGPoint?
     private var analyzer = LiveFrameAnalyzer()
     private var analyzedTargetID: UUID?
     private var coach: LiveCoach?
+    /// Real shoots to replay on a Mac. Only debug builds on a phone keep them.
+    #if DEBUG && !targetEnvironment(simulator)
+    private let recorder: ShootRecorder? = ShootRecorder()
+    #else
+    private let recorder: ShootRecorder? = nil
+    #endif
     private var pose: PoseSkeleton?
     private var expiry: Task<Void, Never>?
     private var lastSwing = Date.distantPast
@@ -154,7 +162,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         pose = analysis?.poseSkeleton
         referenceDetails = nil
         forgetDetails()
-        targetLock.withLock { target = nil }
+        targetLock.withLock {
+            target = nil
+            tapped = nil
+        }
         guard let analysis else { return }
         let spec = analysis.shotSpec.withSubjectBox(analysis.subjectBox)
         let coach = newCoach(for: spec)
@@ -162,7 +173,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guard coach.canJudgePose else { return }
         self.coach = coach
         instruction = .start(for: spec)
-        targetLock.withLock { target = (UUID(), coach.targetBox?.midX ?? 0.5) }
+        targetLock.withLock { target = (UUID(), coach.targetBox ?? LiveSubjectSelector.anywhere) }
     }
 
     /// Read ahead of time, so only the live frame is left to check once the pose matches.
@@ -212,6 +223,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         coach.framesItself = true
         coach.canEnlarge = !isZoomChosen
         coach.frame = frame
+        recorder?.write(.coach(spec: spec, pose: pose, aspect: aspect))
         return coach
     }
 
@@ -239,7 +251,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let gravity = motion.deviceMotion?.gravity
         let roll = gravity.map { atan2($0.x, -$0.y) * 180 / .pi } ?? 0
         let pitch = gravity.map { asin(max(-1, min(1, $0.z))) * 180 / .pi }
-        let next = coach.update(reading: reading, pitchDegrees: pitch, rollDegrees: roll)
+        let now = Date()
+        let next = coach.update(reading: reading, pitchDegrees: pitch, rollDegrees: roll, now: now)
+        recorder?.write(.frame(.init(time: now, reading: reading, pitch: pitch, roll: roll, zoom: zoom, canZoomOut: coach.canZoomOut,
+                                     canZoomIn: coach.canZoomIn, canBrighten: coach.canBrighten, canEnlarge: coach.canEnlarge,
+                                     region: coach.visibleRegion, details: coach.details, tip: next.shootText)))
         if frame != coach.frame { frame = coach.frame }
         if let ratio = reading.frameAspect, ratio != aspect {
             aspect = ratio
@@ -285,12 +301,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guard isDemo, coach != nil, let pixels = image.cgImage else { return }
         let orientation = CGImagePropertyOrientation(image.imageOrientation)
         let size = image.size
-        let targetX = coach?.targetBox?.midX ?? 0.5
+        let target = coach?.targetBox ?? LiveSubjectSelector.anywhere
         let reading = await Task.detached(priority: .userInitiated) {
             let handler = VNImageRequestHandler(cgImage: pixels, orientation: orientation)
             return LiveFrameAnalyzer.reading(using: handler, image: CIImage(cgImage: pixels).oriented(orientation), frameSize: size,
                                              focalPixels: LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM),
-                                             subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targetX: targetX)
+                                             subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, target: target)
         }.value
         guard !Task.isCancelled, isReady else { return }
         receive(reading)
@@ -486,12 +502,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         setZoom(value, smoothly: smoothly)
     }
 
-    /// `point` is a share of the finder.
+    /// `point` is a share of the finder. If someone is there, the coach follows them from now on.
     @MainActor func focus(at point: CGPoint) {
         followed = nil
         let part = frame.source(of: visibleRegion), size = preview.bounds.size
-        let spot = CGPoint(x: (part.minX + point.x * part.width) * size.width, y: (part.minY + point.y * part.height) * size.height)
-        aim(at: preview.layer.captureDevicePointConverted(fromLayerPoint: spot), chosen: true)
+        let spot = CGPoint(x: part.minX + point.x * part.width, y: part.minY + point.y * part.height)
+        targetLock.withLock { tapped = spot }
+        aim(at: preview.layer.captureDevicePointConverted(fromLayerPoint: CGPoint(x: spot.x * size.width, y: spot.y * size.height)), chosen: true)
     }
 
     func brighten(_ stops: Float) {
@@ -568,6 +585,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             analyzer = LiveFrameAnalyzer()
             analyzedTargetID = current.id
         }
+        targetLock.withLock {
+            if let tapped { analyzer.tapped = tapped }
+            tapped = nil
+        }
         if targetLock.withLock({ wantsFrame }), let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
             targetLock.withLock { wantsFrame = false }
             let image = CIImage(cvPixelBuffer: pixels).oriented(.right)
@@ -582,7 +603,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             guard let camera = ($0.input as? AVCaptureDeviceInput)?.device else { return false }
             return camera.isVirtualDevice || camera.videoZoomFactor > 1
         }
-        guard let reading = analyzer.analyze(sampleBuffer, targetX: current.x, isZoomed: isZoomed) else { return }
+        guard let reading = analyzer.analyze(sampleBuffer, target: current.box, isZoomed: isZoomed) else { return }
         DispatchQueue.main.async {
             guard self.isReady, self.targetLock.withLock({ self.target?.id }) == current.id,
                   Date().timeIntervalSince(self.lastSwing) >= 0.3 else { return }

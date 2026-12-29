@@ -214,11 +214,13 @@ enum PoseMatcher {
             }
             parts.append(Part(joint: limb.end, degrees: max(0, lower - (doubt[limb.end] ?? 0)), weight: limb.weight))
         }
-        guard parts.count >= 2 else { return [] }
+        let isPortrait = references[0].isPortrait
+        guard parts.count >= 2 || isPortrait else { return [] }
         if shown.isSuperset(of: [.leftShoulder, .rightShoulder, .leftHip, .rightHip]) {
             parts.append(Part(joint: .neck, degrees: least { degrees($0.back, live.back) }))
         }
-        if shown.isSuperset(of: [.leftShoulder, .rightShoulder]) {
+        // A portrait often cuts off one shoulder, and the other one says where it is.
+        if shown.isSuperset(of: [.leftShoulder, .rightShoulder]) || isPortrait && !shown.isDisjoint(with: [.leftShoulder, .rightShoulder]) {
             parts.append(Part(joint: .leftShoulder, degrees: least {
                 degrees($0.line(.leftShoulder, .rightShoulder), live.line(.leftShoulder, .rightShoulder))
             }))

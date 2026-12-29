@@ -16,5 +16,8 @@ bodies in `bodies.json`. The older matcher that only uses Vision's joints is sho
 
 In pairs mode, "following a limb tip helps" means the exact body gets closer to the photo after the move the tip asks for.
 
+Run `Tools/ShotCoachEvaluation/run.sh replay <recording or folder>` to play recorded shoots through the current
+coach and see where its tips changed. [How to record one](../../docs/live-coaching.md#record-a-real-shoot).
+
 Edited copies are easier than real shoots. Phone tilt and roll, movement between frames, and face
 shadow are not covered, so a good score does not show that guidance helps on location.

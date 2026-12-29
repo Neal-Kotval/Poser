@@ -199,7 +199,7 @@ enum ReferenceCatalog {
         let scored = items.filter { $0.isSharp && !likedIDs.contains($0.id) }.compactMap { asset -> (asset: ReferenceAsset, score: Int)? in
             guard let shape = asset.bodyShape else { return nil }
             // Someone cut off at the chest can match the arms of a full pose, but it is not the same shot.
-            let best = targets.filter { $0.showsLegs == shape.showsLegs }.compactMap { PoseMatcher.compare(references: [$0], live: shape)?.score }.max() ?? 0
+            let best = targets.filter { $0.showsLegs == shape.showsLegs && $0.isPortrait == shape.isPortrait }.compactMap { PoseMatcher.compare(references: [$0], live: shape)?.score }.max() ?? 0
             return best >= 40 ? (asset, best) : nil
         }.sorted { $0.score > $1.score }
         return placeSettings.values.flatMap { settings in
