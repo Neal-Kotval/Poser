@@ -5,7 +5,7 @@ import simd
 
 /// Reads the whole body from a photo on the phone, for photos that aren't in the library.
 /// Uses SAM 3D Body, the model behind the library's poses, or InstantHMR when that one is missing or won't fit.
-/// InstantHMR also follows people in the live camera, at about 15 ms a frame on an iPhone 18 Pro.
+/// InstantHMR also follows people in the live camera, at about 15 ms a frame on an iPhone 18 Pro. `CloseLooker` has the big model check on it.
 /// Tools/ReferenceLibrary/large_body_model.py and body_model.py convert them.
 enum BodyReader {
     /// A person cut out of the photo. `frame` is where, normalized with a top-left origin.
@@ -43,9 +43,23 @@ enum BodyReader {
 
     /// Follows bodies.py, so an imported photo gets the pose it would have in the library.
     private static func closely(_ photo: CIImage, person: CGRect, cutout: Cutout?) -> Body3D? {
-        guard hasRoom, let features = large("BodyFeatures", .cpuAndGPU),
-              // Apple's GPU compiler sometimes crashes on this one.
-              let joints = large("BodyJoints", .cpuOnly) else { return nil }
+        guard let models = Large() else { return nil }
+        return closely(photo, person: person, cutout: cutout, with: models)
+    }
+
+    /// The two halves of the big model.
+    struct Large {
+        let features, joints: MLModel
+
+        init?() {
+            guard hasRoom, let features = large("BodyFeatures", .cpuAndGPU),
+                  // Apple's GPU compiler sometimes crashes on this one.
+                  let joints = large("BodyJoints", .cpuOnly) else { return nil }
+            (self.features, self.joints) = (features, joints)
+        }
+    }
+
+    static func closely(_ photo: CIImage, person: CGRect, cutout: Cutout? = nil, with models: Large) -> Body3D? {
         let width = photo.extent.width, height = photo.extent.height
         var box = (cutout?.frame ?? person).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
             .applying(CGAffineTransform(scaleX: width, y: height))
@@ -54,7 +68,7 @@ enum BodyReader {
             guard box.width > 8, box.height > 8 else { break }
             let crop = Crop(photo: photo.extent.size, center: CGPoint(x: box.midX, y: box.midY),
                             side: 1.25 * max(box.height, box.width / 0.75), focal: hypot(width, height))
-            guard let next = look(photo, crop, cutout, features, joints) else { break }
+            guard let next = look(photo, crop, cutout, models.features, models.joints) else { break }
             reading = next
             // The person can be tiny in the box, so look closer until it fits.
             let body = next.box
@@ -105,7 +119,7 @@ enum BodyReader {
         return Reading(output, crop)?.body
     }
 
-    /// Loaded for each photo, which takes under 0.1 s after the first time, so the camera doesn't have to share 250 MB with it.
+    /// Loaded for each photo, which takes under 0.1 s after the first time, so it doesn't stay around once a photo is read. `CloseLooker` keeps its own while the camera is open.
     private static func large(_ name: String, _ units: MLComputeUnits) -> MLModel? {
         guard let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc", subdirectory: "BodyModels") else { return nil }
         let settings = MLModelConfiguration()
@@ -116,7 +130,7 @@ enum BodyReader {
     private static var hasRoom: Bool {
         #if targetEnvironment(simulator)
         false
-        #elseif os(iOS)
+        #elseif os(iOS) && !targetEnvironment(macCatalyst)
         os_proc_available_memory() > 1_000_000_000
         #else
         true

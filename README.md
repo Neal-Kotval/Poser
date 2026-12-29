@@ -65,7 +65,7 @@ Working: live coach and scene matching. Tips after the shot and the finishing ti
 
 Next:
 
-1. Test live coaching ([what to check](docs/live-coaching.md#next)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
+1. Test live coaching ([what to check](docs/live-coaching.md#pick-up-here)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
 2. Redesign the UI, and save every shot automatically.
 3. Prepare for release: replace the bundled photos, add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
 

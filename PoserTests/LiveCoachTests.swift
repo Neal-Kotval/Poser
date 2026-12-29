@@ -445,6 +445,64 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(firstTip(from: live, toward: misread, quick: live).kind, .hold)
     }
 
+    func testTheBigModelsReadingHoldsUntilTheyMove() throws {
+        let still = try person(), moved = try person(leftWrist: SIMD3(0.27, 0.8, 0)), big = try person(leftWrist: SIMD3(0.6, 0.3, 0))
+        var held = HeldBody(), clock = Date()
+        func add(_ body: Body3D, after seconds: Double = 0.1) -> (isDue: Bool, reading: LiveReading) {
+            clock += seconds
+            var reading = LiveReading(frameAspect: 0.75, subjectBox: box, body: body)
+            let isDue = held.add(to: &reading, now: clock)
+            return (isDue, reading)
+        }
+        XCTAssertTrue(add(still).isDue)
+        XCTAssertNil(add(still).reading.closeBody)
+        held.hold(big, small: still, now: clock)
+        // It follows them around the frame.
+        let shifted = add(still.moved { CGPoint(x: $0.x + 0.1, y: $0.y) })
+        XCTAssertFalse(shifted.isDue)
+        XCTAssertEqual(try XCTUnwrap(shifted.reading.closeBody?.points[.leftWrist]).x, try XCTUnwrap(big.points[.leftWrist]).x + 0.1, accuracy: 0.001)
+        // One jumpy frame isn't a move, three are.
+        XCTAssertEqual(add(moved).reading.closeLook, 1)
+        XCTAssertFalse(add(still).isDue)
+        XCTAssertFalse(add(moved).isDue)
+        XCTAssertFalse(add(moved).isDue)
+        let after = add(moved)
+        XCTAssertTrue(after.isDue)
+        XCTAssertNil(after.reading.closeLook)
+        XCTAssertNotNil(after.reading.closeBody)
+        held.hold(big, small: moved, now: clock)
+        XCTAssertEqual(add(moved).reading.closeLook, 2)
+        for _ in 0..<4 { _ = add(moved, after: 1.2) }
+        XCTAssertTrue(add(moved, after: 1).isDue)
+        XCTAssertNil(add(moved, after: 3).reading.closeBody)
+    }
+
+    func testTheBigModelJudgesThePoseAndHasToAgreeTwice() throws {
+        let down = try person(), up = try person(leftWrist: SIMD3(0.27, 0.8, 0))
+        func coach(quick: Body3D) -> LiveCoach {
+            var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+            (target.body, target.quickBody) = (up, quick)
+            return LiveCoach(spec: target, switchAfter: 1)
+        }
+        func tip(_ coach: LiveCoach, close: Body3D?, look: Int?) -> CoachInstruction {
+            coach.update(reading: LiveReading(frameAspect: 0.75, subjectBox: box, body: down, closeBody: close, closeLook: look), pitchDegrees: nil, rollDegrees: 0)
+        }
+        // The small model misses the raised arm in the photo too, so it can't tell that theirs is down.
+        XCTAssertNil(tip(coach(quick: down), close: nil, look: nil).correction)
+        XCTAssertEqual(tip(coach(quick: down), close: down, look: 1).correction, .leftWrist)
+
+        let right = coach(quick: up)
+        XCTAssertEqual(tip(right, close: nil, look: nil).correction, .leftWrist)
+        let matching = coach(quick: up)
+        XCTAssertNotEqual(tip(matching, close: up, look: nil).kind, .hold)
+        XCTAssertNotEqual(tip(matching, close: up, look: 1).kind, .hold)
+        XCTAssertNotEqual(tip(matching, close: up, look: 1).kind, .hold)
+        XCTAssertEqual(matching.matchedLook, 1)
+        XCTAssertEqual(tip(matching, close: up, look: 2).kind, .hold)
+        // Once it matches, moving a little doesn't take it away.
+        XCTAssertEqual(tip(matching, close: up, look: nil).kind, .hold)
+    }
+
     func testDistanceIsRightEvenInAnotherPose() throws {
         // Arms down in the photo and one straight up live makes the outline taller, not the person closer.
         let tall = CGRect(x: 0.35, y: 0.02, width: 0.3, height: 0.88)

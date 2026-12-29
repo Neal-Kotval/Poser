@@ -20,10 +20,20 @@ func retake(_ image: UIImage) -> UIImage? {
 
 /// Compares the pose matcher with the exact library bodies: each photo against a retake of itself, and against the
 /// four photos with the closest poses. "flat" is the matcher that only uses Vision's joints.
+/// Only there when run.sh found the models, see Poser/BodyModels/README.md.
+private let bigModel = BodyReader.Large()
+private let bigModelLock = NSLock()
+
 func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
     struct Look {
         let shape: BodyShape?, pose: PoseSkeleton?, doubt: [PoseJoint: Double]
-        init(_ reading: LiveReading) {
+        /// The same photo read by the big model, as `CloseLooker` does.
+        let close: BodyShape?
+        init(_ reading: LiveReading, _ image: UIImage) {
+            let aspect = image.size.width / image.size.height
+            close = reading.body.flatMap { body in
+                bigModel.flatMap { model in image.uprightCIImage.flatMap { image in bigModelLock.withLock { BodyReader.closely(image, person: body.box(aspect: aspect), with: model) } } }
+            }.map { BodyShape($0, aspect: aspect, hands: reading.hands ?? [:]) }
             shape = reading.body.map { BodyShape($0, aspect: reading.frameAspect ?? 0.75, hands: reading.hands ?? [:]) }
             pose = reading.pose
             doubt = Dictionary(uniqueKeysWithValues: Body3D.joints.filter { reading.joints[$0] == nil }.map { ($0, CoachTolerances().unseenDegrees) })
@@ -37,7 +47,7 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         let aspect = image.size.width / image.size.height
         // Vision may have followed someone else in the photo.
         if let live = first.body, live.miss(body.points, aspect: aspect) >= 0.3 { return nil }
-        return Photo(exact: BodyShape(body, aspect: aspect, hands: first.hands ?? [:]), first: Look(first), again: Look(again))
+        return Photo(exact: BodyShape(body, aspect: aspect, hands: first.hands ?? [:]), first: Look(first, image), again: Look(again, other))
     }
     var found: [Photo] = []
     await withTaskGroup(of: Photo?.self) { group in
@@ -60,17 +70,18 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         ("flat", { PoseMatcher.compare(reference: $0.first.pose, live: $1.pose) }),
         ("3D", { photo, live in
             live.shape.flatMap { PoseMatcher.compare(references: [photo.exact, photo.first.shape].compactMap { $0 }, live: $0, doubt: live.doubt) }
-        })
+        }),
+        ("3D, big model", { photo, live in live.close.flatMap { PoseMatcher.compare(references: [photo.exact], live: $0) } })
     ]
     /// Whether the coach would ask for a change. Flat poses only have a score.
-    func hasTip(_ match: PoseMatch, isFlat: Bool) -> Bool {
-        let limits = CoachTolerances()
-        if isFlat { return match.score < limits.poseScore }
+    func hasTip(_ match: PoseMatch, name: String) -> Bool {
+        let limits = CoachTolerances(), limb = name == "3D" ? limits.limbDegrees : limits.closeLimbDegrees
+        if name == "flat" { return match.score < limits.poseScore }
         return abs(match.turnDegrees) > limits.yawDegrees || abs(match.riseDegrees) > limits.riseDegrees
-            || match.fixes.contains { $0.handGap > 1 || $0.degrees > ($0.joint == nil ? limits.leanDegrees : limits.limbDegrees) }
+            || match.fixes.contains { $0.handGap > 1 || $0.degrees > ($0.joint == nil ? limits.leanDegrees : limb) }
     }
     print("\(found.count) photos, \(pairs.count) pairs")
-    for (name, compare) in matchers {
+    for (name, compare) in matchers where bigModel != nil || name != "3D, big model" {
         let same = found.map { compare($0, $0.again) }
         let given = pairs.compactMap { index, other, exact in compare(found[index], found[other].first).map { (exact: exact, tip: $0) } }
         // The worst limb of each tip, and whether the exact body says that doing what it asks for helps.
@@ -82,9 +93,9 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         print("""
         \(name)
             read: \(share(same.map { $0 != nil }))
-            pose tip on a retake: \(share(same.compactMap { $0 }.map { hasTip($0, isFlat: name == "flat") }))
-            pose tip on another photo of the same pose: \(share(given.filter { $0.exact.score >= 85 }.map { hasTip($0.tip, isFlat: name == "flat") }))
-            clearly different pose called fine: \(share(given.filter { $0.exact.score < 60 }.map { !hasTip($0.tip, isFlat: name == "flat") }))
+            pose tip on a retake: \(share(same.compactMap { $0 }.map { hasTip($0, name: name) }))
+            pose tip on another photo of the same pose: \(share(given.filter { $0.exact.score >= 85 }.map { hasTip($0.tip, name: name) }))
+            clearly different pose called fine: \(share(given.filter { $0.exact.score < 60 }.map { !hasTip($0.tip, name: name) }))
             following a limb tip helps: \(share(named))
         """)
     }

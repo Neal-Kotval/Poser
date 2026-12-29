@@ -57,11 +57,13 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     /// Where someone touched the picture, for the next frame. Guarded by `targetLock`.
     private var tapped: CGPoint?
     private var analyzer = LiveFrameAnalyzer()
+    private let closeLooker = CloseLooker()
     private var analyzedTargetID: UUID?
     private var coach: LiveCoach?
     /// Real shoots to replay on a Mac. Only debug builds on a phone keep them.
     #if DEBUG && !targetEnvironment(simulator)
     private let recorder: ShootRecorder? = ShootRecorder()
+    private let loadMeter = LoadMeter()
     #else
     private let recorder: ShootRecorder? = nil
     #endif
@@ -121,6 +123,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     /// Frames are arriving and the exposure has settled.
     @Published var isLive = false
     @Published var isDemo = false
+    /// How the big model is doing, in builds that test it.
+    @Published private(set) var testNote: String?
     @Published var isCapturing = false
     @Published private(set) var photosDeveloping = 0
     @Published private(set) var zoom: CGFloat = 1
@@ -272,6 +276,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let pitch = gravity.map { asin(max(-1, min(1, $0.z))) * 180 / .pi }
         let now = Date()
         let next = coach.update(reading: reading, pitchDegrees: pitch, rollDegrees: roll, now: now)
+        if let look = coach.matchedLook { closeLooker.lookAgain(after: look) }
         let region = coach.visibleRegion
         if frame != coach.frame { frame = coach.frame }
         if let ratio = reading.frameAspect, ratio != aspect {
@@ -411,6 +416,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 }
             }
         }
+        #if DEBUG
+        closeLooker.onLook = { [loadMeter] in loadMeter.looked(seconds: $0, big: $1, small: $2) }
+        loadMeter.start { [weak self] load in
+            self?.recorder?.write(.load(load))
+            if let seconds = load.seconds.last { self?.testNote = "\(Int(seconds * 1000)) ms, heat \(load.heat) of 3" }
+        }
+        #endif
+        // To compare how warm the phone gets without it.
+        if !ProcessInfo.processInfo.arguments.contains("-PoserCameraOnly") { closeLooker.start() }
         if motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive {
             motion.deviceMotionUpdateInterval = 0.12
             motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
@@ -429,6 +443,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         isReady = false
         #else
         motion.stopDeviceMotionUpdates()
+        closeLooker.stop()
+        #if DEBUG
+        loadMeter.stop()
+        #endif
         queue.async {
             self.wantsToRun = false
             if self.session.isRunning { self.session.stopRunning() }
@@ -653,7 +671,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             guard let camera = ($0.input as? AVCaptureDeviceInput)?.device else { return false }
             return camera.isVirtualDevice || camera.videoZoomFactor > 1
         }
-        guard let reading = analyzer.analyze(sampleBuffer, target: current.box, isZoomed: isZoomed) else { return }
+        guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let read = analyzer.analyze(sampleBuffer, target: current.box, isZoomed: isZoomed) else { return }
+        let reading = closeLooker.refine(read, in: CIImage(cvPixelBuffer: pixels).oriented(.right))
+        #if DEBUG && !targetEnvironment(simulator)
+        loadMeter.read()
+        #endif
         DispatchQueue.main.async {
             guard self.isReady, self.targetLock.withLock({ self.target?.id }) == current.id,
                   Date().timeIntervalSince(self.lastSwing) >= 0.3 else { return }
@@ -661,6 +684,65 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
     }
 }
+
+#if DEBUG && !targetEnvironment(simulator)
+extension CameraModel {
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        loadMeter.dropped()
+    }
+}
+
+/// Writes down every second what the camera screen costs the phone, for debug builds.
+final class LoadMeter: NSObject {
+    private let lock = NSLock()
+    private var report: (ShootRecorder.Load) -> Void = { _ in }
+    private var load = ShootRecorder.Load(time: Date(), isOn: false)
+    private var link: CADisplayLink?
+    private var lastUpdate: CFTimeInterval?
+
+    /// Both on the main thread, with the camera.
+    func start(report: @escaping (ShootRecorder.Load) -> Void) {
+        self.report = report
+        guard link == nil else { return }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        link = CADisplayLink(target: self, selector: #selector(updated))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    func stop() {
+        link?.invalidate()
+        (link, lastUpdate) = (nil, nil)
+    }
+
+    func dropped() { lock.withLock { load.framesDropped += 1 } }
+    func read() { lock.withLock { load.framesSeen += 1 } }
+    func looked(seconds: Double, big: Body3D?, small: Body3D) {
+        lock.withLock {
+            load.isOn = true
+            load.seconds.append(seconds)
+            (load.big, load.small) = (big, small)
+        }
+    }
+
+    @objc private func updated(_ link: CADisplayLink) {
+        let gap = lastUpdate.map { link.timestamp - $0 } ?? 0
+        lastUpdate = link.timestamp
+        let now = Date()
+        let done: ShootRecorder.Load? = lock.withLock {
+            load.longestUpdate = max(load.longestUpdate, gap)
+            if gap > link.duration * 1.5 { load.lateUpdates += 1 }
+            guard now.timeIntervalSince(load.time) >= 1 else { return nil }
+            defer { load = ShootRecorder.Load(time: now, isOn: false) }
+            return load
+        }
+        guard var done else { return }
+        done.heat = ProcessInfo.processInfo.thermalState.rawValue
+        done.freeMegabytes = Int(os_proc_available_memory() / 1_000_000)
+        done.battery = UIDevice.current.batteryLevel
+        report(done)
+    }
+}
+#endif
 
 struct CameraPreview: UIViewRepresentable {
     let view: PreviewView
@@ -962,6 +1044,14 @@ struct ShootView: View {
                 .overlay(alignment: .top) { frameControls(top: top) }
                 .overlay(alignment: .bottomTrailing) {
                     if pose != nil, !saveFailed { zoomButton.padding(16) }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if let note = camera.testNote {
+                        Text("Big model: \(note)").font(.poser(13, .medium)).monospacedDigit()
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(.black.opacity(0.65), in: .capsule).padding(16)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { camera.finderSize = $0 }
                 .tracked("finder", in: frames)

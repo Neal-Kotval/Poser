@@ -18,4 +18,6 @@ xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-ios26.0-macabi" -sdk
     Poser/BodyReader.swift Poser/StickerCutout.swift Tools/ShotCoachEvaluation/stubs.swift Tools/ShotCoachEvaluation/pairs.swift Tools/ShotCoachEvaluation/main.swift \
     -o "$out/evaluate"
 xcrun coremlcompiler compile Poser/BodyPose.mlpackage "$out" --platform ios --deployment-target 26.0 > /dev/null
+# A clone takes no space or time. The app would not find them through a link.
+if [ "$mode" = pairs ] && [ -d Poser/BodyModels/BodyJoints.mlmodelc ]; then cp -cR Poser/BodyModels "$out/BodyModels"; fi
 "$out/evaluate" "${2:-Poser/PinterestLibrary/images}" "${1:-40}" $mode

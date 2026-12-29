@@ -149,6 +149,14 @@ enum PoseMatcher {
         return spots.count == 1 ? references[0].handSpot(isLeft: wrist == .leftWrist) : nil
     }
 
+    /// How far the limbs and head of the same person turned between two readings by the same model.
+    static func movement(from old: BodyShape, to new: BodyShape) -> Double {
+        let parts = limbs.filter { new.shown.isSuperset(of: [$0.root, $0.bend]) }
+            .flatMap { new.shown.contains($0.end) ? [($0.root, $0.bend), ($0.bend, $0.end)] : [($0.root, $0.bend)] }
+        let head = old.ears.flatMap { before in new.ears.map { degrees(before, $0) } } ?? 0
+        return parts.reduce(head) { max($0, degrees(old.line($1.0, $1.1), new.line($1.0, $1.1))) }
+    }
+
     static func fixes(references: [BodyShape], live: BodyShape, doubt: [PoseJoint: Double], exposed: Set<PoseJoint> = []) -> [PoseFix] {
         guard let first = references.first else { return [] }
         let shown = compared(references, live)

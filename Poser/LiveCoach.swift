@@ -101,6 +101,10 @@ struct LiveReading: Codable {
     var silhouette: [CGPoint] = []
     /// The whole body in 3D, including joints Vision missed.
     var body: Body3D?
+    /// The same person read by the big model, see `HeldBody`. It judges the pose, while `body` follows them and frames the shot.
+    var closeBody: Body3D?
+    /// Which look `closeBody` is from. Nil when they moved since, until the next one.
+    var closeLook: Int?
     /// See `FaceLight.stops`.
     var faceLight: Double?
     var light: PhotoLight?
@@ -142,6 +146,7 @@ struct AutoFrame: Codable, Equatable {
         copy.hands = reading.hands?.mapValues(shown)
         copy.silhouette = reading.silhouette.map(shown)
         copy.body = reading.body?.moved(by: shown)
+        copy.closeBody = reading.closeBody?.moved(by: shown)
         return copy
     }
 
@@ -178,6 +183,97 @@ enum LiveSubjectSelector {
         let movement = hypot(box.midX - previousBox.midX, box.midY - previousBox.midY)
         let sizeChange = abs(box.height - previousBox.height)
         return movement * 3 + sizeChange + referenceOffset * 0.3 - prominence * 0.1
+    }
+}
+
+/// The big body model's last reading. It holds until the small model, which follows every frame, says they moved.
+/// On two recorded shoots that was as accurate as looking every second, with less than half the looks.
+struct HeldBody {
+    private static let movedDegrees = 30.0
+    /// The small model jumps now and then, so a single frame isn't a move.
+    private static let movedFrames = 3
+    private static let longestHold: TimeInterval = 5
+    private var look: (big: Body3D, small: Body3D, time: Date)?
+    private var lastSeen = Date.distantPast
+    private var framesMoved = 0
+    private(set) var number = 0
+
+    /// `small` is the other model's reading of the same frame.
+    mutating func hold(_ big: Body3D, small: Body3D, now: Date) {
+        look = (big, small, now)
+        framesMoved = 0
+        number += 1
+    }
+
+    /// Returns whether it is time for another look.
+    mutating func add(to reading: inout LiveReading, now: Date) -> Bool {
+        guard let body = reading.body, let aspect = reading.frameAspect else { return false }
+        if now.timeIntervalSince(lastSeen) > 2 { look = nil }
+        lastSeen = now
+        guard let look else { return true }
+        let hasMoved = PoseMatcher.movement(from: BodyShape(look.small, aspect: aspect), to: BodyShape(body, aspect: aspect)) > Self.movedDegrees
+        framesMoved = hasMoved ? framesMoved + 1 : 0
+        let isOld = framesMoved >= Self.movedFrames, fit = look.small.fit(onto: body)
+        reading.closeBody = look.big.moved { CGPoint(x: $0.x * fit.scale + fit.offset.width, y: $0.y * fit.scale + fit.offset.height) }
+        reading.closeLook = isOld ? nil : number
+        return isOld || now.timeIntervalSince(look.time) > Self.longestHold
+    }
+}
+
+/// Runs the big body model next to the live camera, only when `HeldBody` needs it. Every second was too much for the phone:
+/// after 7 minutes it was hot and each look took up to twice as long.
+final class CloseLooker {
+    private let queue = DispatchQueue(label: "poser.closelook", qos: .userInitiated)
+    private let lock = NSLock()
+    /// Only used on `queue`.
+    private var models: BodyReader.Large?
+    private var held = HeldBody()
+    private var isOn = false, isBusy = false, wantsSecond = false
+    private var last = (ended: Date.distantPast, seconds: 0.0)
+    /// How long each look took and what both models saw. Set it before `start`.
+    var onLook: ((_ seconds: Double, _ big: Body3D?, _ small: Body3D) -> Void)?
+
+    func start() { lock.withLock { isOn = true } }
+
+    /// Lets go of the model, which is too big to keep around without the camera.
+    func stop() {
+        lock.withLock { (isOn, held) = (false, HeldBody()) }
+        queue.async { self.models = nil }
+    }
+
+    /// Asks for another look at a pose that matched in look `number`, even when nobody moved.
+    func lookAgain(after number: Int) {
+        lock.withLock { if !isBusy, held.number == number { wantsSecond = true } }
+    }
+
+    /// Call with every frame that was read. `image` is upright.
+    func refine(_ reading: LiveReading, in image: CIImage, now: Date = Date()) -> LiveReading {
+        var reading = reading
+        let small: Body3D? = lock.withLock {
+            guard isOn, ProcessInfo.processInfo.thermalState != .critical else { return nil }
+            let isDue = held.add(to: &reading, now: now)
+            // At most a third of the time, so a slow or hot phone looks less often.
+            guard !isBusy, isDue || wantsSecond, now.timeIntervalSince(last.ended) > max(wantsSecond ? 0 : 0.7, last.seconds * 2) else { return nil }
+            isBusy = reading.body != nil
+            wantsSecond = false
+            return reading.body
+        }
+        guard let small else { return reading }
+        queue.async { [self] in
+            if models == nil { models = BodyReader.Large() }
+            guard let models else { return lock.withLock { (isOn, isBusy) = (false, false) } }
+            let aspect = image.extent.width / image.extent.height, start = Date()
+            let big = BodyReader.closely(image, person: small.box(aspect: aspect), with: models)
+            let seconds = Date().timeIntervalSince(start)
+            lock.withLock {
+                // It can pick someone else who is in the way.
+                if isOn, let big, big.miss(small, aspect: aspect) < 0.3 { held.hold(big, small: small, now: now) }
+                last = (Date(), seconds)
+                isBusy = false
+            }
+            onLook?(seconds, big, small)
+        }
+        return reading
     }
 }
 
@@ -693,8 +789,11 @@ struct CoachTolerances {
     /// How far above or below them the camera is.
     var riseDegrees = 15.0
     var limbDegrees = 30.0
+    /// For the big model, which is off by 3° on a retake where the small one is off by 12°.
+    var closeLimbDegrees = 25.0
     var leanDegrees = 20.0
     var headDegrees = 35.0
+    var closeHeadDegrees = 25.0
     /// A hand that is already where it belongs matters more than the exact bend of the arm.
     var placedHandRoom = 0.7
     var rollDegrees = 4.0
@@ -754,6 +853,15 @@ final class LiveCoach {
 
     private let referencePose: PoseSkeleton?
     private let referenceShapes: [BodyShape]
+    /// The big model reads the photo and the live frame alike, so there are no habits of the small one to make up for.
+    private var photoShapes: [BodyShape] { isClose ? Array(referenceShapes.prefix(1)) : referenceShapes }
+    private var limbLimit: Double { isClose ? tolerances.closeLimbDegrees : tolerances.limbDegrees }
+    /// `shape` is from the big model.
+    private var isClose = false
+    /// See `LiveReading.closeLook`.
+    private var closeLook: Int?
+    /// The first look that showed a match. Another one has to agree before "take the shot".
+    private(set) var matchedLook: Int?
     private var shape: BodyShape?
     private var spot: BodySpot?
     private var wantedSpot: BodySpot?
@@ -932,6 +1040,8 @@ final class LiveCoach {
     }
 
     func evaluate() -> CoachInstruction {
+        let matched = matchedLook
+        matchedLook = nil
         guard let box = smoothed.subjectBox else { return .start(for: spec) }
         if let roll, abs(roll) > tolerances.largeRollDegrees { return .level }
         if smoothed.isFaceOnly, spec.silhouette.count >= 3 { return .checkSetup }
@@ -982,7 +1092,11 @@ final class LiveCoach {
             || !givenUp.isEmpty || isMissingSomething {
             return .checkSetup
         }
-        for limb in unreadable {
+        if isClose, instruction?.kind.isMatch != true {
+            matchedLook = matched ?? closeLook
+            guard let closeLook, let matchedLook, closeLook > matchedLook else { return instruction ?? .checkSetup }
+        }
+        for limb in isClose ? [] : unreadable {
             let tip = CoachInstruction.compare(limb)
             compareShown[limb, default: 0] += instruction == tip ? sinceLastUpdate : 0
             if compareShown[limb]! < tolerances.lightTipSeconds { return tip }
@@ -1080,7 +1194,7 @@ final class LiveCoach {
     /// A head or foot past the edge although the photo shows it. Longer legs do that even when everything else lines up.
     private func cutOffProblem(_ spot: BodySpot, _ wanted: BodySpot) -> Problem? {
         // A leg in the wrong place comes first. Its foot may well fit once it is right.
-        guard let past, poseMatch?.fixes.contains(where: { $0.joint.map(ankles.contains) ?? false && $0.degrees > tolerances.limbDegrees }) != true else { return nil }
+        guard let past, poseMatch?.fixes.contains(where: { $0.joint.map(ankles.contains) ?? false && $0.degrees > limbLimit }) != true else { return nil }
         let scale = spot.scale, sides = max(past.left, past.right), ends = max(past.top, past.bottom), out = max(sides, ends)
         guard out > 0 else { return nil }
         // Aiming only helps when the other side has room and they stay about where the photo has them.
@@ -1128,11 +1242,11 @@ final class LiveCoach {
         let fixes = poseMatch.fixes.filter { fix in
             fix.joint == .leftAnkle || fix.joint == .rightAnkle ? !legsMove : fix.joint.map { !hidden.contains($0) } ?? !backMoves
         }
-        let misplaced = fixes.filter { $0.spot != nil && !$0.isThere && $0.degrees > tolerances.limbDegrees }
-        let resting = fixes.filter { $0.spot == nil && !$0.isNear && $0.degrees > tolerances.limbDegrees }
+        let misplaced = fixes.filter { $0.spot != nil && !$0.isThere && $0.degrees > limbLimit }
+        let resting = fixes.filter { $0.spot == nil && !$0.isNear && $0.degrees > limbLimit }
             .compactMap { $0.joint.flatMap { details?.support(of: $0) } }
         return problems + fixes.map { fix in
-            let error = max(fix.handGap, fix.degrees / (fix.joint == nil ? tolerances.leanDegrees : tolerances.limbDegrees) * (fix.isThere ? tolerances.placedHandRoom : 1))
+            let error = max(fix.handGap, fix.degrees / (fix.joint == nil ? tolerances.leanDegrees : limbLimit) * (fix.isThere ? tolerances.placedHandRoom : 1))
             if let hand = fix.joint, let spot = fix.spot, !fix.isThere {
                 let inPocket = details?.isInPocket(hand) ?? false
                 let both = misplaced.count == 2 && misplaced[0].spot == misplaced[1].spot
@@ -1153,16 +1267,16 @@ final class LiveCoach {
     /// Crossed legs or a lifted foot. Crossing them barely turns either leg, so the feet are measured from each other:
     /// two readings of the same photo were this far apart at most 6% of the time, and other poses at least 80%.
     private var legProblem: Problem? {
-        guard let wanted = referenceShapes.first?.legSpot, referenceShapes.allSatisfy({ [nil, wanted].contains($0.legSpot) }),
+        guard let wanted = referenceShapes.first?.legSpot, photoShapes.allSatisfy({ [nil, wanted].contains($0.legSpot) }),
               let shape, let feet = shape.feetOffset,
-              let gap = referenceShapes.compactMap({ $0.feetOffset.map { simd_distance($0, feet) } }).min() else { return nil }
+              let gap = photoShapes.compactMap({ $0.feetOffset.map { simd_distance($0, feet) } }).min() else { return nil }
         return Problem(tip: .legs(wanted), error: shape.legSpot == wanted ? 0 : Double(gap) / 0.5, weight: 0.8)
     }
 
     /// Something holds them up in the photo. Leaning at least half as far counts as doing the same.
     private var leanProblem: Problem? {
         guard let live = shape?.sideLean, let wanted = referenceShapes.first?.sideLean, abs(wanted) > 0.26,
-              referenceShapes.allSatisfy({ ($0.sideLean ?? wanted) / wanted > 0.5 }) else { return nil }
+              photoShapes.allSatisfy({ ($0.sideLean ?? wanted) / wanted > 0.5 }) else { return nil }
         return Problem(tip: .lean(on: details?.support), error: Double(min(max(2 * (1 - live / wanted), 0), 2)), weight: 0.8)
     }
 
@@ -1172,7 +1286,7 @@ final class LiveCoach {
             && spec.body.map { $0.pointsPerMeter > 0.25 && CGRect(x: 0, y: 0, width: 1, height: 1).contains($0.head) } ?? false
         // From the wrong side, a head points the wrong way too.
         guard let poseMatch, abs(poseMatch.turnDegrees) <= tolerances.yawDegrees, let yaw = shape?.headYawDegrees,
-              let wanted = referenceShapes.compactMap(\.headYawDegrees).min(by: {
+              let wanted = photoShapes.compactMap(\.headYawDegrees).min(by: {
                   abs(Self.angleDifference($0, yaw)) < abs(Self.angleDifference($1, yaw))
               }) else { return nil }
         // The ears miss how far a head is turned when a hand or hair is in the way. A big head without a face in the photo
@@ -1186,18 +1300,18 @@ final class LiveCoach {
         let target = FaceTurn(yaw: wanted, pitch: spec.faceTurn?.pitch ?? 0)
         let live = FaceTurn(yaw: yaw, pitch: smoothed.faceTurn?.pitch ?? target.pitch)
         return Problem(tip: .head(from: live, to: target, looksAtCamera: details?.looksAtCamera, body: referenceShapes.first?.yawDegrees.map { -$0 }),
-                       error: max(abs(Self.angleDifference(wanted, yaw)), spec.faceTurn == nil ? 0 : abs(target.pitch - live.pitch)) / tolerances.headDegrees,
+                       error: max(abs(Self.angleDifference(wanted, yaw)), spec.faceTurn == nil ? 0 : abs(target.pitch - live.pitch)) / (isClose ? tolerances.closeHeadDegrees : tolerances.headDegrees),
                        weight: 0.7)
     }
 
     /// Sitting instead of standing, or the other way around. Nil when the photo or its second reading isn't clear about it.
     private var postureProblem: Problem? {
         guard let wanted = referenceShapes.first?.posture, let live = shape?.posture,
-              referenceShapes.allSatisfy({ $0.posture == nil || $0.posture == wanted }) else { return nil }
+              photoShapes.allSatisfy({ $0.posture == nil || $0.posture == wanted }) else { return nil }
         // The legs have to be off as well: a pose near the line between the two can be called either.
         let legs = poseMatch?.fixes.filter { $0.joint == .leftAnkle || $0.joint == .rightAnkle }.map(\.degrees).max() ?? 0
         return Problem(tip: .posture(wanted, isLow: referenceShapes[0].isLow),
-                       error: live == wanted || legs <= tolerances.limbDegrees ? 0 : 4, weight: 2)
+                       error: live == wanted || legs <= limbLimit ? 0 : 4, weight: 2)
     }
 
     /// How far the lens sees, in frame heights.
@@ -1457,7 +1571,8 @@ final class LiveCoach {
                 if !isHidden, handsHiddenFor[hand, default: 0] > tolerances.hiddenSeconds { (givenUp[hand.rawValue], attempts[hand.rawValue]) = (nil, nil) }
                 handsHiddenFor[hand] = isHidden ? handsHiddenFor[hand, default: 0] + sinceLastUpdate : nil
             }
-            let look = BodyShape(body, aspect: reading.frameAspect ?? liveAspect, hands: reading.hands ?? [:])
+            (isClose, closeLook) = (reading.closeBody != nil, reading.closeLook)
+            let look = BodyShape(reading.closeBody ?? body, aspect: reading.frameAspect ?? liveAspect, hands: reading.hands ?? [:])
             shape = look.blended(from: shape, by: Float(smoothing))
             if handToCheck != nil, handIsEmpty == nil { waitedForLook += sinceLastUpdate }
             for limb in PoseMatcher.limbs {
@@ -1469,7 +1584,7 @@ final class LiveCoach {
         } else {
             forgetPose()
         }
-        poseMatch = shape.flatMap { PoseMatcher.compare(references: referenceShapes, live: $0, doubt: doubt(seen: Set(reading.joints.keys), disputed: reading.disputed),
+        poseMatch = shape.flatMap { PoseMatcher.compare(references: photoShapes, live: $0, doubt: isClose ? [:] : doubt(seen: Set(reading.joints.keys), disputed: reading.disputed),
                                                                     exposed: exposed(reading.confirmed), uprightTip: uprightTip) }
             ?? PoseMatcher.compare(reference: referencePose, live: reading.pose)
         smoothed.silhouette = reading.silhouette
@@ -1638,6 +1753,26 @@ final class ShootRecorder {
         case shot(Date)
         /// Seconds from the press until the photo was ready, and until the moment it shows.
         case photo(ready: Double, moment: Double?)
+        case load(Load)
+    }
+
+    /// What the last second cost, and what the big body model saw if it looked. See `LoadMeter`.
+    struct Load: Codable {
+        let time: Date
+        /// Whether it looked.
+        var isOn: Bool
+        /// How long each look took.
+        var seconds: [Double] = []
+        /// `ProcessInfo.ThermalState`, from 0 for cool to 3.
+        var heat = 0
+        var freeMegabytes = 0
+        var battery: Float = -1
+        var framesSeen = 0, framesDropped = 0
+        /// Screen updates that came late, and the longest wait for one.
+        var lateUpdates = 0
+        var longestUpdate = 0.0
+        /// The same frame read by both models.
+        var big, small: Body3D?
     }
 
     struct Frame: Codable {
@@ -1704,7 +1839,7 @@ final class ShootRecorder {
                 (coach.zoom, coach.canZoomOut, coach.canZoomIn, coach.canBrighten) = (frame.zoom, frame.canZoomOut, frame.canZoomIn, frame.canBrighten)
                 let tip = coach.update(reading: frame.reading, pitchDegrees: frame.pitch, rollDegrees: frame.roll, now: frame.time)
                 result.append((frame.time, frame.tip, tip.shootText))
-            case .look, .shot, .photo: continue
+            case .look, .shot, .photo, .load: continue
             }
         }
         return result
