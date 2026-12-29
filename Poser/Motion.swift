@@ -377,9 +377,11 @@ extension CGSize {
     }
 }
 
-/// The chosen sticker grows into its photo, then shrinks into the camera's corner.
+/// The chosen sticker grows into its photo while the pigeon plays the friend and takes a picture of it. Then it
+/// shrinks into the camera's corner and leaves the pose figure standing in its place.
 struct HandoverView: View {
     let pose: PoseChoice
+    let camera: CameraModel
     let onOpen: () -> Void
     let onLeave: () -> Void
     let onReady: () -> Void
@@ -391,9 +393,15 @@ struct HandoverView: View {
     @State private var phase: Phase = .start
     @State private var area: CGSize = .zero
     @State private var ready = 0
+    @State private var perched = false
+    @State private var flashes = 0
+    @State private var flown = false
+    @State private var flight: CGFloat = 0
 
     private var sticker: Sticker? { ReferenceCatalog.asset(id: pose.id)?.sticker }
     private var moves: Bool { !reduceMotion && sticker != nil }
+    /// The pigeon stands on the side with more room and looks at the person.
+    private var perchesRight: Bool { sticker.map { $0.frame.midX < $0.source.width / 2 } ?? false }
 
     var body: some View {
         GeometryReader { screen in
@@ -407,24 +415,39 @@ struct HandoverView: View {
                     .clipShape(.rect(cornerRadius: away ? 48 : 0))
                     .offset(y: away && !reduceMotion ? height : 0)
                     .opacity(away && reduceMotion ? 0 : 1)
-                    .animation(reduceMotion ? .poserFade : .poserRise, value: phase)
+                    // The figure gets a beat on the photo before the photo drops away.
+                    .animation(reduceMotion ? .poserFade : .poserRise.delay(phase == .corner ? 0.28 : 0), value: phase)
                     .allowsHitTesting(!away)
+                if !reduceMotion, area != .zero {
+                    LeftBehind(pose: pose, camera: camera, area: area, shown: phase == .corner)
+                }
                 if moves, area != .zero {
                     person(corner: CGRect(x: screen.size.width - 16 - 84, y: insets.top + 9, width: 84, height: 126), travel: height)
                 }
+                if perched { pigeon(travel: height) }
             }
             .frame(width: screen.size.width, height: height, alignment: .topLeading)
             .ignoresSafeArea()
         }
         .sensoryFeedback(.impact(weight: .light), trigger: ready)
+        .sensoryFeedback(.impact(weight: .light), trigger: flashes)
         .task(id: area == .zero) {
             guard area != .zero, phase == .start else { return }
             // The person is only placed once the photo has been measured. Let that draw offscreen so both rise together.
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
             phase = .open
-            try? await Task.sleep(for: .milliseconds(700))
-            if !Task.isCancelled, phase == .open { onOpen() }
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled, phase == .open else { return }
+            // Tall text leaves the photo too short to share.
+            perched = area.height > 300
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, phase == .open else { return }
+            onOpen()
+            guard perched, !reduceMotion else { return }
+            // The moment its camera goes off: 1.6 seconds of landing, then 0.86 into the snap.
+            try? await Task.sleep(for: .milliseconds(2140))
+            if !Task.isCancelled, phase == .open { flashes += 1 }
         }
     }
 
@@ -436,6 +459,16 @@ struct HandoverView: View {
                 }
                 .overlay {
                     Image(uiImage: pose.image).resizable().interpolation(.high).scaledToFill()
+                        .accessibilityHidden(true)
+                }
+                .overlay {
+                    Color.white
+                        .keyframeAnimator(initialValue: 0.0, trigger: flashes) { $0.opacity($1) } keyframes: { _ in
+                            LinearKeyframe(0.42, duration: 0.05)
+                            // A cubic one would overshoot to full white.
+                            LinearKeyframe(0, duration: 0.6, timingCurve: .easeOut)
+                        }
+                        .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
                 .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
@@ -490,15 +523,34 @@ struct HandoverView: View {
         }
     }
 
+    private func pigeon(travel: CGFloat) -> some View {
+        let height = min(area.height * 0.18, 150), side: CGFloat = perchesRight ? 1 : -1
+        // It turns around to fly off the way it came.
+        return PigeonView(flown ? [.fly] : [.land, .snap, .idle, .idle, .snap, .idle, .idle, .snap, .idle], height: height, turn: flown ? 1 : 0)
+            .scaleEffect(x: perchesRight != flown ? -1 : 1)
+            .offset(x: flight * side * height * 2.2, y: flight * -height * 2.4)
+            .opacity(reduceMotion && phase != .open ? 0 : 1)
+            .animation(.poserFade, value: phase)
+            .padding(.horizontal, 24)
+            .frame(width: area.width, height: area.height, alignment: perchesRight ? .bottomTrailing : .bottomLeading)
+            .offset(y: phase == .closed && !reduceMotion ? travel : 0)
+            .animation(.poserRise, value: phase == .closed)
+            .allowsHitTesting(false)
+    }
+
     private func leave() {
         guard phase == .open else { return }
         ready += 1
+        if !reduceMotion {
+            flown = true
+            withAnimation(.easeIn(duration: 0.5)) { flight = 1 }
+        }
         onLeave()
         Task {
             // One beat for the camera to be in place behind the photo.
             try? await Task.sleep(for: .milliseconds(30))
             phase = .corner
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 200 : 540))
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 200 : 820))
             if moves { onReady() } else { withAnimation(.poserFade) { onReady() } }
         }
     }
@@ -510,6 +562,38 @@ struct HandoverView: View {
             try? await Task.sleep(for: .milliseconds(reduceMotion ? 200 : 420))
             onClose()
         }
+    }
+}
+
+/// The camera's own pose figure, starting over the person in the photo and settling where the camera draws it.
+private struct LeftBehind: View {
+    let pose: PoseChoice
+    @ObservedObject var camera: CameraModel
+    let area: CGSize
+    let shown: Bool
+    @State private var body3D: Body3D?
+
+    private var start: (scale: CGFloat, offset: CGSize) {
+        guard let guide = camera.guide, let body3D, camera.finderSize.height > 0, pose.image.size.height > 0 else { return (1, .zero) }
+        let photo = pose.image.size.width / pose.image.size.height
+        let there = guide.moved { FrameMapping.viewPoint($0, frameAspect: camera.aspect, viewSize: camera.finderSize) }
+        return there.fit(onto: body3D.moved { FrameMapping.viewPoint($0, frameAspect: photo, viewSize: area) })
+    }
+
+    var body: some View {
+        ZStack {
+            if let guide = camera.guide, camera.finderSize != .zero {
+                let start = start
+                PoseFigure(target: guide, live: [:], aspect: camera.aspect, correction: nil, framing: .hold)
+                    .frame(width: camera.finderSize.width, height: camera.finderSize.height)
+                    .scaleEffect(shown ? 1 : start.scale, anchor: .topLeading)
+                    .offset(shown ? .zero : start.offset)
+                    .animation(.poserFly.delay(0.28), value: shown)
+                    .opacity(shown ? 1 : 0)
+                    .animation(.easeOut(duration: 0.16), value: shown)
+            }
+        }
+        .task { body3D = await PoseReadings.read(pose).value?.shotSpec.body }
     }
 }
 

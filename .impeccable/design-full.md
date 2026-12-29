@@ -66,7 +66,7 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 ## Graphics
 Files and renderers are in `docs/graphics/`: `render.swift` for the place objects, `pigeon.swift` for the pigeon's clips, stills and app icon, and `poses.swift` for the Browse by pose tiles. `docs/graphics-mockup.png` shows the older pigeon.
 - **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
-- **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, looking around while a scan runs, pecking when nothing matches or a photo gives no 3D model, looking around when a photo has no one in it, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
+- **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, looking around while a scan runs, pecking when nothing matches or a photo gives no 3D model, looking around when a photo has no one in it, taking a photo while the phone is handed over, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
 - **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
 - **Peel:** hold a cutout and its corner curls up. Pull it off, the photo drops away and the sticker lands on your own page, already selected in arrange mode. "Done" sticks it down with a slap and closes. Sharing is a small button next to it.
@@ -93,8 +93,8 @@ It is one pigeon the whole way: it lands on Welcome, flies to its spot on each p
 
 Both questions have "Skip". Only ask what visibly changes the app, so no age, goals or experience. A name is only asked for with a username. The first tap on a pose then brings up:
 - **Camera access:** the chosen pose, one reason, "Continue", then the iOS prompt.
-- **Hand over:** the photo being copied fills the frame, "Hand your phone to whoever is shooting", then "Ready". Shown once.
-- **Camera:** the normal camera with the pose loaded.
+- **Hand over:** the photo being copied fills the frame, "Hand your phone to whoever is shooting", then "Ready". The pigeon lands on the photo's bottom edge, on the side with more room, and plays the friend: it takes a photo, the picture flashes softly once, and it takes another now and then. "Ready" works the whole time. Then the pigeon flies off, the person peels off to the corner and leaves the blue figure standing in their place, and the photo drops away to the camera behind it, so the figure needs no explaining. With Reduce Motion it all fades and the pigeon stands still. Shown once.
+- **Camera:** the normal camera with the pose loaded. Right after the hand over the first line is "Line them up with the blue figure", until it sees someone or 4 seconds pass.
 
 If camera access is refused: "Camera access is off", "Open Settings", "Browse poses". The chosen pose or scan is kept for when they come back, and Poses and Shots still work.
 

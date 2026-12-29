@@ -46,6 +46,12 @@ struct Body3D: Equatable {
         return copy
     }
 
+    /// How to scale and then move this body so it covers `other`, the same person placed somewhere else.
+    func fit(onto other: Body3D) -> (scale: CGFloat, offset: CGSize) {
+        let scale = other.pointsPerMeter / pointsPerMeter
+        return (scale, CGSize(width: other.head.x - head.x * scale, height: other.head.y - head.y * scale))
+    }
+
     /// Leaves out legs behind a table or outside a mirror, since those are only a guess.
     func trimmed(to onPerson: (CGPoint) -> Bool) -> Body3D {
         func shown(_ a: CGPoint, _ b: CGPoint, from start: CGFloat = 0) -> [CGFloat] {
@@ -187,7 +193,8 @@ private enum BundledBodies {
     static let all: [String: [Double]] = {
         guard let url = Bundle.main.url(forResource: "bodies", withExtension: "json", subdirectory: "PinterestLibrary"),
               let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: [Double]].self, from: data)) ?? [:]
+        let bodies = (try? JSONDecoder().decode([String: [Double]].self, from: data)) ?? [:]
+        return bodies.merging(BundledPeople.named.mapValues(\.body)) { $1 }
     }()
 }
 
@@ -196,7 +203,7 @@ extension ReferenceAsset {
     var body: Body3D? { BundledBodies.all[assetName].flatMap(Body3D.init(values:)) }
 
     var bodyShape: BodyShape? {
-        guard let body, let url = Bundle.main.url(forResource: assetName, withExtension: "jpg", subdirectory: "PinterestLibrary/previews"),
+        guard let body, let url = Bundle.main.url(forResource: sharedPhoto ?? assetName, withExtension: "jpg", subdirectory: "PinterestLibrary/previews"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = size[kCGImagePropertyPixelWidth] as? Double, let height = size[kCGImagePropertyPixelHeight] as? Double,

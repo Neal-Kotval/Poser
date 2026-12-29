@@ -15,7 +15,8 @@ enum PoseReadings {
     static func read(_ pose: PoseChoice) -> Task<PhotoAnalysis?, Never> {
         if let known = tasks.first(where: { $0.id == pose.id }) { return known.task }
         let task = Task {
-            let result = try? await AnalysisService.analyze(pose.image, body: ReferenceCatalog.asset(id: pose.id)?.body)
+            let asset = ReferenceCatalog.asset(id: pose.id)
+            let result = try? await AnalysisService.analyze(asset?.alone ?? pose.image, body: asset?.body)
             if result == nil { tasks.removeAll { $0.id == pose.id } }
             return result
         }
@@ -96,6 +97,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var live: [PoseJoint: CGPoint] = [:]
     @Published var guide: Body3D?
     @Published var aspect: CGFloat = 0.75
+    @Published var finderSize = CGSize.zero
 
     /// Full-size photos wait in memory, so a long burst pauses until some are saved.
     var canShoot: Bool { isReady && !isCapturing && photosDeveloping < 4 }
@@ -503,7 +505,8 @@ struct ShootView: View {
     @State private var savedBanner = false
     @State private var bannerTask: Task<Void, Never>?
     @State private var scoring = false
-    @State private var viewfinderSize: CGSize = .zero
+    /// The first line after the phone changes hands, so the friend knows what the figure is for.
+    @State private var introducing: Bool
     @State private var focusMark: FocusMark?
     @State private var pinchStart: CGFloat?
 
@@ -514,6 +517,7 @@ struct ShootView: View {
     init(pose: PoseChoice?, scanImage: UIImage?, camera: CameraModel? = nil, waiting: Bool = false, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
         self.waiting = waiting
         _camera = StateObject(wrappedValue: camera ?? CameraModel())
+        _introducing = State(initialValue: waiting)
         _pose = State(initialValue: pose)
         _scene = State(initialValue: scanImage)
         _isScanning = State(initialValue: scanImage != nil)
@@ -620,9 +624,16 @@ struct ShootView: View {
         }
         .onChange(of: showsViewfinder) { _, _ in updateCamera() }
         .onChange(of: scenePhase) { _, _ in updateCamera() }
-        .onChange(of: camera.instruction.kind) { _, kind in
+        .onChange(of: camera.instruction.kind) { old, kind in
+            if old == .findSubject { introducing = false }
             if kind != .hold { matchedPoseID = nil }
             if kind == .findSubject { savedBanner = false }
+        }
+        .task(id: waiting) {
+            guard introducing, !waiting else { return }
+            if UIAccessibility.isVoiceOverRunning { AccessibilityNotification.Announcement(instruction).post() }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { introducing = false }
         }
         .onChange(of: instruction) { _, text in
             if pose != nil, !waiting, showsViewfinder, UIAccessibility.isVoiceOverRunning {
@@ -692,6 +703,8 @@ struct ShootView: View {
                                        correction: camera.instruction.correction, framing: camera.instruction.kind)
                                 .opacity(matched ? 0 : 1)
                                 .animation(.easeOut(duration: 0.16), value: matched)
+                                // The handover draws its own until then.
+                                .opacity(waiting && !reduceMotion ? 0 : 1)
                         }
                         if let focusMark, !saveFailed {
                             FocusReticle(point: focusMark.point, stops: focusMark.stops, size: frame.size).transition(.opacity)
@@ -723,7 +736,7 @@ struct ShootView: View {
                 .overlay(alignment: .bottomTrailing) {
                     if pose != nil, !saveFailed { zoomButton.padding(16) }
                 }
-                .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewfinderSize = $0 }
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { camera.finderSize = $0 }
                 .tracked("finder", in: frames)
             }
             footer
@@ -784,6 +797,8 @@ struct ShootView: View {
                 .frame(maxWidth: .infinity, minHeight: 27)
                 .padding(.horizontal, 20)
                 .accessibilityIdentifier("shootInstruction")
+                .rises(!waiting, by: reduceMotion ? 0 : 16)
+                .animation(.poserRise, value: waiting)
             Spacer(minLength: 6)
             if saveFailed {
                 FilledAction("Retry save") { savePending() }.padding(.horizontal, 20)
@@ -793,6 +808,8 @@ struct ShootView: View {
                 HStack(spacing: 0) {
                     takesButton.tracked("pile", in: frames).frame(maxWidth: .infinity)
                     shutter.frame(width: 104, height: 104)
+                        .scaleEffect(waiting && !reduceMotion ? 0.8 : 1)
+                        .animation(.poserSlap, value: waiting)
                     swapButton.frame(maxWidth: .infinity)
                 }
             } else {
@@ -820,6 +837,7 @@ struct ShootView: View {
         if matched, matchedPoseID == pose?.id { return "Saved. Take a few more" }
         if savedBanner { return "Saved in Shots" }
         if showsReading { return "Getting your pose ready" }
+        if introducing, camera.guide != nil, camera.instruction.kind == .findSubject { return "Line them up with the blue figure" }
         return camera.instruction.shootText
     }
 
@@ -975,7 +993,7 @@ struct ShootView: View {
             if !isScanning, !matches.isEmpty {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .bottom, spacing: 14) {
-                        ForEach(Array(matches.compactMap { option(for: $0.id) }.enumerated()), id: \.element.id) { index, option in
+                        ForEach(Array(ReferenceCatalog.withEveryone(matches.map(\.id)).compactMap(option(for:)).enumerated()), id: \.element.id) { index, option in
                             photoButton(option)
                                 .offset(y: matchesShown || reduceMotion ? 0 : 380)
                                 .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: matchesShown)
@@ -1076,7 +1094,7 @@ struct ShootView: View {
         let saved = catalog.filter { likes.isLiked($0.assetName) }
         let ids = matches.map(\.id) + matching.map(\.id) + inspiration.items.map(\.id) + saved.map(\.id) + catalog.map(\.id)
         var visited: Set<UUID> = [pose.id]
-        return [current] + ids.compactMap { visited.insert($0).inserted ? option(for: $0) : nil }
+        return [current] + ReferenceCatalog.withEveryone([pose.id] + ids).compactMap { visited.insert($0).inserted ? option(for: $0) : nil }
     }
 
     private func photoButton(_ option: PoseOption) -> some View {
@@ -1142,11 +1160,11 @@ struct ShootView: View {
     }
 
     private func takePhoto() {
-        guard viewfinderSize.width > 0, viewfinderSize.height > 0, !saveFailed, pose != nil || !isBusy else { return }
+        guard camera.finderSize.width > 0, camera.finderSize.height > 0, !saveFailed, pose != nil || !isBusy else { return }
         let selected = pose
         let date = Date()
         let wasMatched = matched
-        camera.capture(aspect: viewfinderSize.width / viewfinderSize.height, sample: sample) { image in
+        camera.capture(aspect: camera.finderSize.width / camera.finderSize.height, sample: sample) { image in
             if let selected {
                 pending.append(PendingTake(image: image, reference: selected, date: date, matched: wasMatched))
                 savePending()

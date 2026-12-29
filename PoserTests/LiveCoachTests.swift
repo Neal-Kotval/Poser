@@ -4,6 +4,18 @@ import simd
 @testable import Poser
 
 final class LiveCoachTests: XCTestCase {
+    func testAFigureLandsExactlyOnTheSameBodyElsewhere() throws {
+        let body = try XCTUnwrap(Body3D(values: (0..<Body3D.valueCount).map { 0.1 + Double($0 % 7) / 10 }))
+        let there = body.moved { CGPoint(x: $0.x * 300 - 20, y: $0.y * 300 + 40) }
+        let here = body.moved { CGPoint(x: $0.x * 450 + 7, y: $0.y * 450 - 90) }
+        let fit = there.fit(onto: here)
+        for (joint, point) in there.points {
+            let target = try XCTUnwrap(here.points[joint])
+            XCTAssertEqual(point.x * fit.scale + fit.offset.width, target.x, accuracy: 0.001)
+            XCTAssertEqual(point.y * fit.scale + fit.offset.height, target.y, accuracy: 0.001)
+        }
+    }
+
     func testCaptureKeepsViewfinderAspectForRotatedPhotos() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

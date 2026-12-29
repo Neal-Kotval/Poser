@@ -79,7 +79,10 @@ struct HomeView: View {
 
     private struct Review: Identifiable {
         var id = UUID()
-        let item: InspirationItem
+        /// Nil for a library photo, which only asks who to copy.
+        let item: InspirationItem?
+        /// The library's own entry for each person, in the same order.
+        var library: [ReferenceAsset] = []
         let inspect: ImportInspection?
         let photo: UIImage
         let quick: Bool
@@ -240,7 +243,7 @@ struct HomeView: View {
         .foregroundStyle(Color.poserInk)
         .background(Color.poserPage.ignoresSafeArea())
         .fullScreenCover(item: $launch, onDismiss: didCloseCamera) { next in
-            if next.handsOver, let pose = next.pose {
+            if next.handsOver, let pose = next.pose, let model = next.camera {
                 ZStack {
                     // Starts behind the photo, so the picture is already live when the photo drops away.
                     if cameraWarm || handedOver {
@@ -250,7 +253,7 @@ struct HomeView: View {
                             .accessibilityHidden(!handedOver)
                     }
                     if !handedOver {
-                        HandoverView(pose: pose) {
+                        HandoverView(pose: pose, camera: model) {
                             cameraWarm = true
                         } onLeave: {
                             cameraWarm = true
@@ -718,6 +721,10 @@ struct HomeView: View {
                         if isSaved { notice = nil }
                         addRecent(query)
                         searchFocused = false
+                        if let asset = asset(tile), asset.sharedPhoto == nil, asset.people.count > 1 {
+                            choosePerson(in: full, from: asset.people)
+                            return
+                        }
                         begin(Launch(pose: PoseChoice(id: tile.id, image: full), source: tile.id))
                     } label: {
                         PopoutCard(image: image, asset: asset(tile))
@@ -1687,6 +1694,8 @@ struct HomeView: View {
         handedOver = false
         cameraWarm = false
         cameraShown = false
+        next.camera = CameraModel()
+        if let pose = next.pose { PoseReadings.read(pose) }
         withoutSlide { launch = next }
     }
 
@@ -1823,9 +1832,9 @@ struct HomeView: View {
         do {
             let (data, image) = try await readPhoto(photo)
             let result = try? await ImportInspection.inspect(image, includeStickers: true)
-            guard inspiration.pending.contains(where: { $0.id == previous.item.id }) else { return }
+            guard let old = previous.item, inspiration.pending.contains(where: { $0.id == old.id }) else { return }
             let item = try inspiration.add(result?.photo ?? image, source: .photoLibrary, originalData: data,
-                                           needsReview: true, replacing: previous.item)
+                                           needsReview: true, replacing: old)
             if showingReview {
                 review = Review(item: item, inspect: result, photo: result?.photo ?? image, quick: previous.quick)
             }
@@ -1861,15 +1870,20 @@ struct HomeView: View {
     }
 
     private func finishPhoto(_ review: Review, person: ImportInspection.Person) async {
+        guard let original = review.item else {
+            afterReview = Launch(pose: PoseChoice(id: review.library[person.id].id, image: review.photo))
+            closeReview()
+            return
+        }
         guard !importBusy, let result = review.inspect else { return }
         importBusy = true
         defer { importBusy = false }
         do {
             let image = result.image(for: person)
-            var item = review.item
+            var item = original
             if result.people.count > 1 {
-                item = try inspiration.add(image, source: .photoLibrary, originalData: inspiration.originalData(for: review.item),
-                                           needsReview: true, replacing: review.item, subjectIsolated: true)
+                item = try inspiration.add(image, source: .photoLibrary, originalData: inspiration.originalData(for: original),
+                                           needsReview: true, replacing: original, subjectIsolated: true)
             }
             let found = await hasModel(item.id, image)
             // Closed while it was being read, so it stays with the photos that need a look.
@@ -1887,9 +1901,15 @@ struct HomeView: View {
         } catch { self.error = error.message(or: "This pose couldn’t be saved. Try again.") }
     }
 
+    /// Someone saved from a shared photo opens right away, because they were already picked.
+    private func choosePerson(in photo: UIImage, from people: [ReferenceAsset]) {
+        review = Review(item: nil, library: people, inspect: .library(people, in: photo), photo: photo, quick: true)
+        showingReview = true
+    }
+
     private func scanPhoto(_ review: Review) {
         resumeScan = review.photo
-        retainedScan = review.item.id.uuidString
+        retainedScan = review.item?.id.uuidString
         afterReview = Launch(scanImage: review.photo)
         closeReview()
     }
@@ -1906,7 +1926,7 @@ struct HomeView: View {
                                   onClose: closeReview, onAccept: { person in Task { await finishPhoto(review, person: person) } },
                                   onScan: { scanPhoto(review) }, onSkip: {
                     do {
-                        try inspiration.remove(review.item)
+                        if let item = review.item { try inspiration.remove(item) }
                         if review.quick { closeReview() } else { openNextReview() }
                     } catch { self.error = error.message(or: "This photo couldn’t be skipped. Try again.") }
                 })
@@ -2011,7 +2031,9 @@ struct HomeView: View {
             VStack(spacing: 10) {
                 if let person {
                     BusyAction(title: review.quick ? "Use this pose" : "Save this pose", busy: importBusy, ready: true) { onAccept(person) }
-                    if review.quick {
+                    if review.item == nil {
+                        EmptyView()
+                    } else if review.quick {
                         replacementButton(primary: false)
                     } else {
                         ViewThatFits(in: .horizontal) {
@@ -2081,7 +2103,7 @@ struct HomeView: View {
         private func photo(_ frame: CGRect) -> some View {
             ZStack(alignment: .topLeading) {
                 Image(uiImage: review.photo).resizable()
-                    .accessibilityLabel("Imported photo")
+                    .accessibilityLabel(review.item == nil ? "Photo" : "Imported photo")
                 if !people.isEmpty { Color.black.opacity(0.5) }
                 ForEach(people) { found in
                     let chosen = found.id == person?.id
