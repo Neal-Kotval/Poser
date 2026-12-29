@@ -110,6 +110,7 @@ final class AccountTests: XCTestCase {
     }
 
     func testDeletingPhoneDataKeepsTheAccount() {
+        XCTAssertTrue(DeletionSummary.text(shots: 0, saved: 0, pending: 0, othersHidden: true).contains("logged out stay too"))
         let text = DeletionSummary.text(shots: 0, saved: 0, pending: 0, signedIn: true)
         XCTAssertTrue(text.contains("your picture and stickers"))
         XCTAssertTrue(text.contains("You’ll still have your account."))

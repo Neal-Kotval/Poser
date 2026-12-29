@@ -17,6 +17,7 @@ struct AccountFlow<Art: View>: View {
     @EnvironmentObject private var accounts: AccountStore
     @EnvironmentObject private var profile: UserProfileStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var usingEmail = false
     @State private var settingUp = false
     @State private var busy = false
@@ -81,7 +82,7 @@ struct AccountFlow<Art: View>: View {
                             Spacer()
                             TextAction(leaveTitle, action: onLeave).disabled(busy)
                         }
-                        Text(loggingIn ? "Use the one you made your account with." : "Get a username and log in on any phone. Your shots stay on this one.")
+                        Text(loggingIn ? "Use the one you made your account with." : "Get a username and keep your shots and saved poses in your account. They’re only stored on this phone.")
                         .font(.poser(17)).lineSpacing(3).foregroundStyle(Color.poserSecondary)
                     }
                     .rises(shown)
@@ -89,35 +90,40 @@ struct AccountFlow<Art: View>: View {
                     .padding(.top, 14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     art().frame(maxWidth: .infinity, maxHeight: .infinity).padding(.vertical, 24)
+                    // Large text leaves no room for a fixed bar, and the pigeon would stand on it.
+                    if textSize.isAccessibilitySize { choices.padding(.horizontal, 20).padding(.bottom, 20) }
                 }
                 .frame(minHeight: screen.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 10) {
-                AccountProblem(text: problem)
-                method("Continue with Apple", ink: .poserPage, fill: .poserInk) {
-                    Image(systemName: "apple.logo").font(.system(size: 19, weight: .medium))
-                } action: { enter(with: .apple) }
-                .modifier(NotYet(when: !accounts.methods.contains(.apple)))
-                method("Continue with Google") {
-                    Image("google").resizable().frame(width: 19, height: 19)
-                } action: { enter(with: .google) }
-                .modifier(NotYet(when: !accounts.methods.contains(.google)))
-                method("Continue with email") {
-                    Icon(name: "email", size: 20)
-                } action: {
-                    problem = nil
-                    usingEmail = true
-                }
-            }
-            .disabled(busy)
-            .opacity(busy ? 0.55 : 1)
-            .overlay { if busy { ProgressView().controlSize(.large) } }
-            .rises(shown)
-            .modifier(StickerBar())
+            if !textSize.isAccessibilitySize { choices.modifier(StickerBar()) }
         }
+    }
+
+    private var choices: some View {
+        VStack(spacing: 10) {
+            AccountProblem(text: problem)
+            method("Continue with Apple", ink: .poserPage, fill: .poserInk) {
+                Image(systemName: "apple.logo").font(.system(size: 19, weight: .medium))
+            } action: { enter(with: .apple) }
+            .modifier(NotYet(when: !accounts.methods.contains(.apple)))
+            method("Continue with Google") {
+                Image("google").resizable().frame(width: 19, height: 19)
+            } action: { enter(with: .google) }
+            .modifier(NotYet(when: !accounts.methods.contains(.google)))
+            method("Continue with email") {
+                Icon(name: "email", size: 20)
+            } action: {
+                problem = nil
+                usingEmail = true
+            }
+        }
+        .disabled(busy)
+        .opacity(busy ? 0.55 : 1)
+        .overlay { if busy { ProgressView().controlSize(.large) } }
+        .rises(shown)
     }
 
     private func method(_ title: String, ink: Color = .poserInk, fill: Color = .poserTile,
@@ -566,11 +572,15 @@ private struct LabeledField<Content: View>: View {
 
 private struct AccountHeading: View {
     let title: String
+    @Environment(\.dynamicTypeSize) private var textSize
 
     init(_ title: String) { self.title = title }
 
     var body: some View {
-        Text(title).font(.poser(34, .bold)).tracking(-0.7).accessibilityAddTraits(.isHeader)
+        Text(title).font(.poser(34, .bold)).tracking(-0.7)
+            .lineLimit(textSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

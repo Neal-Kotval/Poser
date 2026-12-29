@@ -22,7 +22,7 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 
 - Native iOS 26+ SwiftUI app (`Poser.xcodeproj`), follows the system look, with a light and dark choice in Settings. The live camera is always dark.
 - A plain tab bar with Poses (browse by place, search and saved poses; opens first), Scan (opens the camera to find poses for a place), and Shots (photos by day). Profile and Settings open from the picture at the top of Shots.
-- Local-first on-device storage (`InspirationStore`, `ShootStore`, `UserProfileStore`, `ReferenceLikeStore`); saved poses are local bookmarks, not a social network.
+- Local-first on-device storage (`InspirationStore`, `ShootStore`, `UserProfileStore`, `ReferenceLikeStore`); saved poses are local bookmarks, not a social network. Each account has its own set on the phone (`Belongings`), hidden while it is logged out.
 - Simulator runs with a labeled sample preview and supports `-PoserDemoProfile` launch argument for demo data.
 
 ## Capabilities and Constraints

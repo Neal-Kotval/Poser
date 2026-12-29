@@ -1510,13 +1510,13 @@ private struct StickerSheetPreview: View {
 }
 
 enum DeletionSummary {
-    static func text(shots: Int, saved: Int, pending: Int, signedIn: Bool = false) -> String {
+    static func text(shots: Int, saved: Int, pending: Int, signedIn: Bool = false, othersHidden: Bool = false) -> String {
         var parts: [String] = []
         if shots > 0 { parts.append(shots == 1 ? "1 shot" : "\(shots) shots") }
         if saved > 0 { parts.append(saved == 1 ? "1 saved pose" : "\(saved) saved poses") }
         if pending > 0 { parts.append(pending == 1 ? "1 photo that needs a look" : "\(pending) photos that need a look") }
         parts.append(signedIn ? "your picture and stickers" : "your name, picture and stickers")
-        let account = signedIn ? " You’ll still have your account." : ""
+        let account = signedIn ? " You’ll still have your account." : othersHidden ? " Photos in an account that’s logged out stay too." : ""
         return "This removes \(parts.joined(separator: ", ")), recent searches and favorite places. Photos you saved to your library stay there.\(account) You can’t undo this."
     }
 }
@@ -1604,7 +1604,7 @@ private struct PoserSettings: View {
                 }
                 NavigationLink {
                     SettingsText(title: "Privacy policy",
-                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. You can delete your account in Settings." : "")")
+                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. Making one doesn’t upload your photos. Each account has its own shots, saved poses, stickers and profile on this phone, hidden while it’s logged out. Delete everything only removes what you can see, so log in to an account first to remove its photos. You can delete your account in Settings, and its photos stay on this phone." : "")")
                 } label: { SettingsLink("Privacy policy") }
 
                 VStack(spacing: 2) {
@@ -1631,7 +1631,7 @@ private struct PoserSettings: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive, action: clear)
         } message: {
-            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, pending: inspiration.pending.count, signedIn: accounts.account != nil))
+            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, pending: inspiration.pending.count, signedIn: accounts.account != nil, othersHidden: accounts.hidden != .nothing))
         }
         .alert("Some data couldn’t be deleted", isPresented: $failed) {
             Button("OK", role: .cancel) {}
