@@ -606,7 +606,7 @@ struct ShootView: View {
         }
         .sheet(isPresented: $showSwap) { swapSheet }
         .fullScreenCover(isPresented: $showReference) {
-            if let pose { referencePreview(pose.image) }
+            if let pose { PoseReferenceView(image: pose.image).preferredColorScheme(.dark) }
         }
         .fullScreenCover(item: $review) { take in
             ShotReviewView(shotID: take.id, fromCamera: true, onShoot: { choice in
@@ -685,7 +685,7 @@ struct ShootView: View {
                 }
                 .frame(width: frame.size.width, height: frame.size.height)
                 .background(.black)
-                .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                 .overlay(alignment: .top) { frameControls(top: top) }
                 .overlay(alignment: .bottomTrailing) {
                     if pose != nil, !saveFailed { zoomButton.padding(16) }
@@ -752,9 +752,9 @@ struct ShootView: View {
                 .accessibilityIdentifier("shootInstruction")
             Spacer(minLength: 6)
             if saveFailed {
-                mainButton("Retry save") { savePending() }.padding(.horizontal, 20)
+                FilledAction("Retry save") { savePending() }.padding(.horizontal, 20)
             } else if camera.message != nil, !camera.isReady, !camera.isPermissionDenied {
-                mainButton("Try again") { camera.start() }.padding(.horizontal, 20)
+                FilledAction("Try again") { camera.start() }.padding(.horizontal, 20)
             } else if pose != nil {
                 HStack(spacing: 0) {
                     takesButton.tracked("pile", in: frames).frame(maxWidth: .infinity)
@@ -762,7 +762,8 @@ struct ShootView: View {
                     swapButton.frame(maxWidth: .infinity)
                 }
             } else {
-                mainButton("Scan this place", disabled: !camera.canShoot || isBusy) { takePhoto() }
+                FilledAction("Scan this place") { takePhoto() }
+                    .disabled(!camera.canShoot || isBusy)
                     .padding(.horizontal, 20)
             }
         }
@@ -909,23 +910,11 @@ struct ShootView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func referencePreview(_ image: UIImage) -> some View {
-        Image(uiImage: image).resizable().scaledToFit()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityLabel("Reference photo")
-            .background(.black)
-            .overlay(alignment: .topLeading) {
-                roundButton("close", label: "Close reference photo") { showReference = false }
-                    .padding(16)
-            }
-            .preferredColorScheme(.dark)
-    }
-
     private func results(_ image: UIImage, top: CGFloat) -> some View {
         VStack(spacing: 0) {
             GeometryReader { frame in
                 fill(image, size: frame.size)
-                    .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                    .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                     .overlay(alignment: .top) { frameControls(top: top) }
                     .overlay(alignment: .bottom) {
                         if isScanning { lookingAround.padding(.bottom, 126) }
@@ -988,12 +977,8 @@ struct ShootView: View {
 
     private func buttons(_ title: String, action: @escaping () -> Void) -> some View {
         VStack(spacing: 10) {
-            mainButton(title, action: action)
-            Button(action: onBrowse) {
-                Text("Browse poses").font(.poser(17, .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
-            }
-            .buttonStyle(.poser)
+            FilledAction(title, action: action)
+            TextAction("Browse poses", color: .white, wide: true, action: onBrowse)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 24)
@@ -1002,7 +987,7 @@ struct ShootView: View {
     private func accessOff(top: CGFloat) -> some View {
         VStack(spacing: 0) {
             Color.black
-                .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                 .overlay(alignment: .top) { frameControls(top: top) }
             SleepyPigeon(height: 150)
                 .padding(.top, -124).accessibilityHidden(true)
@@ -1024,19 +1009,6 @@ struct ShootView: View {
         }
         .buttonStyle(.poser)
         .accessibilityLabel(label)
-    }
-
-    private func mainButton(_ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.poser(17, .semibold))
-                .multilineTextAlignment(.center)
-                .padding(.vertical, 8).padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, minHeight: 54)
-                .background(Color.poserBlue, in: .capsule)
-        }
-        .buttonStyle(.poser)
-        .opacity(disabled ? 0.52 : 1)
-        .disabled(disabled)
     }
 
     private func fill(_ image: UIImage, size: CGSize) -> some View {
@@ -1092,17 +1064,12 @@ struct ShootView: View {
                 if let preview = option.preview() {
                     StickerView(image: preview, asset: ReferenceCatalog.asset(id: option.id))
                 }
-                else { Image(systemName: "photo").foregroundStyle(Color.poserSecondary) }
+                else { Icon(name: "shots").foregroundStyle(Color.poserSecondary) }
             }
             .frame(maxWidth: .infinity).frame(height: 206)
             .contentShape(.rect)
             .overlay(alignment: .topTrailing) {
-                if pose?.id == option.id {
-                    Icon(name: "check", size: 16)
-                        .frame(width: 26, height: 26)
-                        .background(Color.poserBlue, in: .circle)
-                        .background(Circle().fill(.white).padding(-2))
-                }
+                if pose?.id == option.id { PickedMark() }
             }
         }
         .buttonStyle(.poser)
@@ -1230,7 +1197,7 @@ private struct FocusReticle: View {
                 .position(x: x, y: y)
             VStack(spacing: 6) {
                 Capsule().frame(width: 2, height: 46 - stops * 20)
-                Image(systemName: "sun.max.fill").font(.system(size: 16)).frame(height: 16)
+                Icon(name: "sun", size: 20).frame(height: 16)
                 Capsule().frame(width: 2, height: 46 + stops * 20)
             }
             .frame(width: 24, height: 120)

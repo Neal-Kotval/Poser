@@ -118,6 +118,27 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(AvatarPlace.framing(face: nil, body: nil, in: image, sticker: true), .filling(image, sticker: true))
     }
 
+    func testAWidePoseShrinksUntilItsArmsFitTheCircle() {
+        // A head with both arms straight out just under it, over a narrow body.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 400, height: 600)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { page in
+            UIColor.black.setFill()
+            page.fill(CGRect(x: 160, y: 0, width: 80, height: 600))
+            page.fill(CGRect(x: 0, y: 120, width: 400, height: 40))
+        }
+        let outline = StickerOutline.points(of: image)
+        XCTAssertEqual(outline.first?.x ?? 0, 0.4, accuracy: 0.02)
+        let wide = AvatarPlace(x: 0, y: 1.2 * 1.5 / 2 - 0.62, width: 1.2)
+        XCTAssertTrue(wide.popsOut(size))
+        XCTAssertFalse(wide.popsOut(size, outline: outline))
+        let fitted = wide.fittingSides(size, outline: outline)
+        XCTAssertTrue(fitted.popsOut(size, outline: outline))
+        XCTAssertGreaterThan(fitted.width, 0.95)
+        XCTAssertEqual(fitted.y - fitted.width * 1.5 / 2, -0.62, accuracy: 0.001)
+    }
+
     func testAPhotoCentersTheFace() {
         let image = CGSize(width: 1000, height: 1000)
         let place = AvatarPlace.framing(face: CGRect(x: 0.4, y: 0.4, width: 0.1, height: 0.1), body: nil, in: image, sticker: false)

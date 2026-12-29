@@ -301,7 +301,8 @@ struct ShotReviewView: View {
     @State private var deleted: [CompletedShot] = []
     @State private var beforeDelete: UUID?
     @State private var phaseError: String?
-    @State private var preview: ReviewPreview?
+    @State private var showingReference = false
+    @State private var sharing = false
     @State private var peeling: CompletedShot?
     @State private var pulled: PulledSticker?
     @State private var paging = false
@@ -312,14 +313,12 @@ struct ShotReviewView: View {
     @State private var dragSelects: Bool?
     @State private var frames = ScreenFrames()
     @State private var flight: TakeFlight?
+    /// Everything under the photo. Only grows, so the photo holds still while the line under it changes.
+    @State private var footer: CGFloat = 264
 
     private enum ReviewSurface { case take, grid }
     /// Photos stay plain until someone asks to peel one.
     private enum Lift { case preparing, ready, failed }
-    private enum ReviewPreview: String, Identifiable {
-        case reference, share
-        var id: Self { self }
-    }
 
     init(shotID: UUID, fromCamera: Bool, onShoot: @escaping (PoseChoice) -> Void,
          onShow: @escaping (UUID) -> Void = { _ in }, onClose: @escaping () -> Void) {
@@ -371,22 +370,13 @@ struct ShotReviewView: View {
         .onChange(of: currentPose?.best.id) { _, cover in if let cover { onShow(cover) } }
         .onChange(of: active) { lift = nil }
         .onDisappear { if !deleted.isEmpty { store.finishDeletion() } }
-        .sheet(item: $preview) { mode in
-            if let shot = currentShot {
-                if mode == .reference, let image = store.reference(for: shot) {
-                    NavigationStack {
-                        Image(uiImage: image).resizable().scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Color.poserPage)
-                            .navigationTitle("Pose reference")
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { preview = nil } } }
-                            .accessibilityLabel("Pose reference photo")
-                    }
-                } else if let photo = store.photo(for: shot) {
-                    ShotSharePreview(photo: photo, url: store.photoURL(for: shot), exportURL: store.exportURL(for: shot))
-                }
+        .sheet(isPresented: $sharing) {
+            if let shot = currentShot, let photo = store.photo(for: shot) {
+                ShotSharePreview(photo: photo, url: store.photoURL(for: shot), exportURL: store.exportURL(for: shot))
             }
+        }
+        .fullScreenCover(isPresented: $showingReference) {
+            if let shot = currentShot, let image = store.reference(for: shot) { PoseReferenceView(image: image) }
         }
         .fullScreenCover(item: $peeling) { shot in
             PeelView(shot: shot)
@@ -429,7 +419,7 @@ struct ShotReviewView: View {
             ScrollView {
                 VStack(spacing: 0) {
                     takePhoto(shot, pose: pose, top: insets.top, screen: CGSize(width: geometry.size.width, height: full))
-                        .frame(height: max(245, full - 264))
+                        .frame(height: photoHeight(full))
                         .zIndex(1)
                     VStack(spacing: 14) {
                         let title = switch lift {
@@ -458,13 +448,14 @@ struct ShotReviewView: View {
                                 .sensoryFeedback(.impact(weight: .light), trigger: shot.isBest) { _, now in now == true }
                                 .accessibilityLabel(shot.isBest == true ? "Undo best take" : "Pick as best")
                             }
-                            ReviewCircle("Share take", symbol: "share", size: 54) { preview = .share }
+                            ReviewCircle("Share take", symbol: "share", size: 54) { sharing = true }
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
                     }
                     .padding(.top, 18)
                     .padding(.bottom, 34)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footer = max(footer, $0.rounded(.down)) }
                     .animation(reduceMotion ? .poserFade : .poserRise, value: shot.id)
                 }
             }
@@ -475,13 +466,15 @@ struct ShotReviewView: View {
         .sensoryFeedback(.selection, trigger: active)
     }
 
+    private func photoHeight(_ screen: CGFloat) -> CGFloat { max(245, screen - footer) }
+
     private func takePhoto(_ shot: CompletedShot, pose: ShotPose, top: CGFloat, screen: CGSize) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 10) {
                 ForEach(dayShots) { take in
                     TakePage(shot: take, isSticker: lift == .ready && take.id == shot.id)
                         .containerRelativeFrame([.horizontal, .vertical])
-                        .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                        .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                         .contentShape(Rectangle())
                         .onTapGesture { withAnimation(.poserFade) { plain.toggle() } }
                         .onLongPressGesture { if lift == nil { toggleLift() } }
@@ -502,7 +495,7 @@ struct ShotReviewView: View {
         .onScrollPhaseChange { _, phase in withAnimation(.easeOut(duration: 0.12)) { paging = phase != .idle } }
         .overlay(alignment: .topLeading) {
             if lift != nil, lift != .failed, !paging, flight == nil, pulled == nil {
-                PeelCorner(shot: shot, url: store.photoURL(for: shot), size: screen, photoHeight: max(245, screen.height - 264), top: top) { ready in
+                PeelCorner(shot: shot, url: store.photoURL(for: shot), size: screen, photoHeight: photoHeight(screen.height), top: top) { ready in
                     withAnimation(.poserFade) { lift = ready ? .ready : .failed }
                 } onPulled: { sticker in
                     withoutSlide { pulled = sticker }
@@ -520,7 +513,7 @@ struct ShotReviewView: View {
                 }
                 Spacer()
                 if let reference = store.referenceThumbnail(for: shot) {
-                    Button { preview = .reference } label: {
+                    Button { showingReference = true } label: {
                         StickerView(image: reference, asset: ReferenceCatalog.asset(id: pose.id))
                             .frame(width: 84, height: 112)
                             .rotationEffect(.degrees(4))
@@ -585,7 +578,8 @@ struct ShotReviewView: View {
                 }
             }
             if poses.isEmpty {
-                ContentUnavailableView(deleted.isEmpty ? "Shot unavailable" : "No takes left", systemImage: "photo.on.rectangle")
+                Text(deleted.isEmpty ? "Shot unavailable" : "No takes left").font(.poser(22, .semibold))
+                    .accessibilityAddTraits(.isHeader)
                     .frame(maxHeight: .infinity)
             } else {
                 ScrollViewReader { reader in
@@ -628,9 +622,8 @@ struct ShotReviewView: View {
                 Text(takeLabel(pose.takes.count)).font(.poser(17, .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !selecting {
-                    Button("Shoot again") { shootAgain(pose.best) }
-                        .font(.poser(15, .semibold)).foregroundStyle(Color.poserLink)
-                        .buttonStyle(.poser)
+                    TextAction("Shoot again", size: 15) { shootAgain(pose.best) }
+                        .padding(.vertical, -6)
                 }
             }
             .frame(minHeight: 32)
@@ -659,7 +652,7 @@ struct ShotReviewView: View {
                             .background(.white, in: Capsule()).padding(8)
                     }
                 }
-                .overlay(alignment: .topTrailing) { if picked { pickedMark.padding(8) } }
+                .overlay(alignment: .topTrailing) { if picked { PickedMark().padding(8) } }
                 .clipShape(shape)
                 .overlay { if picked { shape.strokeBorder(Color.poserLink, lineWidth: 4) } }
                 .contentShape(Rectangle())
@@ -676,13 +669,6 @@ struct ShotReviewView: View {
                 Color.clear.preference(key: TakeTileFrames.self, value: [shot.id: geometry.frame(in: .named("takeGrid"))])
             }
         }
-    }
-
-    private var pickedMark: some View {
-        Icon(name: "check", size: 15).foregroundStyle(.white)
-            .frame(width: 24, height: 24)
-            .background(Color.poserBlue, in: Circle())
-            .background(Circle().fill(.white).padding(-2))
     }
 
     private var dragToSelect: some Gesture {
@@ -713,9 +699,7 @@ struct ShotReviewView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if trailingEnabled {
-                Button(trailing, action: action).font(.poser(17, .semibold))
-                    .lineLimit(1).minimumScaleFactor(0.4)
-                    .foregroundStyle(Color.poserLink).frame(minWidth: 44, minHeight: 44)
+                TextAction(trailing, action: action).lineLimit(1).minimumScaleFactor(0.4)
             }
         }
         .padding(.leading, 16)
@@ -730,7 +714,7 @@ struct ShotReviewView: View {
                 if let image = store.photoThumbnail(for: shot) { CroppedShot(image: image) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(alignment: .topTrailing) { if shot.isBest == true { pickedMark.padding(6) } }
+            .overlay(alignment: .topTrailing) { if shot.isBest == true { PickedMark().padding(6) } }
             .overlay {
                 // Always there, because a view being removed keeps its old size while the photo shrinks.
                 RoundedRectangle(cornerRadius: selected ? 14.5 : 10)
@@ -750,17 +734,15 @@ struct ShotReviewView: View {
 
     private var undoBar: some View {
         HStack {
-            Text("\(takeLabel(deleted.count)) deleted").font(.poser(16, .medium))
+            Text("\(takeLabel(deleted.count)) deleted").font(.poser(15, .medium))
             Spacer(minLength: 8)
-            Button("Undo") {
+            TextAction("Undo", size: 15, color: .white) {
                 withAnimation(reduceMotion ? .poserFade : .poserRise) { perform {
                     try store.undoDeletion()
                     active = beforeDelete
                     deleted = []
                 } }
             }
-            .font(.poser(16, .semibold))
-            .frame(minWidth: 44, minHeight: 44)
         }
         .padding(.leading, 22)
         .padding(.trailing, 14)
@@ -861,7 +843,7 @@ private struct TakeFlightPhoto: View, Animatable {
         Image(uiImage: flight.photo).resizable().scaledToFill()
             .frame(width: start.width + (end.width - start.width) * progress,
                    height: start.height + (end.height - start.height) * progress)
-            .clipShape(.rect(bottomLeadingRadius: 32 * progress, bottomTrailingRadius: 32 * progress))
+            .clipShape(.rect(bottomLeadingRadius: 30 * progress, bottomTrailingRadius: 30 * progress))
             .position(x: start.midX + (end.midX - start.midX) * progress - origin.x,
                       y: start.midY + (end.midY - start.midY) * progress - origin.y)
     }
@@ -1000,15 +982,79 @@ struct FilledActionLabel: View {
     let title: String
     var quiet = false
     var fill = Color.poserBlue
-    var height: CGFloat = 54
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Text(title).font(.poser(17, .semibold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: height)
+            .frame(maxWidth: .infinity, minHeight: 54)
             .foregroundStyle(quiet ? Color.poserInk : .white)
             .background(quiet ? Color.poserTile : fill, in: Capsule())
+            .opacity(isEnabled ? 1 : 0.55)
+    }
+}
+
+struct TextAction: View {
+    let title: String
+    var size: CGFloat
+    var color: Color
+    var wide: Bool
+    let action: () -> Void
+
+    init(_ title: String, size: CGFloat = 17, color: Color = .poserLink, wide: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.size = size
+        self.color = color
+        self.wide = wide
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) { TextActionLabel(title: title, size: size, color: color, wide: wide) }
+            .buttonStyle(.poser)
+    }
+}
+
+struct TextActionLabel: View {
+    let title: String
+    var size: CGFloat = 17
+    var color = Color.poserLink
+    var wide = false
+
+    var body: some View {
+        Text(title).font(.poser(size, .semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(color)
+            .frame(minWidth: 44, maxWidth: wide ? .infinity : nil, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+struct PickedMark: View {
+    var body: some View {
+        Icon(name: "check", size: 16).foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(Color.poserBlue, in: Circle())
+            .background(Circle().fill(.white).padding(-2))
+            .accessibilityHidden(true)
+    }
+}
+
+struct PoseReferenceView: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Image(uiImage: image).resizable().scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Pose reference photo")
+            .safeAreaInset(edge: .top, alignment: .leading, spacing: 12) {
+                ReviewCircle("Close pose reference", symbol: "close") { dismiss() }
+                    .padding(.leading, 16)
+                    .padding(.top, 9)
+            }
+            .background(Color.poserPage.ignoresSafeArea())
     }
 }
 
@@ -1045,7 +1091,7 @@ struct ShotSharePreview: View {
                 HStack(spacing: 14) {
                     CroppedShot(image: photo)
                         .frame(width: 150, height: 224)
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
                         .frame(maxWidth: .infinity)
                     if let sticker {
                         StickerArt(image: sticker).scaledToFit()
@@ -1062,11 +1108,11 @@ struct ShotSharePreview: View {
                     let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
                     layout {
                         ShareLink(item: SharePhoto(data: photoData), preview: SharePreview("Photo", image: Image(uiImage: photo))) {
-                            FilledActionLabel(title: "Share photo", height: 50)
+                            FilledActionLabel(title: "Share photo")
                         }
                         .buttonStyle(.poser)
                         if let sticker, let stickerData {
-                            ShareImageButton(title: "Share sticker", data: stickerData, image: sticker, height: 50)
+                            ShareImageButton(title: "Share sticker", data: stickerData, image: sticker)
                         }
                     }
                 }
@@ -1081,7 +1127,7 @@ struct ShotSharePreview: View {
         .foregroundStyle(Color.poserInk)
         .presentationBackground(Color.poserSheet)
         .presentationCornerRadius(36)
-        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(436)])
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(440)])
         .presentationDragIndicator(.visible)
         .task {
             let file = exportURL
@@ -1098,11 +1144,10 @@ struct ShareImageButton: View {
     let title: String
     let data: Data
     let image: UIImage
-    var height: CGFloat = 54
 
     var body: some View {
         ShareLink(item: ShareImage(data: data), preview: SharePreview(title, image: Image(uiImage: image))) {
-            FilledActionLabel(title: title, height: height)
+            FilledActionLabel(title: title)
         }
         .buttonStyle(.poser)
     }
@@ -1309,19 +1354,19 @@ private struct StickerSheetPreview: View {
                     Image(uiImage: sheet).resizable().scaledToFit()
                         .frame(width: 200)
                         .frame(minHeight: 500, alignment: .top)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 18))
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .background(.white, in: RoundedRectangle(cornerRadius: 20))
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
                         .accessibilityLabel("Complete sticker sheet preview")
                 }
                 .scrollIndicators(.hidden)
                 .frame(width: 200)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .clipShape(RoundedRectangle(cornerRadius: 20))
                 .shadow(color: .black.opacity(0.18), radius: 11, y: 4)
                 ShareImageButton(title: "Share", data: data, image: sheet)
             } else if loaded {
-                ContentUnavailableView("No pictures to share", systemImage: "photo.on.rectangle")
+                Text("No pictures to share").font(.poser(22, .semibold)).frame(maxHeight: .infinity)
             } else {
-                ProgressView("Preparing your sticker sheet").frame(maxHeight: .infinity)
+                ProgressView("Preparing your sticker sheet").font(.poser(17)).frame(maxHeight: .infinity)
             }
         }
         .padding(.horizontal, 20)
@@ -1427,7 +1472,7 @@ private struct PoserSettings: View {
                             SettingsLink(account.username.map { "@\($0)" } ?? account.email ?? account.method.title)
                         }
                         Button { leaving = true } label: {
-                            SettingsRow { Text("Sign out"); Spacer() }
+                            SettingsRow { Text("Log out"); Spacer() }
                         }
                     } else {
                         Button { joining = true } label: { SettingsLink("Make an account or log in") }
@@ -1493,13 +1538,13 @@ private struct PoserSettings: View {
             }
         }
         .fullScreenCover(isPresented: $joining) { AccountCover() }
-        .alert("Sign out?", isPresented: $leaving) {
+        .alert("Log out?", isPresented: $leaving) {
             Button("Cancel", role: .cancel) {}
-            Button("Sign out", action: signOut)
+            Button("Log out", action: signOut)
         } message: {
             Text("Your shots, saved poses and stickers stay on this phone.")
         }
-        .alert("Couldn’t sign out", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+        .alert("Couldn’t log out", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") { problem = nil }
         } message: {
             Text(problem ?? "")
@@ -1563,7 +1608,7 @@ struct SettingsPage<Content: View>: View {
             .buttonStyle(.poser)
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
-            .frame(maxWidth: 650)
+            .frame(maxWidth: 650, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .font(.poser(17, .medium))
@@ -1616,16 +1661,8 @@ private struct SettingsText: View {
     let text: String
 
     var body: some View {
-        ScrollView {
-            Text(text).font(.poser(17)).foregroundStyle(Color.poserInk)
-                .frame(maxWidth: 580, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+        SettingsPage(title: title) {
+            Text(text).font(.poser(17)).lineSpacing(3).padding(.top, 14)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.poserPage)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarHidden(false)
     }
 }

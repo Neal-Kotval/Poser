@@ -348,6 +348,7 @@ struct PulledSticker: Identifiable {
     let stage: PeelStage
     let sticker: Sticker
     let photo: UIImage?
+    let photoHeight: CGFloat
     var id: UUID { shot.id }
 }
 
@@ -376,7 +377,7 @@ struct PeelCorner: View {
                 if bare {
                     PeelBed(sticker: sticker, frame: frame)
                         .frame(width: frame.width, height: frame.height)
-                        .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                        .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                         .allowsHitTesting(false)
                         .transition(.identity)
                 }
@@ -402,7 +403,7 @@ struct PeelCorner: View {
             // A cancelled drag never ends on its own, so the sticker would hang in the air.
             if !touching, let drag = stage.peel?.drag { stage.peel?.letGo(predicted: drag) }
         }
-        .task(id: size) {
+        .task(id: [size.width, size.height, photoHeight]) {
             // Coming from the camera, the first layout has no size yet and would clip the sticker away.
             guard size.width > 0 else { return }
             let made = await stage.load(url, in: frame, top: top)
@@ -445,13 +446,14 @@ struct PeelCorner: View {
 
     private func handOver(_ sticker: Sticker) {
         pulled = true
-        onPulled(PulledSticker(shot: shot, stage: stage, sticker: sticker, photo: photo))
+        onPulled(PulledSticker(shot: shot, stage: stage, sticker: sticker, photo: photo, photoHeight: photoHeight))
     }
 }
 
 struct PeelView: View {
     let shot: CompletedShot
     private let alreadyPulled: Bool
+    private let pulledHeight: CGFloat?
     @EnvironmentObject private var store: ShootStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
@@ -468,6 +470,7 @@ struct PeelView: View {
     init(shot: CompletedShot) {
         self.shot = shot
         alreadyPulled = false
+        pulledHeight = nil
         _stage = State(initialValue: PeelStage())
         _shown = State(initialValue: false)
     }
@@ -475,6 +478,7 @@ struct PeelView: View {
     init(_ pulled: PulledSticker) {
         shot = pulled.shot
         alreadyPulled = true
+        pulledHeight = pulled.photoHeight
         _stage = State(initialValue: pulled.stage)
         _photo = State(initialValue: pulled.photo)
         _sticker = State(initialValue: pulled.sticker)
@@ -485,7 +489,7 @@ struct PeelView: View {
         GeometryReader { geometry in
             let insets = geometry.safeAreaInsets
             let full = CGSize(width: geometry.size.width, height: geometry.size.height + insets.top + insets.bottom)
-            let frame = CGRect(x: 0, y: 0, width: full.width, height: max(245, full.height - 264))
+            let frame = CGRect(x: 0, y: 0, width: full.width, height: pulledHeight ?? max(245, full.height - 264))
             ZStack(alignment: .top) {
                 Color.poserPage
                 page
@@ -554,7 +558,7 @@ struct PeelView: View {
             }
         }
         .frame(width: frame.width, height: frame.height)
-        .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+        .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 10)
             .onChanged { stage.peel?.drag = SIMD2(Float($0.translation.width), Float($0.translation.height)) }

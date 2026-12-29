@@ -90,11 +90,26 @@ struct AvatarPlace: Codable, Equatable {
         return kept
     }
 
-    /// A head may rise out of the circle, but not so far that it has to be cut off flat.
-    func popsOut(_ image: CGSize) -> Bool {
+    /// A head may rise out of the circle, but not so far that it has to be cut off flat, and neither may an arm at the side.
+    func popsOut(_ image: CGSize, outline: [CGPoint] = []) -> Bool {
         let turn = angle * .pi / 180
         let height = width * Self.tall(image) * abs(cos(turn)) + width * abs(sin(turn))
-        return y - height / 2 >= -0.5 - ProfileAvatar.pop
+        guard y - height / 2 >= -0.5 - ProfileAvatar.pop else { return false }
+        return outline.allSatisfy { point in
+            let spot = CGPoint(x: (point.x - 0.5) * width, y: (point.y - 0.5) * width * Self.tall(image)).applying(CGAffineTransform(rotationAngle: turn))
+            return spot.y + y > 0 || abs(spot.x + x) <= 0.505
+        }
+    }
+
+    /// Makes a wide pose small enough that its arms stay inside, with the head still at the top. One that would end up tiny stays as it was.
+    func fittingSides(_ image: CGSize, outline: [CGPoint]) -> AvatarPlace {
+        let head = y - width * Self.tall(image) / 2
+        for step in 0...12 {
+            let scale = 1 - CGFloat(step) * 0.03
+            let smaller = AvatarPlace(x: x * scale, y: head + width * scale * Self.tall(image) / 2, width: width * scale, angle: angle)
+            if smaller.popsOut(image, outline: outline) { return smaller }
+        }
+        return self
     }
 
     private static func tall(_ image: CGSize) -> CGFloat { image.height / max(image.width, 1) }
@@ -117,7 +132,7 @@ struct AvatarPlace: Codable, Equatable {
             image.draw(in: CGRect(origin: .zero, size: small))
         }
         guard let picture = flat.cgImage else { return filling(size, sticker: sticker) }
-        return await VisionLine.run {
+        let place = await VisionLine.run {
             let faces = VNDetectFaceRectanglesRequest()
             let bodies = VNDetectHumanRectanglesRequest()
             let handler = VNImageRequestHandler(cgImage: picture)
@@ -128,6 +143,37 @@ struct AvatarPlace: Codable, Equatable {
             }
             return framing(face: largest(faces.results), body: largest(bodies.results), in: size, sticker: sticker)
         }
+        return sticker ? place.fittingSides(size, outline: StickerOutline.points(of: image)) : place
+    }
+}
+
+/// The left and right end of the person in every row, as shares of the picture.
+enum StickerOutline {
+    private final class Entry {
+        let points: [CGPoint]
+        init(_ points: [CGPoint]) { self.points = points }
+    }
+
+    private static let cache = NSCache<UIImage, Entry>()
+
+    static func points(of image: UIImage) -> [CGPoint] {
+        if let entry = cache.object(forKey: image) { return entry.points }
+        let side = 64
+        var alpha = [UInt8](repeating: 0, count: side * side)
+        guard let picture = image.cgImage,
+              let context = CGContext(data: &alpha, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return [] }
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var points: [CGPoint] = []
+        for row in 0..<side {
+            let filled = (0..<side).filter { alpha[row * side + $0] > 127 }
+            guard let first = filled.first, let last = filled.last else { continue }
+            let y = (CGFloat(row) + 0.5) / CGFloat(side)
+            points.append(CGPoint(x: CGFloat(first) / CGFloat(side), y: y))
+            points.append(CGPoint(x: CGFloat(last + 1) / CGFloat(side), y: y))
+        }
+        cache.setObject(Entry(points), forKey: image)
+        return points
     }
 }
 
@@ -163,7 +209,7 @@ struct ProfileAvatar: View {
             }
             .overlay(alignment: .bottom) {
                 if let image, sticker {
-                    let pops = spot(image).popsOut(image.size)
+                    let pops = spot(image).popsOut(image.size, outline: StickerOutline.points(of: image))
                     let top = pops ? 0 : size / 2
                     let height = size * (pops ? 1 + Self.pop : 1)
                     picture(image)
@@ -352,9 +398,9 @@ struct ProfileEditor: View {
             ForEach([true, false], id: \.self) { kind in
                 Button { choose(choice, asSticker: kind) } label: {
                     Text(kind ? "Sticker" : "Photo").font(.poser(15, .semibold))
-                        .foregroundStyle(sticker == kind ? Color.poserPage : .poserInk)
+                        .foregroundStyle(sticker == kind ? .white : Color.poserInk)
                         .padding(.horizontal, 16).frame(minHeight: 34)
-                        .background(sticker == kind ? Color.poserInk : .poserTile, in: Capsule())
+                        .background(sticker == kind ? Color.poserBlue : .poserTile, in: Capsule())
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }

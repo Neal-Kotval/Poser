@@ -438,7 +438,7 @@ struct HandoverView: View {
                     Image(uiImage: pose.image).resizable().interpolation(.high).scaledToFill()
                         .accessibilityHidden(true)
                 }
-                .clipShape(.rect(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
             Text("Hand your phone to\nwhoever is shooting")
                 .font(.poser(22, .semibold))
                 .tracking(-0.4)
@@ -447,15 +447,7 @@ struct HandoverView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 20)
                 .accessibilityAddTraits(.isHeader)
-            Button(action: leave) {
-                Text("Ready")
-                    .font(.poser(17, .semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 60)
-                    .background(Color.poserBlue, in: Capsule())
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.poser)
+            FilledAction("Ready", action: leave)
             .padding(.horizontal, 20)
             .padding(.top, 8)
             .padding(.bottom, 4 + insets.bottom)
@@ -535,8 +527,8 @@ struct ShotDrop: View {
             let rect = landed ? to : from
             Image(uiImage: photo).resizable().scaledToFill()
                 .frame(width: rect.width, height: rect.height)
-                .clipShape(.rect(cornerRadius: landed ? 7 : 32))
-                .overlay { RoundedRectangle(cornerRadius: landed ? 7 : 32).strokeBorder(.white, lineWidth: landed ? 4 : 0) }
+                .clipShape(.rect(cornerRadius: landed ? 7 : 30))
+                .overlay { RoundedRectangle(cornerRadius: landed ? 7 : 30).strokeBorder(.white, lineWidth: landed ? 4 : 0) }
                 .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
                 .rotationEffect(.degrees(landed ? -1 : 0))
                 .position(x: rect.midX - origin.x, y: rect.midY - origin.y)

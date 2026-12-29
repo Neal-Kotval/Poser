@@ -153,6 +153,7 @@ struct HomeView: View {
     @State private var landed = false
     @State private var crowdShown = false
     @State private var welcomeShown = false
+    @State private var welcomeText: CGFloat = 120
     @State private var perch = Perch()
     @State private var stepShown = false
     @State private var pickedPoses: [String] = []
@@ -376,7 +377,7 @@ struct HomeView: View {
             }
             tabButton("Shots", icon: "shots", selected: destination == .shots) {
                 searchFocused = false
-                if notice?.actionTitle == "Undo" { notice = nil }
+                notice = nil
                 withAnimation(reduceMotion ? .poserFade : .poserRise) { destination = .shots }
             }
         }
@@ -430,10 +431,10 @@ struct HomeView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isSaved, !searching, !inspiration.pending.isEmpty {
+            if isSaved, !searching, notice == nil, !inspiration.pending.isEmpty {
                 pendingBar
             } else if !searching, let pose = retainedReference(retainedPose) {
-                secondary("Try the pose you picked") { begin(Launch(pose: pose)) }
+                TextAction("Try the pose you picked", wide: true) { begin(Launch(pose: pose)) }
                     .background(Color.poserPage)
             }
         }
@@ -514,6 +515,7 @@ struct HomeView: View {
                         Button {
                             guard !selected else { return }
                             poseAnchor = nil
+                            dropLink()
                             withAnimation(reduceMotion ? .poserFade : .poserRise) { placeID = place.id }
                         } label: {
                             Text(place.title)
@@ -578,16 +580,13 @@ struct HomeView: View {
                 VStack(spacing: 9) {
                     Text("No saved poses yet").font(.poser(22, .semibold))
                         .accessibilityAddTraits(.isHeader)
-                    Text("Press and hold a pose to save it,\nor add one of your photos.")
+                    Text("Tap the bookmark on a pose to save it,\nor add one of your photos.")
                         .font(.poser(17)).foregroundStyle(Color.poserSecondary)
                         .multilineTextAlignment(.center)
-                    Button("Browse poses") {
+                    TextAction("Browse poses") {
                         poseAnchor = nil
                         placeID = favoritePlaces.first ?? "cafe"
                     }
-                    .font(.poser(17, .semibold))
-                    .foregroundStyle(Color.poserLink)
-                    .frame(minHeight: 44)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(32)
@@ -603,7 +602,9 @@ struct HomeView: View {
                     .font(.poser(15, .medium))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
+                    .foregroundStyle(.white)
+                    .tint(.white)
+                    .background(Color.poserToast, in: Capsule())
             }
         }
     }
@@ -693,6 +694,7 @@ struct HomeView: View {
                             .opacity(hold.id == tile.id ? 0 : 1)
                             .matchedTransitionSource(id: tile.id, in: cameraTransition) { $0.clipShape(RoundedRectangle(cornerRadius: 20)) }
                     }
+                    .overlay(alignment: .topTrailing) { bookmark(tile).opacity(hold.id == tile.id ? 0 : 1) }
                     .scrollTransition(.interactive) { [reduceMotion] card, phase in
                         card.scaleEffect(phase == .bottomTrailing && !reduceMotion ? 0.94 : 1)
                     }
@@ -701,6 +703,22 @@ struct HomeView: View {
                     }
                 }
             }
+    }
+
+    private func bookmark(_ tile: PoseTile) -> some View {
+        let saved = isSaved(tile)
+        return Button { toggleSaved(tile) } label: {
+            Icon(name: saved ? "bookmark-on" : "bookmark", size: 18)
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.black.opacity(0.5), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.poser)
+        .sensoryFeedback(.selection, trigger: saved)
+        .accessibilityLabel(saved ? "Remove \(tile.title) from Saved" : "Save \(tile.title)")
+        .padding(3)
     }
 
     private func isSaved(_ tile: PoseTile) -> Bool {
@@ -737,26 +755,21 @@ struct HomeView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .frame(width: 36, height: 36)
+                    .clipShape(Circle())
                     .accessibilityHidden(true)
             }
             Text(count == 1 ? "1 photo needs a look" : "\(count) photos need a look")
-                .font(.poser(16, .medium))
+                .font(.poser(15, .medium))
             Spacer(minLength: 4)
-            Button("Review") {
-                openNextReview()
-            }
-            .font(.poser(16, .semibold))
-            .foregroundStyle(Color.poserLink)
-            .frame(minWidth: 44, minHeight: 44)
-            .disabled(importBusy)
+            TextAction("Review", size: 15, color: .white, action: openNextReview)
+                .disabled(importBusy)
         }
         .padding(.leading, 8)
-        .padding(.trailing, 18)
-        .frame(minHeight: 60)
-        .background(Color.poserSheet, in: RoundedRectangle(cornerRadius: 20))
-        .shadow(color: .black.opacity(0.22), radius: 11, y: 6)
+        .padding(.trailing, 14)
+        .frame(minHeight: 52)
+        .foregroundStyle(.white)
+        .background(Color.poserToast, in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
     }
@@ -765,12 +778,10 @@ struct HomeView: View {
         HStack {
             Text(item.title).font(.poser(15, .medium))
             Spacer(minLength: 12)
-            Button(item.actionTitle) {
+            TextAction(item.actionTitle, size: 15, color: .white) {
                 notice = nil
                 do { try item.action() } catch { self.error = error.localizedDescription }
             }
-            .font(.poser(15, .semibold))
-            .frame(minWidth: 44, minHeight: 44)
         }
         .padding(.leading, 22)
         .padding(.trailing, 14)
@@ -794,7 +805,13 @@ struct HomeView: View {
             .matchedGeometryEffect(id: reduceMotion ? "searchShape-\(searching)" : "searchShape", in: searchMorph)
     }
 
+    /// "View" is about the page it showed up on. "Undo" stays, because losing it can't be taken back.
+    private func dropLink() {
+        if notice?.actionTitle == "View" { notice = nil }
+    }
+
     private func openSearch() {
+        dropLink()
         // Decoding these on the tap itself would hold up the results.
         Task.detached(priority: .utility) {
             for asset in ReferenceSearch.poseCategories.flatMap({ $0.references.prefix(6) }) { _ = asset.sticker }
@@ -834,7 +851,7 @@ struct HomeView: View {
                         query = ""
                         searchAnchor = nil
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
+                        Icon(name: "close", size: 18)
                             .foregroundStyle(Color.poserSecondary)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -850,11 +867,7 @@ struct HomeView: View {
             .contentShape(Capsule())
             .onTapGesture { searchFocused = true }
             .animation(.poserFade, value: query.isEmpty)
-            Button("Cancel", action: closeSearch)
-                .font(.poser(17, .semibold))
-                .foregroundStyle(Color.poserLink)
-                .frame(minWidth: 44, minHeight: 44)
-                .buttonStyle(.poser)
+            TextAction("Cancel", action: closeSearch)
         }
         .padding(.horizontal, 20)
         .padding(.top, 20)
@@ -906,10 +919,7 @@ struct HomeView: View {
                 HStack {
                     Text("Recent").font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("Clear") { recentData = Data() }
-                        .font(.poser(15))
-                        .foregroundStyle(Color.poserSecondary)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    TextAction("Clear", size: 15, color: .poserSecondary) { recentData = Data() }
                         .accessibilityLabel("Clear recent searches")
                 }
                 VStack(spacing: 0) {
@@ -939,7 +949,7 @@ struct HomeView: View {
                             Image("pose-" + category.title.lowercased().replacingOccurrences(of: " ", with: "-"))
                                 .resizable().interpolation(.high).scaledToFit()
                                 .background(Color.poserTile)
-                                .clipShape(RoundedRectangle(cornerRadius: 18))
+                                .clipShape(RoundedRectangle(cornerRadius: 20))
                                 .accessibilityHidden(true)
                             Text(category.title)
                                 .font(.poser(15, .medium))
@@ -980,34 +990,6 @@ struct HomeView: View {
             .contentShape(Circle())
     }
 
-    private func actionLabel(_ title: String, quiet: Bool = false) -> some View {
-        Text(title)
-            .font(.poser(17, .semibold))
-            .multilineTextAlignment(.center)
-            .foregroundStyle(quiet ? Color.poserInk : Color.white)
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 3)
-            .background(quiet ? Color.poserTile : Color.poserBlue, in: Capsule())
-            .contentShape(Capsule())
-    }
-
-    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { actionLabel(title) }.buttonStyle(.poser)
-    }
-
-    private func secondary(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.poser(17, .semibold))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(Color.poserLink)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.poser)
-    }
-
     private func heading(_ title: String, size: CGFloat = 34) -> some View {
         Text(title)
             .font(.poser(size, .bold))
@@ -1018,37 +1000,38 @@ struct HomeView: View {
     private var welcome: some View {
         GeometryReader { geometry in
             let top = geometry.safeAreaInsets.top
-            let scale = min(geometry.size.width / 390, (geometry.size.height + top) / 752)
+            let scale = min(geometry.size.width / 390, max(0.45, (geometry.size.height + top - welcomeText) / 632))
             ScrollView {
                 VStack(spacing: 10) {
                     welcomeCollage(scale: scale)
                         .frame(maxWidth: .infinity)
-                    heading("Copy a pose you like")
-                        .rises(welcomeShown)
-                    Text("Pick a pose, then hand your phone\nto a friend. Poser guides them.")
-                        .font(.poser(17))
-                        .lineSpacing(3)
-                        .foregroundStyle(Color.poserSecondary)
-                        .padding(.horizontal, 20)
-                        .rises(welcomeShown)
+                    VStack(spacing: 10) {
+                        heading("Copy a pose you like")
+                        Text("Pick a pose, then hand your phone\(textSize.isAccessibilitySize ? " " : "\n")to a friend. Poser guides them.")
+                            .font(.poser(17))
+                            .lineSpacing(3)
+                            .foregroundStyle(Color.poserSecondary)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 4)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height + 10 } action: { welcomeText = $0 }
+                    .rises(welcomeShown)
                 }
                 .multilineTextAlignment(.center)
-                .padding(.bottom, 16)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollEdgeEffectHidden(true, for: .top)
             .ignoresSafeArea(edges: .top)
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 4) {
-                primary("Get started") { leaveWelcome(to: .places) }
+                FilledAction("Get started") { leaveWelcome(to: .places) }
                 if accounts.offered, accounts.account == nil {
-                    secondary("I have an account") { leaveWelcome(to: .login) }
+                    TextAction("I have an account", wide: true) { leaveWelcome(to: .login) }
                 }
             }
                 .rises(welcomeShown)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 4)
-                .background(Color.poserPage)
+                .modifier(StickerBar())
         }
         .task(id: scenePhase == .active) { if scenePhase == .active { await enterWelcome() } }
     }
@@ -1149,10 +1132,7 @@ struct HomeView: View {
             HStack(alignment: .firstTextBaseline) {
                 heading(title)
                 Spacer()
-                Button("Skip", action: skip)
-                    .font(.poser(17, .semibold))
-                    .foregroundStyle(Color.poserLink)
-                    .frame(minWidth: 44, minHeight: 44)
+                TextAction("Skip", action: skip)
             }
             Text(text)
                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
@@ -1162,24 +1142,17 @@ struct HomeView: View {
     }
 
     private func introButton(_ title: String, shown: Bool, action: @escaping () -> Void) -> some View {
-        primary(title, action: action)
+        FilledAction(title, action: action)
             .rises(shown)
             .allowsHitTesting(shown)
             .accessibilityHidden(!shown)
             .animation(reduceMotion ? .poserFade : .poserRise, value: shown)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 4)
-            .background(Color.poserPage)
+            .modifier(StickerBar())
     }
 
     private var pickMark: some View {
-        Image(systemName: "checkmark.circle.fill")
-            .font(.system(size: 26, weight: .semibold))
-            .symbolRenderingMode(.palette)
-            .foregroundStyle(.white, Color.poserBlue)
-            .background(.white, in: Circle().inset(by: -2))
+        PickedMark()
             .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
-            .accessibilityHidden(true)
     }
 
     private var placesIntro: some View {
@@ -1429,7 +1402,7 @@ struct HomeView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            primary("Continue") {
+            FilledAction("Continue") {
                 Task {
                     _ = await AVCaptureDevice.requestAccess(for: .video)
                     proceed(next)
@@ -1438,9 +1411,7 @@ struct HomeView: View {
                     permissionShown = false
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 4)
-            .background(Color.poserPage)
+            .modifier(StickerBar())
         }
         .background(Color.poserPage.ignoresSafeArea())
     }
@@ -1805,7 +1776,7 @@ struct HomeView: View {
             return
         }
         guard let photo = inspiration.image(for: item) else {
-            let placeholder = UIImage(systemName: "photo") ?? UIImage()
+            let placeholder = UIGraphicsImageRenderer(size: CGSize(width: 3, height: 4)).image { _ in }
             review = Review(item: item, inspect: nil, photo: placeholder, quick: false)
             showingReview = true
             return
@@ -1882,7 +1853,7 @@ struct HomeView: View {
                     Button(action: closeReview) { circle("close") }
                         .buttonStyle(.poser)
                         .accessibilityLabel("Close photo review")
-                    ProgressView("Reading photo…")
+                    ProgressView("Reading photo…").font(.poser(17))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(20)
@@ -1917,18 +1888,26 @@ struct HomeView: View {
                 let top = max(geometry.safeAreaInsets.top, UIWindow.topInset)
                 let screen = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
                 let room = max(185, screen - textHeight - buttonsHeight - 68)
-                let frame = photoFrame(in: CGSize(width: geometry.size.width, height: room))
-                let height = min(room, frame.height)
+                let full = photoFrame(in: CGSize(width: geometry.size.width, height: room))
+                // A wide group photo is too short to fill the screen, so it sits in the middle as a card instead.
+                let isCard = full.height < room - 1
+                let width = isCard ? geometry.size.width - 40 : geometry.size.width
+                let above = isCard ? min(top + 67, room - 120) : 0
+                let frame = isCard ? photoFrame(in: CGSize(width: width, height: room - above)) : full
+                let height = min(room - above, frame.height)
+                let spare = room - above - height
                 ScrollView {
                     VStack(spacing: 0) {
                         photo(frame)
-                            .frame(width: geometry.size.width, height: height, alignment: .topLeading)
+                            .frame(width: width, height: height, alignment: .topLeading)
                             .background(Color.poserTile)
-                            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                            .clipShape(UnevenRoundedRectangle(topLeadingRadius: isCard ? 20 : 0, bottomLeadingRadius: isCard ? 20 : 30,
+                                                              bottomTrailingRadius: isCard ? 20 : 30, topTrailingRadius: isCard ? 20 : 0))
+                            .padding(.top, above + spare / 2)
                         message
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
                             .padding(.top, 22)
-                            .padding(.bottom, 22 + room - height)
+                            .padding(.bottom, 22 + spare / 2)
                         buttons
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
                             .padding(.bottom, 24)
@@ -1937,14 +1916,7 @@ struct HomeView: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .ignoresSafeArea(edges: .vertical)
                 .overlay(alignment: .topLeading) {
-                    Button(action: onClose) {
-                        Icon(name: "close")
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(.black.opacity(0.5), in: Circle())
-                    }
-                    .buttonStyle(.poser)
-                    .accessibilityLabel("Close photo review")
+                    ReviewCircle("Close photo review", symbol: "close", overPhoto: !isCard, action: onClose)
                     .padding(.leading, 16)
                     .padding(.top, top - geometry.safeAreaInsets.top + 9)
                 }
@@ -1975,13 +1947,7 @@ struct HomeView: View {
         private var buttons: some View {
             VStack(spacing: 10) {
                 if let person {
-                    Button { onAccept(person) } label: {
-                        Text(review.quick ? "Use this pose" : "Save this pose")
-                            .opacity(importBusy ? 0 : 1)
-                            .overlay { if importBusy { ProgressView().tint(.white).accessibilityLabel("Reading photo") } }
-                    }
-                    .buttonStyle(ReviewButtonStyle(primary: true))
-                    .disabled(importBusy)
+                    BusyAction(title: review.quick ? "Use this pose" : "Save this pose", busy: importBusy, ready: true) { onAccept(person) }
                     if review.quick {
                         replacementButton(primary: false)
                     } else {
@@ -2001,8 +1967,7 @@ struct HomeView: View {
                 } else {
                     replacementButton(primary: true)
                     if review.quick {
-                        Button("Find poses for this place", action: onScan)
-                            .buttonStyle(ReviewButtonStyle(primary: false))
+                        TextAction("Find poses for this place", wide: true, action: onScan)
                             .disabled(importBusy)
                     } else {
                         skipButton
@@ -2013,8 +1978,7 @@ struct HomeView: View {
         }
 
         private var skipButton: some View {
-            Button("Skip this one", action: onSkip)
-                .buttonStyle(ReviewButtonStyle(primary: false))
+            TextAction("Skip this one", wide: true, action: onSkip)
                 .disabled(importBusy)
         }
 
@@ -2031,7 +1995,7 @@ struct HomeView: View {
                 return review.quick ? "Choose another photo or try a place scan." : "Choose another photo, or skip this one."
             }
             if review.noModel { return "This pose is a tricky one. A clearer photo with more of their body should work." }
-            if people.isEmpty { return "We couldn’t find anyone to copy. Try a photo that shows more of the person." }
+            if people.isEmpty { return "Poser couldn’t find anyone to copy. Try a photo that shows more of the person." }
             if person?.topHalf == true {
                 return people.count > 1 ? "Only their head and arms are showing." : "You can still copy the head and arms."
             }
@@ -2061,10 +2025,15 @@ struct HomeView: View {
                     let width = found.box.width * frame.width, height = found.box.height * frame.height
                     figure(found, chosen: chosen, frame: frame)
                         .frame(width: width, height: height)
-                        .accessibilityElement()
-                        .accessibilityLabel("Person \(found.id + 1)")
-                        .accessibilityAddTraits(people.count == 1 ? [] : chosen ? [.isButton, .isSelected] : .isButton)
-                        .accessibilityAction { selected = found.id }
+                        .accessibilityHidden(true)
+                        // The picture inside can be as big as the whole photo, and VoiceOver would outline all of it.
+                        .overlay {
+                            Color.clear
+                                .accessibilityElement()
+                                .accessibilityLabel("Person \(found.id + 1)")
+                                .accessibilityAddTraits(people.count == 1 ? [] : chosen ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction { selected = found.id }
+                        }
                         .position(x: found.box.midX * frame.width, y: found.box.midY * frame.height)
                         .zIndex(chosen ? 1 : 0)
                 }
@@ -2107,41 +2076,10 @@ struct HomeView: View {
 
         private func replacementButton(primary: Bool) -> some View {
             PhotosPicker(selection: $replacement, maxSelectionCount: 1, matching: .images) {
-                ReviewButtonStyle.Label(title: "Choose another photo", primary: primary)
+                if primary { FilledActionLabel(title: "Choose another photo") } else { TextActionLabel(title: "Choose another photo", wide: true) }
             }
             .buttonStyle(.poser)
             .disabled(importBusy)
-        }
-    }
-
-    private struct ReviewButtonStyle: ButtonStyle {
-        let primary: Bool
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .modifier(Chrome(primary: primary))
-                .opacity(configuration.isPressed ? 0.78 : 1)
-        }
-
-        struct Label: View {
-            let title: String
-            let primary: Bool
-
-            var body: some View { Text(title).modifier(Chrome(primary: primary)) }
-        }
-
-        private struct Chrome: ViewModifier {
-            let primary: Bool
-
-            func body(content: Content) -> some View {
-                content
-                    .font(.poser(17, .semibold))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(primary ? .white : Color.poserLink)
-                    .frame(maxWidth: .infinity, minHeight: primary ? 54 : 44)
-                    .background(primary ? Color.poserBlue : .clear, in: Capsule())
-                    .contentShape(Capsule())
-            }
         }
     }
 }

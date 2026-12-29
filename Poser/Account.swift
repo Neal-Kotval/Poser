@@ -35,7 +35,7 @@ enum AccountError: Error, Equatable {
         case .weakPassword: "Choose a stronger password."
         case .otherMethod: "This email is already used with another way to log in. Try Apple or Google."
         case .usernameTaken: "That username is taken. Try another."
-        case .needsFreshLogin: "Sign out and log in again first, then come back here."
+        case .needsFreshLogin: "Log out and log in again first, then come back here."
         case .offline: "You’re offline. Connect to the internet and try again."
         case .tooManyTries: "Too many tries. Wait a few minutes and try again."
         case .unknown: "Something went wrong. Try again."

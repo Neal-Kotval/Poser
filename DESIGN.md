@@ -3,7 +3,7 @@
 <!-- impeccable:design-map -->
 Full: .impeccable/design-full.md (read a section when you need its detail)
 
-This is the target for the redesign. The app code still uses the old look until it is rebuilt. Mockups: `docs/redesign-mockup.png` and the other `docs/*-mockup.png` files. App icon: `docs/app-icon/`.
+The app follows this. Tokens are in `Poser/Design.swift`, and shared buttons are in `Poser/ProfileView.swift`. Mockups: `docs/redesign-mockup.png` and the other `docs/*-mockup.png` files. App icon: `docs/app-icon/`.
 
 ## Idea
 Clean app, playful cutouts. Only stickers with a white edge are playful: people cut out of photos, plus our own blue graphics, a pigeon and one object per place. Everything around them is plain white (soft black in dark mode), simple type and one family of blues. The camera is always dark.

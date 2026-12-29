@@ -20,9 +20,9 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 
 ## Operating Context
 
-- Native iOS 26+ SwiftUI app (`Poser.xcodeproj`), dark by default with a light option in Profile. The live camera is always dark.
-- Three top-level swipeable tabs in a floating bottom glass capsule: Home (inspiration feed), Camera (live viewfinder, scene scan, shoot plan & review; opens first), and Profile (completed shots, saved poses, progress).
-- Local-first on-device storage (`InspirationStore`, `ShootStore`, `UserProfileStore`, `ReferenceLikeStore`); likes on the Home feed are local bookmarks, not a social network.
+- Native iOS 26+ SwiftUI app (`Poser.xcodeproj`), follows the system look, with a light and dark choice in Settings. The live camera is always dark.
+- A plain tab bar with Poses (browse by place, search and saved poses; opens first), Scan (opens the camera to find poses for a place), and Shots (photos by day). Profile and Settings open from the picture at the top of Shots.
+- Local-first on-device storage (`InspirationStore`, `ShootStore`, `UserProfileStore`, `ReferenceLikeStore`); saved poses are local bookmarks, not a social network.
 - Simulator runs with a labeled sample preview and supports `-PoserDemoProfile` launch argument for demo data.
 
 ## Capabilities and Constraints
@@ -36,12 +36,12 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 ## Brand Commitments
 
 - Name: **Poser**
-- Visual language: Clean white interface, Instrument Sans, one family of blues, and stickers with a white edge as the only decoration: people cut out of photos, plus our own pigeon and place objects. This is the redesign target, documented in `DESIGN.md`. The current code still uses the older neutral and Liquid Glass look.
+- Visual language: Clean white interface, Instrument Sans, one family of blues, and stickers with a white edge as the only decoration: people cut out of photos, plus our own pigeon and place objects. Documented in `DESIGN.md`.
 - UX ergonomics: Draw structural inspiration from Instagram and BeReal (e.g., full-bleed vertical feed, edge-to-edge photo grids) while staying true to Poser's personal photography tool identity.
 
 ## Evidence on Hand
 
-- `DESIGN.md`: redesign target. `Poser/Design.swift`: tokens and components the current code uses.
+- `DESIGN.md`: how the app looks. `Poser/Design.swift`: tokens and components.
 - `Poser/PinterestLibrary/`: 816 bundled reference photos + `catalog.json`.
 - `Poser/HomeView.swift`, `Poser/Camera.swift`, `Poser/ProfileView.swift`: full working SwiftUI implementation.
 - Account screens exist (Apple, Google, email, usernames) but aren't connected to Firebase yet. Accounts are optional. No live social backend or real engagement metrics exist.

@@ -61,12 +61,9 @@ struct AccountFlow<Art: View>: View {
                         HStack(alignment: .firstTextBaseline) {
                             AccountHeading(loggingIn ? "Log in" : "Make an account")
                             Spacer()
-                            Button(leaveTitle, action: onLeave)
-                            .font(.poser(17, .semibold)).foregroundStyle(Color.poserLink)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .disabled(busy)
+                            TextAction(leaveTitle, action: onLeave).disabled(busy)
                         }
-                        Text(loggingIn ? "Use the same one you signed up with." : "Get a username and log in on any phone. Your shots stay on this one.")
+                        Text(loggingIn ? "Use the one you made your account with." : "Get a username and log in on any phone. Your shots stay on this one.")
                         .font(.poser(17)).lineSpacing(3).foregroundStyle(Color.poserSecondary)
                     }
                     .rises(shown)
@@ -89,7 +86,7 @@ struct AccountFlow<Art: View>: View {
                     Image("google").resizable().frame(width: 19, height: 19)
                 } action: { enter(with: .google) }
                 method("Continue with email") {
-                    Image(systemName: "envelope").font(.system(size: 17, weight: .semibold))
+                    Icon(name: "email", size: 20)
                 } action: {
                     problem = nil
                     usingEmail = true
@@ -174,7 +171,15 @@ private struct EmailLogin: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                AccountHeading(loggingIn ? "Log in" : "Sign up")
+                HStack(alignment: .firstTextBaseline) {
+                    AccountHeading(loggingIn ? "Log in" : "Make an account")
+                    Spacer()
+                    TextAction(loggingIn ? "Make an account" : "Log in") {
+                        problem = nil
+                        sentTo = nil
+                        loggingIn.toggle()
+                    }
+                }
                 LabeledField("Email") {
                     TextField("", text: $email)
                         .textContentType(.username)
@@ -190,9 +195,7 @@ private struct EmailLogin: View {
                     PasswordField("Password", text: $password, isNew: !loggingIn) { submit() }
                         .focused($field, equals: .password)
                     if loggingIn {
-                        Button("Forgot password?", action: reset)
-                            .font(.poser(15, .semibold)).foregroundStyle(Color.poserLink)
-                            .frame(minHeight: 44)
+                        TextAction("Forgot password?", size: 15, action: reset)
                     }
                 }
                 AccountProblem(text: problem)
@@ -200,17 +203,6 @@ private struct EmailLogin: View {
                     Text("If \(sentTo) has an account, a link to reset the password is on its way.")
                         .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
                 }
-                Button {
-                    problem = nil
-                    sentTo = nil
-                    loggingIn.toggle()
-                } label: {
-                    Text(loggingIn ? "Make an account instead" : "I already have an account")
-                        .font(.poser(17, .semibold)).foregroundStyle(Color.poserLink)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.poser)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
@@ -230,7 +222,7 @@ private struct EmailLogin: View {
             .background(Color.poserPage)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            BusyAction(title: loggingIn ? "Log in" : "Create account", busy: busy, ready: ready, action: submit)
+            BusyAction(title: loggingIn ? "Log in" : "Make an account", busy: busy, ready: ready, action: submit)
                 .modifier(StickerBar())
         }
         .disabled(busy)
@@ -289,9 +281,7 @@ private struct AccountSetup: View {
                 HStack(alignment: .firstTextBaseline) {
                     AccountHeading("Pick a username")
                     Spacer()
-                    Button("Not now", action: onDone)
-                        .font(.poser(17, .semibold)).foregroundStyle(Color.poserLink)
-                        .frame(minWidth: 44, minHeight: 44)
+                    TextAction("Not now", action: onDone)
                 }
                 HStack(alignment: .bottom, spacing: 4) {
                     ProfileAvatar(image: profile.avatarImage, sticker: profile.avatarIsSticker, place: profile.profile.look?.place,
@@ -442,9 +432,7 @@ struct PasswordField: View {
                     .submitLabel(.go)
                     .onSubmit(onSubmit)
                     .accessibilityLabel(title)
-                    Button(visible ? "Hide" : "Show") { visible.toggle() }
-                        .font(.poser(15, .semibold)).foregroundStyle(Color.poserLink)
-                        .frame(minWidth: 44, minHeight: 44)
+                    TextAction(visible ? "Hide" : "Show", size: 15) { visible.toggle() }
                         .accessibilityLabel(visible ? "Hide password" : "Show password")
                 }
             }
@@ -506,7 +494,6 @@ struct BusyAction: View {
     var body: some View {
         FilledAction(title, action: action)
             .disabled(!ready || busy)
-            .opacity(ready && !busy ? 1 : 0.55)
             .overlay(alignment: .trailing) { if busy { ProgressView().tint(.white).padding(.trailing, 22) } }
     }
 }
