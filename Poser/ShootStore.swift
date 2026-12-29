@@ -267,7 +267,7 @@ final class ShootStore: ObservableObject {
     func scoreMissingMatches() async {
         for shot in shots where shot.matchScore == nil && !scoringAttempted.contains(shot.id) {
             scoringAttempted.insert(shot.id)
-            guard let photo = photo(for: shot), let reference = reference(for: shot),
+            guard let photo = photo(for: shot), let reference = ReferenceCatalog.asset(id: shot.poseID)?.alone ?? reference(for: shot),
                   let score = await Self.matchScore(reference: reference, shot: photo) else { continue }
             try? update(shot.id) { $0.matchScore = score }
         }

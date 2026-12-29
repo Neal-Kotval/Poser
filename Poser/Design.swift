@@ -105,7 +105,8 @@ enum BundledStickers {
     static let frames: [String: [Double]] = {
         guard let url = Bundle.main.url(forResource: "stickers", withExtension: "json", subdirectory: "PinterestLibrary"),
               let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: [Double]].self, from: data)) ?? [:]
+        let boxes = (try? JSONDecoder().decode([String: [Double]].self, from: data)) ?? [:]
+        return boxes.merging(BundledPeople.named.mapValues(\.frame)) { $1 }
     }()
 }
 

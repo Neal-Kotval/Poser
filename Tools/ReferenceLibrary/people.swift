@@ -1,0 +1,102 @@
+import CryptoKit
+import UIKit
+
+// Finds the library photos with more than one person to copy, the same way the app checks a photo someone adds.
+// Each person gets their own cutout and pose, listed in Poser/PinterestLibrary/people.json, so the app can ask who to copy.
+// Run it after stickers.swift and bodies.py, because it replaces the cutout of the biggest person. Build the app in Xcode first,
+// since <symbols> is the GeneratedAssetSymbols.swift it leaves in DerivedData:
+//
+//   mkdir /tmp/people && cp -R Poser/BodyModels /tmp/people
+//   xcrun coremlcompiler compile Poser/BodyPose.mlpackage /tmp/people
+//   export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+//   swiftc -O -parse-as-library -target arm64-apple-ios26.0-macabi -sdk "$SDKROOT" -Fsystem "$SDKROOT/System/iOSSupport/System/Library/Frameworks" \
+//     -I "$SDKROOT/System/iOSSupport/usr/lib/swift" -L "$SDKROOT/System/iOSSupport/usr/lib/swift" \
+//     $(ls Poser/*.swift | grep -v PoserApp) <symbols> Tools/ReferenceLibrary/people.swift -o /tmp/people/people
+//   /tmp/people/people Poser/PinterestLibrary              lists the photos where it sees more than one person
+//   /tmp/people/people Poser/PinterestLibrary <name> ...    writes the ones that really have, since one person can be seen twice
+
+@main
+struct People {
+    struct Person: Encodable {
+        let id: UUID
+        let name: String
+        let frame: [Double]
+        let body: [Double]
+    }
+
+    struct Entry: Decodable {
+        let id: UUID
+        let pinID: String
+    }
+
+    static func main() async throws {
+        let library = URL(fileURLWithPath: CommandLine.arguments[1])
+        let chosen = Set(CommandLine.arguments.dropFirst(2))
+        let alone = library.appendingPathComponent("alone")
+        try FileManager.default.createDirectory(at: alone, withIntermediateDirectories: true)
+        struct Catalog: Decodable { let references: [Entry] }
+        let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: library.appendingPathComponent("catalog.json")))
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        var photos: [String: [Person]] = [:]
+        func inspect(_ entry: Entry, cut: Bool) async throws -> ImportInspection {
+            guard let image = UIImage(contentsOfFile: library.appendingPathComponent("images/\(entry.pinID).jpg").path) else { throw Failure(entry.pinID) }
+            return try await ImportInspection.inspect(image, includeStickers: cut)
+        }
+        // Vision stops cutting people out after a few hundred photos, so this only looks for them.
+        guard !chosen.isEmpty else {
+            for entry in catalog.references where try await inspect(entry, cut: false).people.count > 1 { print(entry.pinID) }
+            return
+        }
+        for entry in catalog.references where chosen.contains(entry.pinID) {
+            let found = try await inspect(entry, cut: true)
+            guard found.stickers.count > 1 else { throw Failure("Fewer than two people could be cut out of \(entry.pinID)") }
+            // Someone too far away to cut out isn't worth asking about.
+            let people = found.people.filter { found.stickers[$0.id] != nil }
+                .sorted { $0.box.width * $0.box.height > $1.box.width * $1.box.height }
+            guard let photo = found.photo.cgImage.map(CIImage.init(cgImage:)) else { continue }
+            var kept: [Person] = []
+            for (index, person) in people.enumerated() {
+                let name = index == 0 ? entry.pinID : "\(entry.pinID)-\(index + 1)"
+                guard let sticker = found.stickers[person.id], let cutout = sticker.image.cgImage.map(CIImage.init(cgImage:)),
+                      let body = BodyReader.read(photo, person: person.box, cutout: .init(image: cutout, frame: sticker.frame.applying(
+                          CGAffineTransform(scaleX: 1 / sticker.source.width, y: 1 / sticker.source.height)))) else { throw Failure(name) }
+                let source = sticker.source, frame = sticker.frame
+                try context.writeHEIFRepresentation(of: cutout, to: library.appendingPathComponent("stickers/\(name).heic"),
+                                                    format: .RGBA8, colorSpace: space, options: [quality: 0.9])
+                // Without the white edge, which would count as part of the person.
+                let shape = cutout.transformed(by: CGAffineTransform(translationX: frame.minX, y: source.height - frame.maxY))
+                    .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: max(frame.width, frame.height) * 0.016])
+                let gray = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18)).cropped(to: photo.extent)
+                let single = photo.applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: gray, kCIInputMaskImageKey: shape])
+                    .cropped(to: photo.extent)
+                try context.writeJPEGRepresentation(of: single, to: alone.appendingPathComponent("\(name).jpg"), colorSpace: space, options: [quality: 0.85])
+                kept.append(Person(id: index == 0 ? entry.id : id(for: name), name: name,
+                                   frame: [frame.minX / source.width, frame.minY / source.height, frame.width / source.width,
+                                           frame.height / source.height, frame.height], body: values(body)))
+            }
+            photos[entry.pinID] = kept
+            print("\(entry.pinID): \(kept.count) people")
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(photos).write(to: library.appendingPathComponent("people.json"))
+    }
+
+    struct Failure: Error {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+    }
+
+    /// The order `Body3D` reads them in.
+    static func values(_ body: Body3D) -> [Double] {
+        let joints = Body3D.joints.flatMap { [Double(body.points[$0]!.x), Double(body.points[$0]!.y), Double(body.depth[$0]!)] }
+        return (joints + [body.head.x, body.head.y, Double(body.headDepth), body.pointsPerMeter]).map { ($0 * 10_000).rounded() / 10_000 }
+    }
+
+    /// Always the same for the same person, so saved poses survive another run.
+    static func id(for name: String) -> UUID {
+        SHA256.hash(data: Data(name.utf8)).withUnsafeBytes { $0.loadUnaligned(as: UUID.self) }
+    }
+}

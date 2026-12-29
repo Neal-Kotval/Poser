@@ -39,10 +39,29 @@ private enum ReferencePreviewCache {
     }()
 }
 
+/// Everyone in the library photos with more than one person, biggest first. Made ahead of time by Tools/ReferenceLibrary/people.swift.
+enum BundledPeople {
+    struct Person: Decodable {
+        let id: UUID
+        let name: String
+        let frame: [Double]
+        let body: [Double]
+    }
+
+    static let photos: [String: [Person]] = {
+        guard let url = Bundle.main.url(forResource: "people", withExtension: "json", subdirectory: "PinterestLibrary"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: [Person]].self, from: data)) ?? [:]
+    }()
+    static let named = Dictionary(uniqueKeysWithValues: photos.values.joined().map { ($0.name, $0) })
+}
+
 struct ReferenceAsset: Identifiable {
     let id: UUID
     let title: String
     let assetName: String
+    /// The photo this person shares with someone else who comes first.
+    var sharedPhoto: String? = nil
     let credit: String
     let license: String
     let source: URL?
@@ -54,17 +73,27 @@ struct ReferenceAsset: Identifiable {
          pose.map { ReferenceTag(kind: .pose, value: $0) }].compactMap { $0 }
     }
 
+    private var photoName: String { sharedPhoto ?? assetName }
+
+    /// Everyone to pick from in this photo, or no one when it is only about one person.
+    var people: [ReferenceAsset] {
+        (BundledPeople.photos[photoName] ?? []).compactMap { ReferenceCatalog.asset(id: $0.id) }
+    }
+
+    /// The photo with everyone else blanked out, so reading it can't mix up two people.
+    var alone: UIImage? { BundledPeople.named[assetName] == nil ? nil : loadImage(in: "alone", named: assetName) }
+
     var image: UIImage? { loadImage(in: "images") }
     var preview: UIImage? { loadImage(in: "previews") }
     /// Feed cards use the original bundled image, decoded off the main thread.
     /// Small previews remain available for scene matching and placeholders.
     var cachedFeedImage: UIImage? {
-        guard let url = Bundle.main.url(forResource: assetName, withExtension: "jpg",
+        guard let url = Bundle.main.url(forResource: photoName, withExtension: "jpg",
                                         subdirectory: "PinterestLibrary/images") else { return nil }
         return ReferencePreviewCache.images.object(forKey: url.path as NSString)
     }
     var feedImage: UIImage? {
-        guard let url = Bundle.main.url(forResource: assetName, withExtension: "jpg",
+        guard let url = Bundle.main.url(forResource: photoName, withExtension: "jpg",
                                         subdirectory: "PinterestLibrary/images") else { return nil }
         let key = url.path as NSString
         if let cached = ReferencePreviewCache.images.object(forKey: key) { return cached }
@@ -75,14 +104,14 @@ struct ReferenceAsset: Identifiable {
         return decoded
     }
     var imageData: Data? {
-        guard let url = Bundle.main.url(forResource: assetName, withExtension: "jpg",
+        guard let url = Bundle.main.url(forResource: photoName, withExtension: "jpg",
                                         subdirectory: "PinterestLibrary/images") else { return nil }
         return try? Data(contentsOf: url)
     }
 
-    private func loadImage(in folder: String) -> UIImage? {
+    private func loadImage(in folder: String, named name: String? = nil) -> UIImage? {
         guard let url = Bundle.main.url(
-            forResource: assetName,
+            forResource: name ?? photoName,
             withExtension: "jpg",
             subdirectory: "PinterestLibrary/\(folder)"
         ) else { return nil }
@@ -127,8 +156,8 @@ enum ReferenceCatalog {
         guard let url = Bundle.main.url(forResource: "catalog", withExtension: "json", subdirectory: "PinterestLibrary"),
               let data = try? Data(contentsOf: url),
               let library = try? JSONDecoder().decode(Library.self, from: data) else { return [] }
-        return library.references.map { entry in
-            ReferenceAsset(
+        return library.references.flatMap { entry in
+            let photo = ReferenceAsset(
                 id: entry.id,
                 title: entry.title,
                 assetName: entry.pinID,
@@ -138,17 +167,27 @@ enum ReferenceCatalog {
                 setting: entry.setting,
                 pose: entry.pose
             )
+            return [photo] + (BundledPeople.photos[entry.pinID] ?? []).filter { $0.name != entry.pinID }.map { person in
+                ReferenceAsset(id: person.id, title: entry.title, assetName: person.name, sharedPhoto: entry.pinID, credit: photo.credit,
+                               license: photo.license, source: photo.source, setting: entry.setting, pose: entry.pose)
+            }
         }
     }()
 
     /// The poses worth suggesting. Photos where the person is too small to cut out are hard to copy, too.
-    static let items = everything.filter { BundledStickers.frames[$0.assetName] != nil }
+    /// A photo of two people is in here once.
+    static let items = everything.filter { BundledStickers.frames[$0.assetName] != nil && $0.sharedPhoto == nil }
 
     private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: everything.map { ($0.id, $0) })
     static let byPin = Dictionary(uniqueKeysWithValues: everything.map { (String($0.assetName.dropFirst(4)), $0) })
 
     static func asset(id: UUID) -> ReferenceAsset? {
         itemsByID[id]
+    }
+
+    /// Adds the other people in each photo right after it, for lists that show the person and not the photo.
+    static func withEveryone(_ ids: [UUID]) -> [UUID] {
+        ids.flatMap { id in [id] + (asset(id: id)?.people.map(\.id).filter { $0 != id } ?? []) }
     }
 
     /// The poses in each place whose bodies look most like the liked ones, closest first. Tags are too loose for this:

@@ -258,7 +258,7 @@ final class MatchingTests: XCTestCase {
     }
 
     func testBundledPinterestReferencesLoad() {
-        XCTAssertEqual(ReferenceCatalog.everything.count, 816)
+        XCTAssertEqual(ReferenceCatalog.everything.filter { $0.sharedPhoto == nil }.count, 816)
         XCTAssertEqual(ReferenceCatalog.items.filter { $0.sticker == nil }.map(\.assetName), [])
         for reference in ReferenceCatalog.everything {
             XCTAssertNotNil(reference.preview, "Missing preview for \(reference.assetName)")
@@ -269,6 +269,27 @@ final class MatchingTests: XCTestCase {
             XCTAssertNotNil(reference.image, "Missing full image for \(reference.assetName)")
             XCTAssertNotNil(reference.imageData, "Missing original bytes for \(reference.assetName)")
         }
+    }
+
+    func testEveryoneInASharedPhotoCanBePicked() throws {
+        XCTAssertFalse(BundledPeople.photos.isEmpty)
+        for name in BundledPeople.photos.keys {
+            let photo = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == name }), people = photo.people
+            XCTAssertGreaterThan(people.count, 1)
+            XCTAssertEqual(people.first?.id, photo.id, "the biggest person keeps the photo's own entry, so old saves still work")
+            for person in people {
+                XCTAssertNotNil(person.sticker)
+                XCTAssertNotNil(person.body)
+                XCTAssertNotNil(person.alone)
+                XCTAssertEqual(person.image?.size, photo.image?.size)
+            }
+            XCTAssertEqual(ReferenceCatalog.items.filter { $0.sharedPhoto == name }.count, 0, "one card a photo")
+            XCTAssertEqual(ReferenceCatalog.withEveryone([photo.id]), people.map(\.id))
+            let found = ImportInspection.library(people, in: try XCTUnwrap(photo.image)).people
+            XCTAssertEqual(found.map(\.id), Array(people.indices))
+            XCTAssertLessThan(found[0].box.intersection(found[1].box).width, 0.1, "each box is around one person")
+        }
+        XCTAssertEqual(ReferenceCatalog.items.first { $0.sharedPhoto == nil && BundledPeople.photos[$0.assetName] == nil }?.people.count, 0)
     }
 
     func testSceneMatcherHonorsCameraImageOrientation() {

@@ -106,6 +106,22 @@ struct ImportInspection {
 
     private typealias Found = (box: CGRect, topHalf: Bool, body: Body3D?)
 
+    /// A library photo, where everyone was cut out ahead of time.
+    static func library(_ people: [ReferenceAsset], in photo: UIImage) -> ImportInspection {
+        var found: [Person] = [], stickers: [Int: Sticker] = [:]
+        for (index, asset) in people.enumerated() {
+            guard let sticker = asset.sticker, let body = asset.body else { continue }
+            let box = sticker.frame.applying(CGAffineTransform(scaleX: 1 / sticker.source.width, y: 1 / sticker.source.height))
+            found.append(Person(id: index, box: box, topHalf: hidesLegs(body, in: box)))
+            stickers[index] = sticker
+        }
+        return ImportInspection(photo: photo, people: found, selections: [:], stickers: stickers)
+    }
+
+    private static func hidesLegs(_ body: Body3D, in box: CGRect) -> Bool {
+        ![PoseJoint.leftKnee, .rightKnee].contains { body.visible[$0].map(box.contains) == true }
+    }
+
     static func inspect(_ image: UIImage, includeStickers: Bool) async throws -> ImportInspection {
         try await Task.detached(priority: .userInitiated) {
             let normalized = image.resized(maxDimension: 1400)
@@ -168,8 +184,7 @@ struct ImportInspection {
             // The model draws a whole body even for a pair of legs, and then the head and shoulders end up outside the photo.
             let top = [body.head, body.points[.leftShoulder]!, body.points[.rightShoulder]!]
             guard top.filter(CGRect(x: 0, y: 0, width: 1, height: 1).contains).count >= 2 else { return nil }
-            let legs = [PoseJoint.leftKnee, .rightKnee].contains { body.visible[$0].map(box.contains) == true }
-            return (box, !legs, body)
+            return (box, hidesLegs(body, in: box), body)
         }
         let tallest = found.map(\.box.height).max() ?? 0
         return found.filter { $0.box.height >= tallest * 0.5 }.sorted { $0.box.midX < $1.box.midX }
