@@ -36,7 +36,7 @@ struct Submission: Identifiable, Equatable {
 }
 
 enum SharedPlace {
-    static let all = [("cafe", "Café"), ("street", "Street"), ("stairs", "Steps"), ("grass", "Grass"), ("water", "Water")]
+    static let all = [("cafe", "Café"), ("street", "Street"), ("stairs", "Steps"), ("grass", "Nature"), ("water", "Water")]
 
     static func title(_ id: String) -> String { all.first { $0.0 == id }?.1 ?? "Shared" }
 
@@ -88,6 +88,28 @@ enum SharingError: Error, Equatable {
         case .offline: "You’re offline. Connect to the internet and try again."
         case .noPhoto: "This photo couldn’t be read. Try another take."
         default: "Something went wrong. Try again."
+        }
+    }
+}
+
+/// What Apple says about someone's age, from what they or a parent set on their Apple Account. Poser never sees the birthday.
+enum AgeAnswer: Equatable {
+    case adult, under18, declined
+    /// Apple can't say, for example without an Apple Account. The rules they agree to still ask for 18.
+    case unknown
+
+    /// Asked with 18 as the only line, so the range either starts there or ends before it.
+    init(from lowerBound: Int?, to upperBound: Int?) {
+        if let lowerBound, lowerBound >= 18 { self = .adult }
+        else if upperBound != nil { self = .under18 }
+        else { self = .unknown }
+    }
+
+    var problem: String? {
+        switch self {
+        case .adult, .unknown: nil
+        case .under18: "You have to be 18 or older to share poses."
+        case .declined: "Sharing is only for adults. Tap Agree again and share your age range to go on."
         }
     }
 }

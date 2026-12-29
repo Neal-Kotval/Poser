@@ -67,7 +67,7 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 Files and renderers are in `docs/graphics/`: `render.swift` for the place objects, `pigeon.swift` for the pigeon's clips, stills and app icon, and `poses.swift` for the Browse by pose tiles. `docs/graphics-mockup.png` shows the older pigeon.
 - **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
 - **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, standing on the word "Poser", looking around while a scan runs, pecking when nothing matches or a photo gives no 3D model, looking around when a photo has no one in it, taking a photo while the phone is handed over, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
-- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
+- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Nature, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
 - **Peel:** hold a cutout and its corner curls up. Pull it off, the photo drops away and the sticker lands on your own page, already selected in arrange mode. "Done" sticks it down with a slap and closes. Sharing is a small button next to it.
 - **App icon:** the tourist pigeon on Sky, in `docs/app-icon/`. Dark uses the same art on Ink. Tinted uses a flat gray version without the white edge.
@@ -174,12 +174,14 @@ See `docs/share-mockup.png`. Built, but off until it is turned on in Firebase.
 - **Start:** an "Add to Poses" row under the share buttons, only for photos taken in Poser. The rules show once, before the first share.
 - **Adults only:** the person sharing and everyone in the photo. Every photo is checked by a person before it shows.
 - **Card:** the same as every other pose. The username shows on hold, never under the card. No likes, comments, followers or counts.
+- **Age:** "Agree" asks Apple if they are 18 or older. If they are younger or say no, it says so above the button and nothing is saved.
 - **Sending:** the card as others will see it, the place guessed from the pose that was copied, "Show my username", and one line to tick that everyone is an adult and said yes. It starts unticked and "Send" waits for it. Afterwards "Shared poses" opens with "Waiting for a check".
 - **Decided:** a "View" bar says "Your pose is in Poses" or "wasn’t added" the next time the app is open. "Shared poses" in Settings always says why, and "Remove" is always there.
 - **In the feed:** shared poses come first in their place, newest first. New ones wait until the app is opened again so the page never moves, and removed ones go right away.
 - **In the camera:** the username is under the sticker. The full photo has "More from @username" and "Report".
 - **Their page:** picture letter, username and poses only. The menu has "Report" and "Block". Blocking is quiet and undone in Settings.
 - **Report:** in the hold menu, no account needed. "I'm in this photo" comes first and hides the photo from everyone right away while it is checked. It asks for a name and email. Every report ends with a number and "Block".
+- **Report on the web:** the same questions at `/report`, for people without the app. They describe the photo instead of holding it.
 - **Settings:** "Privacy and safety" has shared poses, blocked people, how to report, contact, community rules and terms.
 
 ## Not decided yet

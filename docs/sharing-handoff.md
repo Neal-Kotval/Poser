@@ -1,0 +1,75 @@
+# Picking up shared poses
+
+Written December 29, 2026 for whoever works on this next, person or agent. How it works and how to set it up is in the [README](../README.md) under "Shared poses". This page is the rest: where things stand, what was decided, and what goes wrong. Delete it once sharing is on.
+
+## Where things stand
+
+- **On `main`:** everything below. The app, web pages, rules and automatic check are all there.
+- **Live on Firebase (`poser-d7d98`):** the same rules, index, review page and report page.
+- **Sharing is off.** `config/sharing` doesn't exist yet, so the app shows nothing about it.
+
+| What | Where |
+| --- | --- |
+| 19 of our own photos, first in most places. Nathan confirmed everyone in them is fine with them being public. | `Poser/PinterestLibrary` (`own-*`), `Tools/ReferenceLibrary/add_photos.swift` |
+| Report page and review page | `web/`, `firebase.json` |
+| Automatic check and chat ping | `Tools/Review/`, `.github/workflows/review.yml`, `robots` in `firestore.rules` |
+| Apple's age question | `AgeAnswer` in `Poser/Sharing.swift`, `ShareRules` in `Poser/SharingView.swift`, `Poser/Poser.entitlements` |
+| "Grass" is now "Nature" | Only the name people see. The stored value is still `grass`, so don't change it in Firestore or the rules. |
+
+## Waiting on Nathan
+
+1. **Discord or Slack?** Both work as they are. GroupMe needs a small change to `ping` in `Tools/Review/check.py`.
+2. **His phone:** he is using it for coaching model work, so don't build to it until he says so.
+
+## Left to do before sharing goes on
+
+In order:
+
+1. Make the robot account and add the three GitHub secrets. Steps are in the README. GitHub runs the job every 15 minutes, but it does nothing until then.
+2. Add the four of us to `reviewers`.
+3. Turn on Declared Age Range for the app's ID, with a paid Apple Developer account.
+4. Set up a support email. Nathan will do this later. Sharing can't turn on without one.
+5. Set `config/sharing` to `on: true` with that email as `contact`, and try it with just us first.
+
+Good to have later: a push notification when a pose is decided (today it's a notice in the app), our own Café photos, and protection against someone flooding us with fake reports.
+
+## Decided, so don't reopen
+
+- Adults only, both the person sharing and everyone in the photo.
+- A person approves every photo. The automatic check only flags, or turns away clear nudity.
+- One "I'm in this photo" report from the app hides the photo right away. A web report can't, because it only describes the photo.
+- The name shows when you hold a card, never under it. No likes, comments or followers.
+- No lawyer. This is four college students, so only suggest things that are free or a few dollars and that four people can keep up with.
+- The Pinterest photos stay for now, but they still block any release.
+
+## What was tested, and what wasn't
+
+Passing on December 29: 234 app unit tests (2 skipped), 11 rules tests, 5 tests of the automatic check, and a Release build for the simulator. On a local copy of Firebase, a web report, the robot, one chat ping per event, automatic rejection, "Add all" and taking a photo down all worked in a real browser.
+
+Not tested:
+
+- The job running on GitHub.
+- Anything end to end against the real Firebase project.
+- Apple's real age prompt with an Apple Account signed in. In the simulator it returns an error, and the app then relies on the 18 or older rule people agree to.
+- The nudity models on nude photos.
+- Shared cards with stickers on a real iPhone. Simulators can't cut stickers out.
+
+## How the automatic check was tuned
+
+Measured on 816 library photos and 50 of our own, none of them nude.
+
+- **Nudity:** one model alone scored clothed women up to 0.88, the other up to 0.97. The highest score both gave the same photo was 0.77, so a photo is only turned away when both reach 0.95. Don't go back to one model.
+- **Weapons and hate symbols:** no false alarms on the library, but it caught only about half of the test photos that had a weapon. The list of ordinary descriptions in `FINE` is what stops cameras from being read as guns.
+- **Under 18:** flags about one in ten photos that show a face, mostly adults. A nude photo of someone who looks young always goes to a person, because it may have to be reported.
+- About 9 in 10 normal photos had nothing flagged.
+
+## Things that go wrong
+
+- Apple's age question never returns in a build without its permission, so "Agree" would spin forever. That is why Debug builds skip it.
+- Phone builds here use a free Apple team, which may not be able to sign that permission. It is set for Release only.
+- A simulator build has to be signed (`CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual`) or Firebase login fails.
+- Logins survive reinstalling the app in a simulator. Clear them with `xcrun simctl keychain <id> reset`.
+- The Firebase emulators need Java, which isn't installed on Nathan's Mac.
+- The project has no paid file storage, so photos live in Firestore documents under 900 KB. The free plan's daily limits are shared with accounts.
+- `Poser.xcodeproj` is edited by hand to match `project.yml`. XcodeGen wasn't used.
+- Check that nobody changed the live rules before deploying. Aarush runs the Firebase side.

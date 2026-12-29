@@ -1,0 +1,38 @@
+# Looks at newly shared photos and pings our chat. Setup is in README.md under "Shared poses".
+name: Review shared poses
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: review
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      ROBOT_EMAIL: ${{ secrets.ROBOT_EMAIL }}
+      ROBOT_PASSWORD: ${{ secrets.ROBOT_PASSWORD }}
+      CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Tools/Review
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: count
+        run: python Tools/Review/check.py --waiting >> "$GITHUB_OUTPUT"
+      # The models are only needed when there is a photo to look at.
+      - if: steps.count.outputs.waiting != '0'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: review-${{ hashFiles('Tools/Review/*') }}
+      - if: steps.count.outputs.waiting != '0'
+        run: pip install --quiet -r Tools/Review/requirements.txt
+      - run: python Tools/Review/check.py

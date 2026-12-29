@@ -6,7 +6,8 @@
     "indexes": "firestore.indexes.json"
   },
   "hosting": {
-    "public": "web"
+    "public": "web",
+    "cleanUrls": true
   },
   "emulators": {
     "auth": {

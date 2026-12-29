@@ -1,3 +1,4 @@
+import DeclaredAgeRange
 import SwiftUI
 
 /// A title next to a round button, with the main action at the bottom.
@@ -153,6 +154,7 @@ private struct ShareRules: View {
     let onAgree: () -> Void
     let onClose: () -> Void
     @EnvironmentObject private var sharing: SharingStore
+    @Environment(\.requestAgeRange) private var requestAgeRange
     @State private var busy = false
     @State private var problem: String?
     @State private var reading: SharingText?
@@ -197,10 +199,30 @@ private struct ShareRules: View {
         Task {
             defer { busy = false }
             do {
+                problem = await age().problem
+                guard problem == nil else { return }
                 try await sharing.agree()
                 onAgree()
             } catch { problem = SharingError.message(for: error) }
         }
+    }
+
+    private func age() async -> AgeAnswer {
+        #if DEBUG
+        // Only Release builds have Apple's permission to ask, and without it the question never comes back.
+        return .unknown
+        #else
+        do {
+            switch try await requestAgeRange(ageGates: 18) {
+            case .declinedSharing: return .declined
+            case .sharing(let range): return AgeAnswer(from: range.lowerBound, to: range.upperBound)
+            @unknown default: return .unknown
+            }
+        } catch {
+            if #available(iOS 27.0, *), error as? AgeRangeService.Error == .declinedOnboarding { return .declined }
+            return .unknown
+        }
+        #endif
     }
 }
 
@@ -745,7 +767,7 @@ private struct BlockedPeople: View {
     }
 }
 
-/// Drafts in plain words. A lawyer still has to go over the terms before sharing is turned on.
+/// Written by us in plain words, not by a lawyer.
 enum SharingText: String, Identifiable {
     case rules, terms, reporting, copyright
 
@@ -769,7 +791,7 @@ enum SharingText: String, Identifiable {
 
             No nudity or sexual photos, hate, bullying, violence, weapons or drugs. Nothing that shows an address, a license plate or anything else private.
 
-            A person checks every photo before it’s added. We remove photos that break these rules, and people who keep breaking them can’t share anymore.
+            Software looks for things like nudity first, and then a person checks every photo before it’s added. We remove photos that break these rules, and people who keep breaking them can’t share anymore.
             """
         case .terms: """
             You have to be 18 or older to share a pose.
@@ -789,7 +811,7 @@ enum SharingText: String, Identifiable {
 
             If it’s a nude or sexual photo shared without your OK, turn that on in the form. We remove the photo, and any copies we know of, within 48 hours of your report. You can also report for someone else if you can speak for them.
 
-            Can’t find the photo in the app? Write to \(contact) with your name, what the photo shows, and that it was shared without your OK.
+            Can’t find the photo, or know someone without the app? Anyone can report it at poser-d7d98.web.app/report, or write to \(contact).
             """
         case .copyright: """
             Hold the photo in Poses, tap Report and choose “It’s a photo I took”.

@@ -96,7 +96,7 @@ CONTACT = {"name": "Alex", "email": "alex@example.com", "intimate": False, "forS
 class SharingRules(unittest.TestCase):
     def setUp(self):
         urllib.request.urlopen(urllib.request.Request(f"http://{HOST}/emulator/v1/{ROOT}", method="DELETE"))
-        self.assertTrue(commit(OWNER, put("config/sharing", {"on": True, "contact": "help@example.com"}), put("reviewers/rev", {"on": True}),
+        self.assertTrue(commit(OWNER, put("config/sharing", {"on": True, "contact": "help@example.com"}), put("reviewers/rev", {"on": True}), put("robots/bot", {"on": True}),
                                put("users/sam", {"username": "sam"}), put("usernames/sam", {"uid": "sam"}), put("users/kim", {"username": "kim"})))
         for uid in ("sam", "kim"):
             self.assertTrue(commit(uid, put(f"sharers/{uid}", {"named": NAMED, "unnamed": UNNAMED, "version": 1}, now="agreed")))
@@ -196,7 +196,31 @@ class SharingRules(unittest.TestCase):
         self.assertTrue(commit("sam", *everything, drop("sharers/sam")))
         self.assertFalse(read(None, f"photos/{POSE}"))
 
+    def test_the_robot_can_turn_photos_away_but_never_add_one(self):
+        self.assertTrue(send())
+        self.assertTrue(read("bot", f"photos/{POSE}"))
+        change = lambda **fields: put(f"submissions/{POSE}", fields, only=list(fields))
+        self.assertFalse(commit("kim", change(check="fine")))
+        self.assertTrue(commit("bot", change(check="fine")))
+        self.assertFalse(commit("bot", change(status="live")))
+        self.assertFalse(commit("bot", change(username="kim")))
+        self.assertFalse(commit("bot", put(f"poses/{POSE}", {"author": NAMED, "username": "sam", "place": "cafe", "hidden": False}, now="createdAt")))
+        self.assertFalse(commit("bot", drop(f"submissions/{POSE}")))
+        self.assertTrue(commit("bot", change(status="rejected", reason="No")))
+        self.assertFalse(read("bot", f"photos/{POSE}"), "nothing left to check")
+        self.assertFalse(commit("bot", change(status="waiting")), "its own decision is final too")
+        self.assertFalse(commit("bot", put("bans/sam", {"on": True})))
+
+    def test_the_robot_only_counts_open_reports(self):
+        self.assertTrue(commit(None, report("other")))
+        self.assertTrue(read("bot", "reports/ABCD2345"))
+        self.assertTrue(commit("bot", put("reports/ABCD2345", {"pinged": 1}, only=["pinged"])))
+        self.assertFalse(commit("bot", put("reports/ABCD2345", {"status": "closed"}, only=["status"])))
+        self.assertTrue(commit("rev", put("reports/ABCD2345", {"status": "closed"}, only=["status"])))
+        self.assertFalse(read("bot", "reports/ABCD2345"))
+
     def test_nobody_can_make_themselves_a_reviewer(self):
+        self.assertFalse(commit("sam", put("robots/sam", {"on": True})))
         self.assertFalse(commit("sam", put("reviewers/sam", {"on": True})))
         self.assertFalse(read("sam", "reviewers/rev"))
 

@@ -42,6 +42,16 @@ final class SharingTests: XCTestCase {
         XCTAssertTrue(store.poses.isEmpty)
     }
 
+    func testOnlyAdultsCanShare() {
+        XCTAssertEqual(AgeAnswer(from: 18, to: nil), .adult)
+        XCTAssertEqual(AgeAnswer(from: nil, to: 17), .under18)
+        XCTAssertEqual(AgeAnswer(from: 13, to: 17), .under18)
+        XCTAssertEqual(AgeAnswer(from: nil, to: nil), .unknown)
+        XCTAssertNil(AgeAnswer.adult.problem)
+        XCTAssertNotNil(AgeAnswer.under18.problem)
+        XCTAssertNotNil(AgeAnswer.declined.problem)
+    }
+
     /// New poses wait for the next visit and removed ones go right away.
     func testAPoseWaitsForACheckThenSaysItIsIn() async throws {
         let store = try await open(DemoSharing(delay: .zero, review: .milliseconds(150)))

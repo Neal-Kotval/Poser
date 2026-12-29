@@ -6,19 +6,25 @@ Photos and coaching stay on the phone, except poses someone chooses to share. Sa
 
 **Accounts:** optional, and connected to the Firebase project `poser-d7d98` by `Poser/FirebaseAccounts.swift`. Email, password and usernames work. The Apple and Google buttons are greyed out until those methods are turned on in Firebase and added to `FirebaseAccounts`. Each account has its own shots, saved poses, stickers and profile on the phone, in `Documents/Accounts`, and logging out hides them (`Poser/Belongings.swift`). They are not uploaded. Usernames are kept in Firestore; after changing `firestore.rules`, run `firebase deploy --only firestore --project poser-d7d98`.
 
-**Shared poses:** people can add one of their shots to Poses. It is off until `config/sharing` in Firestore has `on` set to `true` and a `contact` email, and turning it off hides everything about it right away. Nothing is public until a reviewer adds it on `web/review.html`. The app side is `Poser/Sharing.swift`, `Poser/FirebaseSharing.swift` and `Poser/SharingView.swift`, and `firestore.rules` decides who can do what.
+**Shared poses:** people can add one of their shots to Poses. It is off until `config/sharing` in Firestore has `on` set to `true` and a `contact` email, and turning it off hides everything about it right away. Nothing is public until a reviewer adds it on `web/review.html`, and `web/report.html` lets people without the app report a photo. The app side is `Poser/Sharing.swift`, `Poser/FirebaseSharing.swift` and `Poser/SharingView.swift`, and `firestore.rules` decides who can do what.
 
-- **Set it up:** the rules, index and review page are live at https://poser-d7d98.web.app/review.html. After changing them, run `firebase deploy --only firestore,hosting --project poser-d7d98`. To let someone review, add a document to `reviewers` named after their account ID, which the review page shows after they log in.
+- **Picking this up?** [Where it stands, what was decided and what goes wrong](docs/sharing-handoff.md).
+- **Set it up:** the rules, index and pages are live at https://poser-d7d98.web.app/review and https://poser-d7d98.web.app/report. After changing them, run `firebase deploy --only firestore,hosting --project poser-d7d98`. To let someone review, add a document to `reviewers` named after their account ID, which the review page shows after they log in.
+- **Automatic check and chat ping:** GitHub runs `Tools/Review/check.py` every 15 minutes. Free models look for nudity, weapons, hate symbols, faces that may be under 18 and more than one face. It turns a photo away only when two models are sure it shows nudity. Everything else waits for a person, with what it found at the top of the review page. It then posts to our Discord or Slack.
+  1. Make a normal email account in the Firebase console for the robot, and add a document to `robots` named after its account ID.
+  2. Add three secrets to the GitHub repository: `ROBOT_EMAIL`, `ROBOT_PASSWORD` and `CHAT_WEBHOOK`.
+  3. GitHub stops scheduled jobs after 60 days without a commit. Turn it back on in the Actions tab.
+- **Age check:** people are asked to share their age range with Apple's Declared Age Range before their first pose. Only Release builds ask, because the permission in `Poser/Poser.entitlements` has to be turned on for the app's ID in the Apple Developer account.
 - **Deploy the rules before a build that has sharing in it,** or deleting an account will fail.
 - **Try it without the real server:** `firebase emulators:start --project poser-d7d98` and the debug launch argument `-PoserLocalServer`, or `-PoserDemoAccounts` for a stand-in that adds a pose by itself after a few seconds.
-- **Test the rules:** `firebase emulators:exec --only firestore --project demo-poser "python3 -m unittest Tests/test_firestore_rules.py"`
+- **Test it:** `firebase emulators:exec --only firestore --project demo-poser "python3 -m unittest Tests/test_firestore_rules.py"` and `python3 -m unittest Tests/test_review_check.py`
 
 ## How it works
 
 1. **Pick a photo.** Browse or search the Home feed, import your own from Photos, or scan the place you're in and choose from the closest matches.
 2. **Follow the live coach.** The camera shows the reference pose as a 3D figure and one instruction at a time: move back, turn the phone, ask them to turn, fix an arm or leg, find better light.
-3. **Review the shot.** You get a pose match score, up to three tips on what to change, and sometimes one finishing detail.
-4. **Keep it.** Add the shot to your Poser profile or save it to Photos. Neither happens automatically for a single shot. A multi-shot plan adds each shot you use to the profile.
+3. **Review the shot.** You get a pose match score. Tips on what to change are built, but no screen shows them right now.
+4. **Keep it.** Every shot is saved in Shots by itself. Settings has a switch to also save them to Photos.
 
 ## Run it
 
@@ -55,11 +61,14 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 | `Poser/ShotCoach.swift` | Tips after the shot, including the finishing tip (no screen shows them since the redesign) |
 | `Poser/SceneMatcher.swift`, `Poser/ReferenceSearch.swift` | Match a scanned place to references |
 | `Poser/ShotAnalysis.swift`, `Poser/ShotSpec*.swift`, `Poser/ShotGeometry.swift` | Measure pose, light, distance, height, and tilt in a photo |
-| `Poser/PinterestLibrary/` | 816 bundled references and their labels |
+| `Poser/PinterestLibrary/` | 816 references from Pinterest, 19 of our own photos, and their labels |
+| `web/`, `firestore.rules` | Review and report pages for shared poses, and who can do what |
+| `Tools/Review/` | Automatic check of shared poses and the chat ping, run by GitHub |
 | `Tools/`, `ReferenceCollection/` | Collection and evaluation tools, and where the references came from |
 
 ## More docs
 
+- [Picking up shared poses](docs/sharing-handoff.md): what is unfinished and what to do next
 - [Live coaching](docs/live-coaching.md): how tips are chosen, measured results, and what to do next
 - [How the photo advice works](docs/photo-advice.md): the model, measured results, limits, and what was tried and dropped
 - [Product](PRODUCT.md) and [design system](DESIGN.md)
@@ -68,12 +77,12 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 
 ## Status
 
-Working: live coach and scene matching. Tips after the shot and the finishing tip are built, but no screen shows them since the redesign.
+Working: live coach, scene matching and accounts. Shared poses are built but turned off. Tips after the shot and the finishing tip are built, but no screen shows them since the redesign.
 
 Next:
 
 1. Test live coaching ([what to check](docs/live-coaching.md#next)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
-2. Redesign the UI, and save every shot automatically.
+2. [Finish turning on shared poses](docs/sharing-handoff.md#left-to-do-before-sharing-goes-on).
 3. Prepare for release: replace the bundled photos, add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
 
 **The bundled Pinterest photos are for development only.** Their creators and reuse rights are unverified, so they must be replaced before the app is distributed.
