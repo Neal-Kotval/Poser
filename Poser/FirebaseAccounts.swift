@@ -166,7 +166,7 @@ import FirebaseFirestore
             case .wrongPassword, .invalidCredential, .userNotFound: return .wrongLogin
             case .emailAlreadyInUse: return .emailInUse
             case .invalidEmail, .missingEmail: return .badEmail
-            case .weakPassword: return .weakPassword
+            case .weakPassword, .passwordDoesNotMeetRequirements: return .weakPassword
             case .accountExistsWithDifferentCredential: return .otherMethod
             case .requiresRecentLogin, .userTokenExpired, .invalidUserToken: return .needsFreshLogin
             case .networkError: return .offline

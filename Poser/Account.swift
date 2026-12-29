@@ -54,6 +54,32 @@ enum Username {
     }
 }
 
+/// The same rules as the password policy in Firebase, which has the last word. See `docs/password-rules.md` before changing one.
+enum Password {
+    enum Strength: Int { case empty, weak, good, strong }
+
+    static let shortest = 8
+    static let long = 12
+    /// The only ones Firebase counts, so no "+", "=" or space.
+    static let special = Set("^$*.[]{}()?\"!@#%&/\\,><':;|_~`-")
+
+    static func missing(_ text: String) -> [String] {
+        var missing: [String] = []
+        if text.count < shortest { missing.append("at least \(shortest) characters") }
+        if !text.contains(where: { ("A"..."Z").contains($0) }) { missing.append("an uppercase letter") }
+        if !text.contains(where: special.contains) { missing.append("a special character (like ! or ?)") }
+        return missing
+    }
+
+    static func strength(_ text: String) -> Strength {
+        if text.isEmpty { return .empty }
+        if !missing(text).isEmpty { return .weak }
+        // shortcut: only the most common words, use a real list if accounts ever hold anything private.
+        let common = ["password", "qwerty", "12345", "poser"].contains { text.lowercased().contains($0) }
+        return text.count >= long && Set(text).count >= shortest && !common ? .strong : .good
+    }
+}
+
 /// What the screens need from Firebase. Every failure should be thrown as an `AccountError`.
 @MainActor protocol AccountService {
     /// The ways to log in that work. The screens grey out the rest.

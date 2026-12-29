@@ -173,6 +173,7 @@ private struct EmailLogin: View {
     let onEnter: (Account) -> Void
 
     @EnvironmentObject private var accounts: AccountStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var email = ""
     @State private var password = ""
     @State private var busy = false
@@ -181,48 +182,53 @@ private struct EmailLogin: View {
     @FocusState private var field: Field?
 
     private var address: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var ready: Bool { address.contains("@") && (loggingIn ? !password.isEmpty : password.count >= PasswordField.shortest) }
+    private var ready: Bool { address.contains("@") && (loggingIn ? !password.isEmpty : Password.missing(password).isEmpty) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline) {
-                    AccountHeading(loggingIn ? "Log in" : "Make an account")
-                    Spacer()
-                    TextAction(loggingIn ? "Make an account" : "Log in") {
-                        problem = nil
-                        sentTo = nil
-                        loggingIn.toggle()
+        ScrollViewReader { page in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(alignment: .firstTextBaseline) {
+                        AccountHeading(loggingIn ? "Log in" : "Make an account")
+                        Spacer()
+                        TextAction(loggingIn ? "Make an account" : "Log in") {
+                            problem = nil
+                            sentTo = nil
+                            loggingIn.toggle()
+                        }
+                    }
+                    LabeledField("Email") {
+                        TextField("", text: $email)
+                            .textContentType(.username)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.next)
+                            .focused($field, equals: .email)
+                            .onSubmit { field = .password }
+                            .accessibilityLabel("Email")
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        PasswordField("Password", text: $password, isNew: !loggingIn) { submit() }
+                            .focused($field, equals: .password)
+                        if loggingIn {
+                            TextAction("Forgot password?", size: 15, action: reset)
+                        }
+                    }
+                    .id(Field.password)
+                    AccountProblem(text: problem)
+                    if let sentTo {
+                        Text("If \(sentTo) has an account, a link to reset the password is on its way.")
+                            .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
                     }
                 }
-                LabeledField("Email") {
-                    TextField("", text: $email)
-                        .textContentType(.username)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.next)
-                        .focused($field, equals: .email)
-                        .onSubmit { field = .password }
-                        .accessibilityLabel("Email")
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    PasswordField("Password", text: $password, isNew: !loggingIn) { submit() }
-                        .focused($field, equals: .password)
-                    if loggingIn {
-                        TextAction("Forgot password?", size: 15, action: reset)
-                    }
-                }
-                AccountProblem(text: problem)
-                if let sentTo {
-                    Text("If \(sentTo) has an account, a link to reset the password is on its way.")
-                        .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
-                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 540)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 10)
-            .frame(maxWidth: 540)
-            .frame(maxWidth: .infinity)
+            // Small phones and large text would leave the strength under the button.
+            .onChange(of: password) { withAnimation(reduceMotion ? nil : .poserFade) { page.scrollTo(Field.password, anchor: .bottom) } }
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
@@ -419,8 +425,6 @@ struct UsernameNote: View {
 }
 
 struct PasswordField: View {
-    static let shortest = 8
-
     let title: String
     @Binding var text: String
     let isNew: Bool
@@ -452,9 +456,49 @@ struct PasswordField: View {
                 }
             }
             if isNew {
-                Text("At least \(Self.shortest) characters.").font(.poser(15)).foregroundStyle(Color.poserSecondary)
+                PasswordMeter(text: text)
             }
         }
+    }
+}
+
+private struct PasswordMeter: View {
+    let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var strength: Password.Strength { Password.strength(text) }
+
+    private func note(_ text: String) -> String {
+        switch Password.strength(text) {
+        case .empty, .weak: "Needs \(Password.missing(text).formatted(.list(type: .and)))."
+        case .good: "Good password. A longer one is stronger."
+        case .strong: "Strong password."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(1...3, id: \.self) { step in
+                    Capsule().fill(Color.poserBlank)
+                        .overlay {
+                            Capsule().fill(Color.poserLink)
+                                .scaleEffect(x: strength.rawValue >= step || reduceMotion ? 1 : 0, anchor: .leading)
+                                .opacity(strength.rawValue >= step ? 1 : 0)
+                        }
+                        .clipShape(Capsule())
+                }
+            }
+            .frame(height: 6)
+            .animation(reduceMotion ? .poserFade : .poserRise, value: strength)
+            .accessibilityHidden(true)
+            // Always as tall as the longest note, so nothing below moves while typing.
+            Text(note("")).hidden()
+                .overlay(alignment: .topLeading) { Text(note(text)) }
+                .font(.poser(15)).lineSpacing(2).foregroundStyle(Color.poserSecondary)
+        }
+        .padding(.top, 2)
+        .onChange(of: strength) { if strength.rawValue > Password.Strength.weak.rawValue { AccessibilityNotification.Announcement(note(text)).post() } }
     }
 }
 
@@ -588,7 +632,7 @@ private struct ChangePassword: View {
     @State private var busy = false
     @State private var problem: String?
 
-    private var ready: Bool { !current.isEmpty && new.count >= PasswordField.shortest }
+    private var ready: Bool { !current.isEmpty && Password.missing(new).isEmpty }
 
     var body: some View {
         SettingsPage(title: "Change password") {
