@@ -148,7 +148,8 @@ enum ReferenceCatalog {
         let id: UUID
         let pinID: String
         let title: String
-        let pinURL: URL
+        /// Missing for our own photos.
+        let pinURL: URL?
         let setting: String?
         let pose: String?
     }
@@ -163,8 +164,8 @@ enum ReferenceCatalog {
                 id: entry.id,
                 title: entry.title,
                 assetName: entry.pinID,
-                credit: "Creator unverified",
-                license: "Rights unverified",
+                credit: entry.pinURL == nil ? "Poser" : "Creator unverified",
+                license: entry.pinURL == nil ? "Our own photo" : "Rights unverified",
                 source: entry.pinURL,
                 setting: entry.setting,
                 pose: entry.pose
@@ -298,7 +299,7 @@ enum ReferenceCatalog {
         "Café": ["cafe"],
         "Street": ["street", "wall", "window"],
         "Steps": ["stairs"],
-        "Grass": ["park", "garden", "landscape"],
+        "Nature": ["park", "garden", "landscape"],
         "Water": ["beach", "waterfront"]
     ]
 

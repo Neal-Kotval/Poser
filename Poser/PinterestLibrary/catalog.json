@@ -3,6 +3,139 @@
   "rightsStatus": "unverified",
   "references": [
     {
+      "id": "633b652e-a827-0ab8-177c-fd963c397737",
+      "pinID": "own-0634",
+      "title": "Landscape \u00b7 Standing",
+      "setting": "landscape",
+      "pose": "standing"
+    },
+    {
+      "id": "9ddca261-3a6a-60bb-9652-ea79254f8b3e",
+      "pinID": "own-1052",
+      "title": "Landscape \u00b7 Standing",
+      "setting": "landscape",
+      "pose": "standing"
+    },
+    {
+      "id": "c1c6a537-8409-668d-0243-8846a43c5d59",
+      "pinID": "own-1058",
+      "title": "Landscape \u00b7 Standing",
+      "setting": "landscape",
+      "pose": "standing"
+    },
+    {
+      "id": "7fc9e753-4e72-abb8-2f4f-a91623f8a391",
+      "pinID": "own-1091",
+      "title": "Landscape \u00b7 Standing",
+      "setting": "landscape",
+      "pose": "standing"
+    },
+    {
+      "id": "a96ddef2-1c13-35b0-a2bd-513700d18875",
+      "pinID": "own-1991",
+      "title": "Landscape \u00b7 Standing",
+      "setting": "landscape",
+      "pose": "standing"
+    },
+    {
+      "id": "7996632c-9d37-b1ca-9a5d-cd9cf23fd873",
+      "pinID": "own-3666",
+      "title": "Wall \u00b7 Walking",
+      "setting": "wall",
+      "pose": "walking"
+    },
+    {
+      "id": "df5ea62b-9bce-4eb0-9a98-845399e0fae2",
+      "pinID": "own-3722",
+      "title": "Window \u00b7 Standing",
+      "setting": "window",
+      "pose": "standing"
+    },
+    {
+      "id": "3b836a9a-d49f-b6fa-4695-6bbd3a51acfd",
+      "pinID": "own-4484",
+      "title": "Wall \u00b7 Standing",
+      "setting": "wall",
+      "pose": "standing"
+    },
+    {
+      "id": "c095cab9-7bed-7265-bd6d-f40ccdeade73",
+      "pinID": "own-4496",
+      "title": "Waterfront \u00b7 Standing",
+      "setting": "waterfront",
+      "pose": "standing"
+    },
+    {
+      "id": "2218aab9-970d-daff-b395-a54b6da51534",
+      "pinID": "own-4559",
+      "title": "Waterfront \u00b7 Lying",
+      "setting": "waterfront",
+      "pose": "lying"
+    },
+    {
+      "id": "356ed1df-b211-fa4d-93e5-1126952c84df",
+      "pinID": "own-5165",
+      "title": "Beach \u00b7 Lying",
+      "setting": "beach",
+      "pose": "lying"
+    },
+    {
+      "id": "61910a1a-d33c-0f4b-08f7-fc7e6523ffa3",
+      "pinID": "own-5223",
+      "title": "Beach \u00b7 Sitting",
+      "setting": "beach",
+      "pose": "sitting"
+    },
+    {
+      "id": "bea83905-6b3f-aeea-aefa-cd34dbac7cd0",
+      "pinID": "own-6354",
+      "title": "Landscape \u00b7 Interacting",
+      "setting": "landscape",
+      "pose": "interacting"
+    },
+    {
+      "id": "5af3acd0-38ef-4489-aa59-d26adbdc44ca",
+      "pinID": "own-6631",
+      "title": "Wall \u00b7 Standing",
+      "setting": "wall",
+      "pose": "standing"
+    },
+    {
+      "id": "d49ab6ac-7fa9-d77d-9504-034306129278",
+      "pinID": "own-6635",
+      "title": "Stairs \u00b7 Leaning",
+      "setting": "stairs",
+      "pose": "leaning"
+    },
+    {
+      "id": "ac63b8a3-3dd1-c6bd-9798-ccf8164f25fd",
+      "pinID": "own-6679",
+      "title": "Stairs \u00b7 Standing",
+      "setting": "stairs",
+      "pose": "standing"
+    },
+    {
+      "id": "7f833774-c868-7fef-5a61-b3bb02b20e47",
+      "pinID": "own-6874",
+      "title": "Waterfront \u00b7 Turning",
+      "setting": "waterfront",
+      "pose": "turning"
+    },
+    {
+      "id": "5912770f-4cc0-f0dd-ad82-8e856976c7e6",
+      "pinID": "own-7981",
+      "title": "Landscape \u00b7 Sitting",
+      "setting": "landscape",
+      "pose": "sitting"
+    },
+    {
+      "id": "17644c9a-7b08-eddd-66b9-b15e912780f3",
+      "pinID": "own-8159",
+      "title": "Wall \u00b7 Interacting",
+      "setting": "wall",
+      "pose": "interacting"
+    },
+    {
       "id": "6b19e55f-249f-5158-8538-914b5eb85d1d",
       "pinID": "pin-12103492742519361",
       "title": "Street \u00b7 Walking",

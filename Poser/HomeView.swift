@@ -195,7 +195,7 @@ struct HomeView: View {
         ("cafe", "Café", "cup"),
         ("street", "Street", "taxi"),
         ("stairs", "Steps", "steps"),
-        ("grass", "Grass", "flower"),
+        ("grass", "Nature", "flower"),
         ("water", "Water", "boat")
     ]
     // Everyone here has a cutout sharp enough to fill the space it gets.
