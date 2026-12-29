@@ -116,8 +116,57 @@ struct PageDraft {
     }
 }
 
+/// The trash that shows while a sticker is being dragged.
+struct StickerBin: Equatable {
+    /// How far above the trash a caught sticker hovers, so the finger doesn't cover it.
+    static let hover: CGFloat = 78
+
+    var center: CGPoint
+    private(set) var isHolding = false
+
+    init(center: CGPoint) { self.center = center }
+
+    /// Letting go takes a longer move than catching, so a finger near the edge doesn't flicker between the two.
+    mutating func follow(_ finger: CGPoint) {
+        isHolding = hypot(finger.x - center.x, finger.y - center.y) < (isHolding ? 84 : 60)
+    }
+}
+
+private struct BinCircle: View {
+    let isHolding: Bool
+
+    var body: some View {
+        Icon(name: "trash", size: 24)
+            .foregroundStyle(isHolding ? .white : Color.poserInk)
+            .frame(width: 60, height: 60)
+            .background(isHolding ? Color.poserDeleteFill : .poserTile, in: Circle())
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+            .scaleEffect(isHolding ? 1.2 : 1)
+    }
+}
+
+/// Shrinks a sticker and carries it over the trash. Only the pull animates, so the sticker still follows the finger exactly.
+private struct BinPull: GeometryEffect {
+    var pull: CGFloat
+    let move: CGSize
+    let scale: CGFloat
+
+    var animatableData: CGFloat {
+        get { pull }
+        set { pull = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let scale = 1 + (scale - 1) * pull
+        return ProjectionTransform(CGAffineTransform(translationX: size.width / 2 + move.width * pull, y: size.height / 2 + move.height * pull)
+            .scaledBy(x: scale, y: scale)
+            .translatedBy(x: -size.width / 2, y: -size.height / 2))
+    }
+}
+
 struct StickerPage<Item: View>: View {
     let placed: [CompletedShot]
+    var bin: StickerBin?
     @ViewBuilder let item: (CompletedShot) -> Item
 
     var body: some View {
@@ -130,6 +179,13 @@ struct StickerPage<Item: View>: View {
                         .position(place.center)
                         .zIndex(Double(place.order))
                 }
+            }
+            if let bin {
+                BinCircle(isHolding: bin.isHolding)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    .position(bin.center)
+                    .zIndex(Double(placed.compactMap(\.placement?.order).max() ?? 0) - 0.5)
+                    .accessibilityHidden(true)
             }
         }
         .frame(width: StickerPlacement.pageWidth, height: StickerPlacement.pageHeight(placed.compactMap(\.placement)), alignment: .topLeading)
@@ -163,6 +219,7 @@ struct StickerBoard<Header: View, Blank: View>: View {
     /// How far the page has scrolled itself, so a sticker on its way back lands on its spot.
     @State private var shift: CGFloat = 0
     @State private var squash: CGFloat = 1
+    @State private var bin: StickerBin?
     @State private var landing: UUID?
     @State private var slaps = 0
     @State private var saving = false
@@ -185,9 +242,9 @@ struct StickerBoard<Header: View, Blank: View>: View {
                 VStack(alignment: .leading, spacing: 20) {
                     header.padding(.horizontal, 20)
                     if store.placed.isEmpty, draft == nil { blank }
-                    StickerPage(placed: shown) { item($0) }
+                    StickerPage(placed: shown, bin: bin) { item($0) }
                         .frame(minHeight: draft == nil && roomBelow == 0 ? 1 : area.height, alignment: .top)
-                        .overlay { touches }
+                        .overlay { touches(bottom: area.maxY + screen.safeAreaInsets.bottom) }
                         .tracked("page", in: frames)
                         .frame(maxWidth: .infinity)
                 }
@@ -203,10 +260,16 @@ struct StickerBoard<Header: View, Blank: View>: View {
             .overlay(alignment: .bottom) { cardLayer(area) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if draft != nil { controls.transition(.opacity) }
+            if draft != nil {
+                controls
+                    .opacity(bin == nil ? 1 : 0)
+                    .allowsHitTesting(bin == nil)
+                    .transition(.opacity)
+            }
         }
         .sensoryFeedback(.impact(flexibility: .rigid, intensity: 1), trigger: slaps)
         .sensoryFeedback(.impact(weight: .light), trigger: draft?.selected) { _, now in now != nil }
+        .sensoryFeedback(.impact(weight: .medium), trigger: bin?.isHolding == true) { _, holding in holding }
         .task(id: store.placed.map(\.id)) {
             for shot in store.placed where images[shot.id] == nil {
                 let cutout = await StickerRenderer.cutout(at: store.photoURL(for: shot))
@@ -229,6 +292,7 @@ struct StickerBoard<Header: View, Blank: View>: View {
                 .shadow(color: .black.opacity(lifted ? 0.24 : 0.32), radius: lifted ? 11.5 : 2.5, y: lifted ? 18 : 3)
                 .scaleEffect(lifted ? PageDraft.raise : pressed == shot.id ? 0.96 : 1)
                 .scaleEffect(landing == shot.id ? squash : 1)
+                .modifier(binPull(lifted ? place : nil))
                 .opacity(gone ? 0 : opened == nil || opened == shot.id || justBack == shot.id ? 1 : 0.3)
                 .animation(gone ? nil : .poserFade, value: opened)
                 .background {
@@ -251,6 +315,10 @@ struct StickerBoard<Header: View, Blank: View>: View {
                                 draft?.settle()
                             }
                         }
+                        Button("Remove from your page") {
+                            select(shot.id)
+                            removeSelected()
+                        }
                     }
                 }
         }
@@ -262,7 +330,41 @@ struct StickerBoard<Header: View, Blank: View>: View {
          ("Bigger", .zero, 1.2, 0), ("Smaller", .zero, 1 / 1.2, 0), ("Turn left", .zero, 1, -10), ("Turn right", .zero, 1, 10)]
     }
 
-    private var touches: some View {
+    private func binPull(_ place: StickerPlacement?) -> BinPull {
+        guard let bin, let place else { return BinPull(pull: 0, move: .zero, scale: 1) }
+        // The page turns the sticker after this, so the way to the trash is turned back first.
+        let way = CGPoint(x: bin.center.x - place.x, y: bin.center.y - StickerBin.hover - place.y)
+            .applying(CGAffineTransform(rotationAngle: -place.angle * .pi / 180))
+        return BinPull(pull: bin.isHolding ? 1 : 0, move: CGSize(width: way.x, height: way.y), scale: 84 / max(place.width, place.height, 84))
+    }
+
+    private func removeSelected() {
+        guard !saving else { return }
+        withAnimation(.poserFade) { draft?.removeSelected() }
+        AccessibilityNotification.Announcement("Sticker removed").post()
+    }
+
+    /// The trash takes the place of the buttons, near the bottom of the screen.
+    private func drag(to finger: CGPoint, bottom: CGFloat) {
+        guard !saving, draft?.selected != nil, let page = frames["page"] else { return }
+        let center = CGPoint(x: StickerPlacement.pageWidth / 2, y: bottom - 76 - page.minY)
+        var next = bin ?? StickerBin(center: center)
+        next.center = center
+        next.follow(finger)
+        guard next != bin else { return }
+        withAnimation(reduceMotion ? .poserFade : .poserSlap) { bin = next }
+    }
+
+    private func drop(completed: Bool) {
+        let caught = completed && bin?.isHolding == true
+        if caught { removeSelected() }
+        withAnimation(reduceMotion ? .poserFade : .poserSlap) {
+            bin = nil
+            if !caught { draft?.settle() }
+        }
+    }
+
+    private func touches(bottom: CGFloat) -> some View {
         PageTouch(arranging: draft != nil, tapsAnywhere: draft != nil || opened != nil) { point in
             StickerPlacement.hit(point, among: shown.compactMap { shot in shot.placement.map { (shot.id, $0) } })
         } onPress: { id in
@@ -275,8 +377,10 @@ struct StickerBoard<Header: View, Blank: View>: View {
             select(id)
         } onChange: { move, zoom, turn in
             if !saving { draft?.adjust(move, zoom, turn) }
-        } onEnd: {
-            withAnimation(reduceMotion ? nil : .poserSlap) { draft?.settle() }
+        } onDrag: { finger in
+            drag(to: finger, bottom: bottom)
+        } onEnd: { completed in
+            drop(completed: completed)
         }
         .allowsHitTesting(!saving && draft?.arrival == nil)
         .accessibilityHidden(true)
@@ -348,10 +452,6 @@ struct StickerBoard<Header: View, Blank: View>: View {
     private var controls: some View {
         HStack(spacing: 12) {
             if let id = draft?.selected, let image = images[id] {
-                ReviewCircle("Remove from your page", symbol: "trash", size: 54) {
-                    withAnimation(.poserFade) { draft?.removeSelected() }
-                }
-                .transition(.opacity)
                 FilledAction("Done", action: save)
                 ShareStickerCircle(image: image).id(id)
                     .transition(.opacity)
@@ -776,7 +876,9 @@ private struct PageTouch: UIViewRepresentable {
     let onHold: (UUID) -> Void
     let onSelect: (UUID) -> Void
     let onChange: (CGSize, CGFloat, Double) -> Void
-    let onEnd: () -> Void
+    let onDrag: (CGPoint) -> Void
+    /// False when the system cut the touch short.
+    let onEnd: (Bool) -> Void
 
     func makeCoordinator() -> Hands { Hands(self) }
 
@@ -835,8 +937,9 @@ private struct PageTouch: UIViewRepresentable {
                 page.onHold(id)
             } else if hold.state == .changed {
                 page.onChange(CGSize(width: point.x - last.x, height: point.y - last.y), 1, 0)
+                page.onDrag(hold.location(in: hold.view))
             } else {
-                page.onEnd()
+                page.onEnd(hold.state == .ended)
             }
             last = point
         }
@@ -846,6 +949,7 @@ private struct PageTouch: UIViewRepresentable {
             let moved = pan.translation(in: pan.view?.window)
             pan.setTranslation(.zero, in: pan.view?.window)
             page.onChange(CGSize(width: moved.x, height: moved.y), 1, 0)
+            if pan.state == .began || pan.state == .changed { page.onDrag(pan.location(in: pan.view)) }
             track(pan)
         }
 
@@ -875,7 +979,7 @@ private struct PageTouch: UIViewRepresentable {
             case .began, .changed: active.insert(gesture)
             default:
                 active.remove(gesture)
-                if active.isEmpty { page.onEnd() }
+                if active.isEmpty { page.onEnd(gesture.state == .ended) }
             }
         }
 

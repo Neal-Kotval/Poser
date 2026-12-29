@@ -272,6 +272,14 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(hit(200, 200), low, "touched last, so on top")
     }
 
+    func testTheTrashCatchesOnlyAFingerThatReachesIt() {
+        var bin = StickerBin(center: CGPoint(x: 195, y: 700))
+        for (y, holding) in [(600.0, false), (628, false), (650, true), (628, true), (600, false), (628, false)] {
+            bin.follow(CGPoint(x: 195, y: y))
+            XCTAssertEqual(bin.isHolding, holding, "at \(y)")
+        }
+    }
+
     func testShotsSavedBeforeStickersCouldBePlacedStillOpen() throws {
         let old = #"{"id":"\#(UUID().uuidString)","createdAt":0,"photoFilename":"a","referenceFilename":"b"}"#
         XCTAssertNil(try JSONDecoder().decode(CompletedShot.self, from: Data(old.utf8)).placement)
