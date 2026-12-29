@@ -14,5 +14,7 @@ each library photo with a retake of itself and with the four closest poses, and 
 bodies in `bodies.json`. The older matcher that only uses Vision's joints is shown next to it. Results are in
 [Live coaching](../../docs/live-coaching.md#measured).
 
+In pairs mode, "following a limb tip helps" means the exact body gets closer to the photo after the move the tip asks for.
+
 Edited copies are easier than real shoots. Phone tilt and roll, movement between frames, and face
 shadow are not covered, so a good score does not show that guidance helps on location.

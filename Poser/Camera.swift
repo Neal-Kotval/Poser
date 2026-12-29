@@ -24,6 +24,22 @@ enum PoseReadings {
         if tasks.count > 24 { tasks.removeFirst() }
         return task
     }
+
+    private static var details: [(id: UUID, task: Task<PhotoDetails?, Never>)] = []
+
+    static func details(of pose: PoseChoice) -> Task<PhotoDetails?, Never> {
+        if let known = details.first(where: { $0.id == pose.id }) { return known.task }
+        let task = Task<PhotoDetails?, Never> {
+            if let name = ReferenceCatalog.asset(id: pose.id)?.assetName, let known = PhotoDetails.bundled[name] { return known }
+            let body = await read(pose).value?.shotSpec.body
+            let result = await PhotoDetails.read(ReferenceCatalog.asset(id: pose.id)?.alone ?? pose.image, body: body)
+            if result == nil { details.removeAll { $0.id == pose.id } }
+            return result
+        }
+        details.append((pose.id, task))
+        if details.count > 24 { details.removeFirst() }
+        return task
+    }
 }
 
 final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCapturePhotoOutputReadinessCoordinatorDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -38,15 +54,27 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private let motion = CMMotionManager()
     private let targetLock = NSLock()
     private var target: (id: UUID, x: CGFloat)?
-    private var analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
+    private var analyzer = LiveFrameAnalyzer()
     private var analyzedTargetID: UUID?
     private var coach: LiveCoach?
     private var pose: PoseSkeleton?
     private var expiry: Task<Void, Never>?
     private var lastSwing = Date.distantPast
+    private var lastFollow = Date.distantPast
+    private var isBrightened = false
+    private var referenceDetails: PhotoDetails?
+    /// Nobody can copy a mirror selfie without a mirror, so the photo already says who holds the phone.
+    var isMirror: Bool { referenceDetails?.isMirror == true }
+    private var detailTips = DetailTips()
+    private var detailCheck: Task<Void, Never>?
+    private var subject: CGRect?
+    private var subjectBody: Body3D?
+    /// Set to have the next frame checked for details. Guarded by `targetLock`.
+    private var wantsFrame = false
+    private let frameContext = CIContext()
     private var wantsToRun = false
     private var isConfigured = false
-    private var developing: [Int64: (aspect: CGFloat, completion: (UIImage) -> Void)] = [:] {
+    private var developing: [Int64: (part: CGRect, completion: (UIImage) -> Void)] = [:] {
         didSet { photosDeveloping = developing.count }
     }
     /// Where focus follows the person, and nil while someone has tapped to choose it.
@@ -70,6 +98,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             preparation = (pose.id, Task {
                 configure(await PoseReadings.read(pose).value)
                 posed = true
+                readDetails(of: pose)
             })
         }
         let limit = Date().addingTimeInterval(0.9)
@@ -84,6 +113,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var isCapturing = false
     @Published private(set) var photosDeveloping = 0
     @Published private(set) var zoom: CGFloat = 1
+    /// How the picture is enlarged and slid so the person lands on the figure. See `AutoFrame`.
+    @Published private(set) var frame = AutoFrame()
+    private var isZoomChosen = false
     /// Below 1 only on phones with an ultra wide lens.
     #if targetEnvironment(simulator)
     @Published private(set) var minZoom: CGFloat = 0.5
@@ -94,10 +126,18 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var isPermissionDenied = false
     @Published var message: String?
     @Published var instruction: CoachInstruction = .checkSetup
+    /// Where their joints are, while a tip's arrow needs them.
     @Published var live: [PoseJoint: CGPoint] = [:]
     @Published var guide: Body3D?
     @Published var aspect: CGFloat = 0.75
-    @Published var finderSize = CGSize.zero
+    @Published var finderSize = CGSize.zero {
+        didSet {
+            guard let coach, finderSize != oldValue else { return }
+            coach.visibleRegion = visibleRegion
+            guide = coach.guideBody
+        }
+    }
+    private var visibleRegion: CGRect { FrameMapping.visibleRegion(frameAspect: aspect, viewSize: finderSize) }
 
     /// Full-size photos wait in memory, so a long burst pauses until some are saved.
     var canShoot: Bool { isReady && !isCapturing && photosDeveloping < 4 }
@@ -109,11 +149,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         live = [:]
         guide = nil
         coach = nil
+        frame = AutoFrame()
+        isZoomChosen = false
         pose = analysis?.poseSkeleton
+        referenceDetails = nil
+        forgetDetails()
         targetLock.withLock { target = nil }
         guard let analysis else { return }
         let spec = analysis.shotSpec.withSubjectBox(analysis.subjectBox)
-        let coach = LiveCoach(spec: spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
+        let coach = newCoach(for: spec)
         guide = coach.guideBody
         guard coach.canJudgePose else { return }
         self.coach = coach
@@ -121,45 +165,118 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         targetLock.withLock { target = (UUID(), coach.targetBox?.midX ?? 0.5) }
     }
 
+    /// Read ahead of time, so only the live frame is left to check once the pose matches.
+    @MainActor func readDetails(of pose: PoseChoice) {
+        guard let id = targetLock.withLock({ target?.id }) else { return }
+        Task { @MainActor in
+            // Opening the camera is busy enough already, unless there is nothing to work out.
+            if ReferenceCatalog.asset(id: pose.id).flatMap({ PhotoDetails.bundled[$0.assetName] }) == nil { try? await Task.sleep(for: .seconds(1.5)) }
+            guard targetLock.withLock({ target?.id }) == id else { return }
+            let details = await PoseReadings.details(of: pose).value
+            if targetLock.withLock({ target?.id }) == id {
+                referenceDetails = details
+                coach?.details = details
+            }
+        }
+    }
+
+    private func forgetDetails() {
+        detailTips = DetailTips()
+        detailCheck?.cancel()
+        detailCheck = nil
+        targetLock.withLock { wantsFrame = false }
+    }
+
+    private func checkDetails(in frame: CGImage) {
+        guard detailCheck == nil, let referenceDetails else { return }
+        let subject = subject, body = subjectBody
+        detailCheck = Task { @MainActor [weak self] in
+            let image = UIImage(cgImage: frame)
+            let seen = await PhotoDetails.read(image, subject: subject)
+            var tip = seen.flatMap { PhotoDetails.tip(reference: referenceDetails, shot: $0) }
+            if tip == nil, let object = referenceDetails.heldObject, let body, await PhotoDetails.handsAreEmpty(in: image, body: body) {
+                tip = "Ask them to hold \(object)"
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.detailCheck = nil
+            if self.detailTips.found(tip) {
+                self.targetLock.withLock { self.wantsFrame = true }
+            }
+        }
+    }
+
+    private func newCoach(for spec: ShotSpec) -> LiveCoach {
+        let coach = LiveCoach(spec: spec, referencePose: pose, liveAspect: aspect)
+        coach.visibleRegion = visibleRegion
+        coach.details = referenceDetails
+        coach.framesItself = true
+        coach.canEnlarge = !isZoomChosen
+        coach.frame = frame
+        return coach
+    }
+
     private func loseSubject() {
         guard let coach, !live.isEmpty || instruction.kind != .findSubject else { return }
         live = [:]
         if followed != nil { follow(Self.center) }
         instruction = .lostSubject
-        self.coach = LiveCoach(spec: coach.spec, referencePose: pose, liveAspect: aspect, switchAfter: 2)
+        frame = AutoFrame()
+        forgetDetails()
+        self.coach = newCoach(for: coach.spec)
     }
 
     private func receive(_ reading: LiveReading) {
         guard let coach else { return }
-        guard reading.subjectBox != nil, reading.body != nil || reading.pose != nil else {
-            loseSubject()
-            return
-        }
+        // One missed frame isn't an empty scene. The expiry below notices when they are really gone.
+        guard reading.subjectBox != nil, reading.body != nil || reading.pose != nil else { return }
+        var reading = reading
+        // Someone who set the brightness by hand knows how the light looks.
+        if followed == nil { reading.light = nil }
+        coach.zoom = zoom
+        coach.canZoomOut = zoom > minZoom + 0.05
+        coach.canZoomIn = zoom < 3
+        coach.canBrighten = !isBrightened
         let gravity = motion.deviceMotion?.gravity
         let roll = gravity.map { atan2($0.x, -$0.y) * 180 / .pi } ?? 0
-        let next = coach.update(reading: reading, pitchDegrees: 0, rollDegrees: roll)
+        let pitch = gravity.map { asin(max(-1, min(1, $0.z))) * 180 / .pi }
+        let next = coach.update(reading: reading, pitchDegrees: pitch, rollDegrees: roll)
+        if frame != coach.frame { frame = coach.frame }
         if let ratio = reading.frameAspect, ratio != aspect {
             aspect = ratio
+            coach.visibleRegion = visibleRegion
             guide = coach.guideBody
         }
-        let seen = reading.body?.visible ?? reading.joints
-        var joints = seen
-        for (joint, point) in seen {
-            if let previous = live[joint] {
-                joints[joint] = CGPoint(x: previous.x + (point.x - previous.x) * 0.55,
-                                        y: previous.y + (point.y - previous.y) * 0.55)
+        var shown = next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next
+        subject = reading.subjectBox
+        subjectBody = reading.body
+        let canCheck = referenceDetails != nil && ![.serious, .critical].contains(ProcessInfo.processInfo.thermalState)
+        if detailTips.shouldCheck(isMatched: shown.kind == .hold && canCheck) {
+            targetLock.withLock { wantsFrame = true }
+        }
+        if shown.kind == .hold, let detail = detailTips.current() { shown = .detail(detail) }
+        if shown.correction != nil || shown.kind == .panLeft || shown.kind == .panRight {
+            let seen = (reading.body?.visible ?? reading.joints).mapValues(frame.shown)
+            var joints = seen
+            for (joint, point) in seen {
+                if let previous = live[joint] {
+                    joints[joint] = CGPoint(x: previous.x + (point.x - previous.x) * 0.55,
+                                            y: previous.y + (point.y - previous.y) * 0.55)
+                }
             }
+            live = joints
+        } else if !live.isEmpty {
+            live = [:]
         }
-        live = joints
         if let box = reading.subjectBox {
-            let face = joints[.nose] ?? CGPoint(x: box.midX, y: box.minY + box.height * (reading.isFaceOnly ? 0.5 : 0.15))
-            if let followed, hypot(face.x - followed.x, face.y - followed.y) > 0.08 { follow(face) }
+            let face = reading.body?.head ?? reading.joints[.nose]
+                ?? CGPoint(x: box.midX, y: box.minY + box.height * (reading.isFaceOnly ? 0.5 : 0.15))
+            if let followed, hypot(face.x - followed.x, face.y - followed.y) > 0.08, Date().timeIntervalSince(lastFollow) > 0.3 { follow(face) }
         }
-        instruction = next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next
+        if shown != instruction { instruction = shown }
         guard !isDemo else { return }
         expiry?.cancel()
         expiry = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
             self?.loseSubject()
         }
     }
@@ -285,12 +402,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         #endif
     }
 
-    func capture(aspect: CGFloat, sample: UIImage?, completion: @escaping (UIImage) -> Void) {
+    func capture(sample: UIImage?, completion: @escaping (UIImage) -> Void) {
         guard canShoot else { return }
         message = nil
         let settings = AVCapturePhotoSettings()
         let id = settings.uniqueID
-        developing[id] = (aspect, completion)
+        developing[id] = (frame.source(of: visibleRegion), completion)
         #if targetEnvironment(simulator)
         finish(id, sample)
         #else
@@ -334,7 +451,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             return
         }
         photoQueue.async {
-            let cropped = Self.crop(image, aspect: photo.aspect)
+            let cropped = Self.crop(image, to: photo.part)
             DispatchQueue.main.async {
                 guard self.developing.removeValue(forKey: id) != nil else { return }
                 photo.completion(cropped)
@@ -360,13 +477,25 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
     }
 
-    /// `point` is in the preview's own coordinates.
+    /// Someone picked a zoom, so the picture stops enlarging itself until the next pose.
+    func chooseZoom(_ value: CGFloat, smoothly: Bool = false) {
+        isZoomChosen = true
+        coach?.canEnlarge = false
+        frame = AutoFrame()
+        coach?.frame = frame
+        setZoom(value, smoothly: smoothly)
+    }
+
+    /// `point` is a share of the finder.
     @MainActor func focus(at point: CGPoint) {
         followed = nil
-        aim(at: preview.layer.captureDevicePointConverted(fromLayerPoint: point), chosen: true)
+        let part = frame.source(of: visibleRegion), size = preview.bounds.size
+        let spot = CGPoint(x: (part.minX + point.x * part.width) * size.width, y: (part.minY + point.y * part.height) * size.height)
+        aim(at: preview.layer.captureDevicePointConverted(fromLayerPoint: spot), chosen: true)
     }
 
     func brighten(_ stops: Float) {
+        isBrightened = true
         adjust { $0.setExposureTargetBias(min(max(stops, $0.minExposureTargetBias), $0.maxExposureTargetBias)) }
     }
 
@@ -377,6 +506,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
 
     private func follow(_ point: CGPoint) {
         followed = point
+        lastFollow = Date()
+        isBrightened = false
         aim(at: Self.sensorPoint(point), chosen: false)
     }
 
@@ -415,16 +546,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
     }
 
-    static func crop(_ image: UIImage, aspect: CGFloat) -> UIImage {
-        guard aspect.isFinite, aspect > 0 else { return image }
-        let size = image.size
-        let width = min(size.width, size.height * aspect)
-        let height = width / aspect
+    /// `part` is a share of the photo from its top left.
+    static func crop(_ image: UIImage, to part: CGRect) -> UIImage {
+        let size = image.size, width = (size.width * part.width).rounded(), height = (size.height * part.height).rounded()
+        guard width >= 1, height >= 1 else { return image }
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale
         format.opaque = true
         return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
-            image.draw(at: CGPoint(x: (width - size.width) / 2, y: (height - size.height) / 2))
+            image.draw(at: CGPoint(x: -size.width * part.minX, y: -size.height * part.minY))
         }
     }
 
@@ -435,8 +565,17 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
         guard let current = targetLock.withLock({ target }) else { return }
         if analyzedTargetID != current.id {
-            analyzer = LiveFrameAnalyzer(minimumInterval: 0.3)
+            analyzer = LiveFrameAnalyzer()
             analyzedTargetID = current.id
+        }
+        if targetLock.withLock({ wantsFrame }), let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            targetLock.withLock { wantsFrame = false }
+            let image = CIImage(cvPixelBuffer: pixels).oriented(.right)
+            if let frame = frameContext.createCGImage(image, from: image.extent) {
+                DispatchQueue.main.async {
+                    if self.targetLock.withLock({ self.target?.id }) == current.id { self.checkDetails(in: frame) }
+                }
+            }
         }
         // With several lenses, Apple doesn't say which one the delivered lens data describes.
         let isZoomed = connection.inputPorts.contains {
@@ -549,7 +688,7 @@ struct ShootView: View {
     private var showsViewfinder: Bool { !showsScene && review == nil }
     /// Leaving now would lose a photo that isn't saved yet.
     private var isBusy: Bool { camera.isCapturing || camera.photosDeveloping > 0 }
-    private var matched: Bool { camera.instruction.kind == .hold }
+    private var matched: Bool { camera.instruction.kind.isMatch }
     private var sample: UIImage? { UIImage(named: "InspirationPortrait") }
     private var latestTake: CompletedShot? {
         pile.first { take in shoots.shots.contains { $0.id == take.id } }
@@ -586,6 +725,7 @@ struct ShootView: View {
                 let result = await PoseReadings.read(pose).value
                 guard !Task.isCancelled else { return }
                 camera.configure(result)
+                camera.readDetails(of: pose)
             }
             if let sample { await camera.analyzeSample(sample) }
         }
@@ -626,7 +766,7 @@ struct ShootView: View {
         .onChange(of: scenePhase) { _, _ in updateCamera() }
         .onChange(of: camera.instruction.kind) { old, kind in
             if old == .findSubject { introducing = false }
-            if kind != .hold { matchedPoseID = nil }
+            if !kind.isMatch { matchedPoseID = nil }
             if kind == .findSubject { savedBanner = false }
         }
         .task(id: waiting) {
@@ -684,12 +824,8 @@ struct ShootView: View {
                     ZStack {
                         if saveFailed, let pending = pending.first {
                             fill(pending.image, size: frame.size)
-                        } else if camera.isDemo, let sample {
-                            fill(sample, size: frame.size).scaleEffect(camera.zoom)
                         } else {
-                            CameraPreview(view: camera.preview)
-                                .opacity(camera.isLive ? 1 : 0)
-                                .animation(.easeOut(duration: 0.15), value: camera.isLive)
+                            picture(in: frame.size)
                         }
                         if showsGrid, pose != nil, !saveFailed {
                             ThirdsGrid().stroke(.white.opacity(0.6), lineWidth: 1)
@@ -716,7 +852,7 @@ struct ShootView: View {
                     .gesture(SpatialTapGesture().onEnded { tap in
                         guard camera.isReady, !saveFailed else { return }
                         focusMark = FocusMark(point: tap.location)
-                        camera.focus(at: tap.location)
+                        camera.focus(at: CGPoint(x: tap.location.x / frame.size.width, y: tap.location.y / frame.size.height))
                     })
                     .simultaneousGesture(pinch)
                     .simultaneousGesture(brighten, isEnabled: focusMark != nil)
@@ -743,13 +879,35 @@ struct ShootView: View {
         }
     }
 
+    /// Everything the lens sees, larger than the finder, so it can slide without showing an edge.
+    private func picture(in finder: CGSize) -> some View {
+        let region = FrameMapping.visibleRegion(frameAspect: camera.aspect, viewSize: finder)
+        let whole = CGSize(width: finder.width / region.width, height: finder.height / region.height)
+        let corner = camera.frame.shown(CGPoint.zero)
+        return Group {
+            if camera.isDemo, let sample {
+                fill(sample, size: whole).scaleEffect(camera.zoom)
+            } else {
+                CameraPreview(view: camera.preview)
+                    .opacity(camera.isLive ? 1 : 0)
+                    .animation(.easeOut(duration: 0.15), value: camera.isLive)
+            }
+        }
+        .frame(width: whole.width, height: whole.height)
+        .scaleEffect(camera.frame.scale, anchor: .topLeading)
+        .offset(x: (corner.x - region.minX) * whole.width, y: (corner.y - region.minY) * whole.height)
+        .animation(.linear(duration: 0.12), value: camera.frame)
+        .frame(width: finder.width, height: finder.height, alignment: .topLeading)
+        .clipped()
+    }
+
     private var pinch: some Gesture {
         MagnifyGesture()
             .onChanged { value in
                 guard pose != nil, camera.isReady, !saveFailed else { return }
-                let start = pinchStart ?? camera.zoom
+                let start = pinchStart ?? camera.zoom * camera.frame.scale
                 pinchStart = start
-                camera.setZoom(start * value.magnification)
+                camera.chooseZoom(start * value.magnification)
             }
             .onEnded { _ in pinchStart = nil }
     }
@@ -768,9 +926,10 @@ struct ShootView: View {
     }
 
     private var zoomButton: some View {
-        let zoom = (camera.zoom * 10).rounded() / 10
-        let next = zoom == 1 ? 2 : zoom == 2 ? camera.minZoom : 1
-        return Button { camera.setZoom(next, smoothly: !reduceMotion) } label: {
+        let zoom = (camera.zoom * camera.frame.scale * 10).rounded() / 10
+        let lens = (camera.zoom * 10).rounded() / 10
+        let next = lens == 1 ? 2 : lens == 2 ? camera.minZoom : 1
+        return Button { camera.chooseZoom(next, smoothly: !reduceMotion) } label: {
             Text("\(zoom.formatted())×").font(.poser(15, .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)
                 .padding(.horizontal, 4)
@@ -834,11 +993,11 @@ struct ShootView: View {
         if saveFailed { return "Couldn’t save this take" }
         if let message = camera.message { return message }
         if pose == nil { return "Point at where you want to shoot" }
-        if matched, matchedPoseID == pose?.id { return "Saved. Take a few more" }
+        if camera.instruction.kind == .hold, matchedPoseID == pose?.id { return "Saved. Take a few more" }
         if savedBanner { return "Saved in Shots" }
         if showsReading { return "Getting your pose ready" }
-        if introducing, camera.guide != nil, camera.instruction.kind == .findSubject { return "Line them up with the blue figure" }
-        return camera.instruction.shootText
+        if introducing, camera.guide != nil, camera.instruction.kind == .findSubject { return "Line \(camera.isMirror ? "yourself" : "them") up with the blue figure" }
+        return camera.isMirror ? camera.instruction.mirrorText : camera.instruction.shootText
     }
 
     private func frameControls(top: CGFloat) -> some View {
@@ -1164,7 +1323,7 @@ struct ShootView: View {
         let selected = pose
         let date = Date()
         let wasMatched = matched
-        camera.capture(aspect: camera.finderSize.width / camera.finderSize.height, sample: sample) { image in
+        camera.capture(sample: sample) { image in
             if let selected {
                 pending.append(PendingTake(image: image, reference: selected, date: date, matched: wasMatched))
                 savePending()

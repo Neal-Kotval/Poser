@@ -30,7 +30,7 @@ func exposure(_ image: UIImage, stops: CGFloat) -> UIImage? {
     return CIContext().createCGImage(output, from: input.extent).map { UIImage(cgImage: $0) }
 }
 
-/// Moves the subject sideways. Nil when the crop would also cut off a head or feet the photo shows.
+/// Moves the subject sideways, which also brings them a third closer. Nil when the crop would also cut off a head or feet the photo shows.
 func sideways(_ image: UIImage, _ analysis: PhotoAnalysis, x: CGFloat) -> UIImage? {
     let box = FrameMapping.boundingBox(of: analysis.shotSpec.silhouette) ?? analysis.subjectBox
     if let box, box.maxY < 0.99, box.height > 0.7 { return nil }
@@ -67,8 +67,8 @@ let breaks = [
     Break(name: "slightly darker", expected: good) { image, _ in exposure(image, stops: -0.4) },
     Break(name: "passerby", expected: good, apply: passerby),
     Break(name: "too close", expected: [.stepBack, .tiltDown, .tiltUp]) { image, _ in crop(image, x: 0.175, y: 0.175, scale: 0.65) },
-    Break(name: "subject too far left", expected: [.panLeft]) { image, analysis in sideways(image, analysis, x: 0.25) },
-    Break(name: "subject too far right", expected: [.panRight]) { image, analysis in sideways(image, analysis, x: 0) },
+    Break(name: "subject too far left", expected: [.panLeft, .stepBack]) { image, analysis in sideways(image, analysis, x: 0.25) },
+    Break(name: "subject too far right", expected: [.panRight, .stepBack]) { image, analysis in sideways(image, analysis, x: 0) },
     Break(name: "bottom cut off", expected: [.tiltDown, .stepBack]) { image, _ in crop(image, x: 0.15, y: 0, scale: 0.7) },
     Break(name: "much darker", expected: [.sceneLight, .faceShadow]) { image, _ in exposure(image, stops: -2.5) },
     Break(name: "much brighter", expected: [.sceneLight]) { image, _ in exposure(image, stops: 2.5) },
@@ -134,7 +134,7 @@ func evaluate(_ url: URL) async -> Outcome? {
     for item in breaks {
         guard let broken = item.apply(image, reference),
               let reading = liveReading(broken, targetX: target.midX) else { continue }
-        outcome.given.append((item.name, coach(placement).update(reading: reading, pitchDegrees: 0, rollDegrees: 0)))
+        outcome.given.append((item.name, coach(placement).update(reading: reading, pitchDegrees: nil, rollDegrees: 0)))
     }
     return outcome
 }

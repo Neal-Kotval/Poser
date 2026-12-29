@@ -13,7 +13,14 @@ enum ImportedStickers {
 enum StickerRenderer {
     static func sticker(from image: UIImage) async -> Sticker? { nil }
 }
-struct ReferenceAsset { let assetName: String }
+struct ReferenceAsset {
+    let assetName: String
+    var sharedPhoto: String? { nil }
+}
+enum BundledPeople {
+    struct Person { let body: [Double] }
+    static let named: [String: Person] = [:]
+}
 extension UIImage {
     var uprightCIImage: CIImage? { CIImage(image: self)?.oriented(CGImagePropertyOrientation(imageOrientation)) }
 }

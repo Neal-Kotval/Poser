@@ -40,6 +40,24 @@ struct PhotoAnalysis {
     let torsoJoints: [PoseJoint: CGPoint]
 }
 
+/// Where a face points, in degrees. Seen straight on, both are zero.
+struct FaceTurn: Equatable {
+    /// Positive to their left.
+    let yaw: Double
+    /// Positive when they look down.
+    let pitch: Double
+
+    init(yaw: Double, pitch: Double) {
+        self.yaw = yaw
+        self.pitch = pitch
+    }
+
+    init?(_ face: VNFaceObservation) {
+        guard let yaw = face.yaw?.doubleValue, let pitch = face.pitch?.doubleValue else { return nil }
+        self.init(yaw: yaw * 180 / .pi, pitch: pitch * 180 / .pi)
+    }
+}
+
 enum FaceLight {
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
@@ -158,10 +176,16 @@ struct PhotoLight: Equatable {
     private static func linear(_ value: UInt8) -> Double { pow(Double(value) / 255, 2.2) }
 }
 
-enum PoseJoint: String, CaseIterable {
+enum PoseJoint: String, CaseIterable, Codable {
     case nose, neck
     case leftShoulder, rightShoulder, leftElbow, rightElbow, leftWrist, rightWrist
     case leftHip, rightHip, leftKnee, rightKnee, leftAnkle, rightAnkle
+
+    /// The same joint on the other side.
+    var mirrored: PoseJoint {
+        let name = rawValue.hasPrefix("left") ? "right" + rawValue.dropFirst(4) : rawValue.hasPrefix("right") ? "left" + rawValue.dropFirst(5) : rawValue
+        return PoseJoint(rawValue: name) ?? self
+    }
 }
 
 struct PoseSkeleton {
@@ -402,6 +426,7 @@ enum AnalysisService {
             estimate.spec.faceLight = subjectFace.flatMap {
                 FaceLight.stops(in: CIImage(cgImage: cgImage).oriented(orientation), faceBox: $0)
             }
+            if subjectFace != nil { estimate.spec.faceTurn = primaryFace.flatMap(FaceTurn.init) }
             let light = PhotoLight.measure(image, outline: estimate.spec.silhouette,
                                            subjectBox: estimate.spec.subjectBox, faceBox: faceBox)
             estimate.spec.light = light
@@ -412,10 +437,11 @@ enum AnalysisService {
             outline.addLines(between: estimate.spec.silhouette)
             estimate.spec.body = estimate.spec.silhouette.count < 3 ? body : body?.trimmed { outline.contains($0) }
             if let body, let person = FrameMapping.boundingBox(of: estimate.spec.silhouette) ?? estimate.spec.subjectBox,
-               let quick = BodyReader.quickly(CIImage(cgImage: cgImage).oriented(orientation), person: person),
+               let quick = BodyReader.quicklySettled(CIImage(cgImage: cgImage).oriented(orientation), person: person),
                quick.miss(body.points, aspect: uprightAspect) < 0.3 {
                 estimate.spec.quickBody = quick
             }
+            estimate.spec.seenJoints = pose.flatMap { seen in body?.matched(Pose2DReader.points(seen), aspect: uprightAspect) }
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)

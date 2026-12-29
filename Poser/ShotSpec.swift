@@ -54,13 +54,16 @@ struct ShotSpec: Equatable {
     let imageAspect: CGFloat
     /// See `FaceLight.stops`. Nil when no face was readable.
     var faceLight: Double? = nil
+    var faceTurn: FaceTurn? = nil
     var light: PhotoLight? = nil
     /// Head and torso joints in photo coordinates. Unlike an outline, their spacing keeps growing
     /// when the body runs past the edge.
     var torsoJoints: [PoseJoint: CGPoint] = [:]
     var body: Body3D? = nil
-    /// The same person read by the model the live camera uses. See `PoseMatcher.compare(references:live:seen:)`.
+    /// The same person read by the model the live camera uses. See `PoseMatcher.compare(references:live:doubt:)`.
     var quickBody: Body3D? = nil
+    /// Joints Vision sees anywhere in the photo, by the body's names. Without them, a limb is hidden. Nil when Vision didn't find the person.
+    var seenJoints: Set<PoseJoint>? = nil
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,

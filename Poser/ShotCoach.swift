@@ -134,34 +134,54 @@ enum LocalShotCoach {
 
 /// Things the pose score can't show: gaze, a smile, what the hands are doing, and what they hold.
 /// Only includes details that were right often enough on test photos. Leaning and crossed arms were not.
-struct PhotoDetails {
-    enum Hands { case inPockets, onLapOrKnees, touchingFaceOrHair, other }
-    enum Prop: String { case phone, cup }
+struct PhotoDetails: Codable {
+    enum Hands: String, Codable { case inPockets, onLapOrKnees, touchingFaceOrHair, other }
+    enum Prop: String, Codable { case phone, cup }
+    private enum CodingKeys: String, CodingKey { case looksAtCamera, smiling, hands, prop, pockets, touches, isMirror }
+
+    /// What `read` says about each library photo, saved ahead of time by Tools/ReferenceLibrary/details.sh.
+    static let bundled: [String: PhotoDetails] = {
+        guard let url = Bundle.main.url(forResource: "details", withExtension: "json", subdirectory: "PinterestLibrary"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: PhotoDetails].self, from: data)) ?? [:]
+    }()
 
     var looksAtCamera: Bool?
     var smiling: Bool?
     var hands: Hands?
     var prop: Prop?
+    /// Wrists whose hand is in a pocket, from a close look at each hand by a hip.
+    var pockets: [PoseJoint]?
+    /// What each hand holds or rests on.
+    var touches: [Touch]?
+    /// They took it themselves, in a mirror.
+    var isMirror: Bool?
+    struct Touch: Codable, Equatable {
+        let hand: PoseJoint
+        /// Ready to be said, such as "a railing".
+        let object: String
+        let isHeld: Bool
+    }
     /// How close the nearest wrist is to where each hand position would put it, in torso lengths.
     var wristGaps: [Hands: CGFloat] = [:]
 
     /// The one detail most worth fixing, or nil when nothing clearly differs.
     static func tip(reference: PhotoDetails, shot: PhotoDetails) -> String? {
         if let prop = reference.prop {
-            if shot.prop != prop { return "Hold a \(prop.rawValue) like in the reference." }
+            if shot.prop != prop { return "Ask them to hold a \(prop.rawValue)" }
         } else if let current = shot.hands, current != reference.hands, !shot.mayAlreadyHave(reference.hands) {
             switch reference.hands {
-            case .inPockets: return "Put a hand in your pocket like in the reference."
-            case .onLapOrKnees: return "Rest your hands on your lap or knees like in the reference."
-            case .touchingFaceOrHair: return "Bring a hand to your face or hair like in the reference."
+            case .inPockets: return "Ask them to put a hand in their pocket"
+            case .onLapOrKnees: return "Ask them to rest their hands on their lap or knees"
+            case .touchingFaceOrHair: return "Ask them to bring a hand to their face or hair"
             case .other, nil: break
             }
         }
         if let target = reference.looksAtCamera, let current = shot.looksAtCamera, target != current {
-            return target ? "Look at the camera like in the reference." : "Look away from the camera like in the reference."
+            return target ? "Ask them to look at the camera" : "Ask them to look away from the camera"
         }
         guard let target = reference.smiling, let current = shot.smiling, target != current else { return nil }
-        return target ? "Smile like in the reference." : "Relax your smile like in the reference."
+        return target ? "Ask them to smile" : "Ask them to relax their smile"
     }
 
     /// The model sometimes misses a hand that is already in place, so a wrist close to it wins.
@@ -169,12 +189,181 @@ struct PhotoDetails {
         target.flatMap { wristGaps[$0] }.map { $0 < Self.wristGapLimit } ?? false
     }
 
+    func isInPocket(_ wrist: PoseJoint) -> Bool {
+        guard let pockets, !pockets.isEmpty else { return hands == .inPockets }
+        return pockets.contains(wrist)
+    }
+
+    func support(of hand: PoseJoint) -> String? { touches?.first { $0.hand == hand && !$0.isHeld }?.object }
+    /// Something to lean on, so not the ground.
+    var support: String? { touches?.first { !$0.isHeld && Self.supports.values.contains($0.object) }?.object }
+    /// `tip` already covers a phone or cup it saw in the whole photo.
+    var heldObject: String? { prop == nil ? touches?.first(where: \.isHeld)?.object : nil }
+
     static let wristGapLimit: CGFloat = 0.4
 
     /// Nil when the phone can't run the model (needs iOS 27 and Apple Intelligence) or it fails.
-    static func read(_ image: UIImage) async -> PhotoDetails? {
+    /// `subject` says which person to read, from the top left. Without it, the biggest one.
+    /// `body` is that person in 3D, which shows where to look closer.
+    static func read(_ image: UIImage, subject: CGRect? = nil, body: Body3D? = nil) async -> PhotoDetails? {
+        guard hasModel else { return withoutModel(image, subject: subject) }
+        var details = await readPerson(image, subject: subject)
+        if let body, #available(iOS 27.0, *), case .available = SystemLanguageModel.default.availability {
+            let pockets = await pockets(in: image, body: body)
+            let touches = await touches(in: image, body: body, skipping: pockets)
+            if details != nil || !pockets.isEmpty || !touches.isEmpty {
+                details = details ?? PhotoDetails()
+                details?.pockets = pockets
+                details?.touches = touches
+                details?.isMirror = await isMirrorSelfie(image, body: body, touches: touches)
+            }
+        }
+        return details
+    }
+
+    private static var hasModel: Bool {
+        if #available(iOS 27.0, *), case .available = SystemLanguageModel.default.availability { return true }
+        return false
+    }
+
+    /// Phones without the model can still tell that someone isn't smiling: right 142 of 145 times. "Smiling" was right
+    /// 44 of 58 times, so it isn't used.
+    private static func withoutModel(_ image: UIImage, subject: CGRect?) -> PhotoDetails? {
+        guard let person = croppedToPerson(image, subject: subject), let face = person.face else { return nil }
+        let size = image.size, box = face.boundingBox, side = box.width * size.width * 2
+        let close = square(of: image, around: CGPoint(x: box.midX * size.width, y: (1 - box.midY) * size.height), side: side)
+        let detector = CIDetector(ofType: CIDetectorTypeFace, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        guard let close, let seen = detector?.features(in: CIImage(cgImage: close), options: [CIDetectorSmile: true]).first as? CIFaceFeature,
+              !seen.hasSmile else { return nil }
+        var details = PhotoDetails()
+        details.smiling = false
+        return details
+    }
+
+    private static func square(of image: UIImage, around point: CGPoint, side: CGFloat) -> CGImage? {
+        let scale = 640 / side, format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 640, height: 640), format: format).image { _ in
+            image.draw(in: CGRect(x: 320 - point.x * scale, y: 320 - point.y * scale, width: image.size.width * scale, height: image.size.height * scale))
+        }.cgImage
+    }
+
+    /// The model's words for things worth asking for, and how to say them. Anything else stays unsaid.
+    private static let holdable = words([
+        "a phone": "phone smartphone cellphone", "a cup": "cup mug coffee glass drink coffeecup", "a bottle": "bottle", "a can": "can",
+        "a book": "book magazine", "a newspaper": "newspaper", "flowers": "flower flowers bouquet", "an umbrella": "umbrella",
+        "a camera": "camera", "a hat": "hat cap", "a bag": "bag handbag purse tote backpack", "a guitar": "guitar", "a skateboard": "skateboard"
+    ])
+    private static let supports = words([
+        "a railing": "rail railing handrail banister balustrade bar balcony", "a fence": "fence gate", "a wall": "wall", "a tree": "tree trunk",
+        "a pole": "pole post lamppost column pillar", "a table": "table desk", "a counter": "counter", "a ledge": "ledge window windowsill sill",
+        "a car": "car vehicle", "a door": "door doorway doorframe", "a rock": "rock boulder"
+    ])
+    private static let grounds = words([
+        "the ground": "ground floor pavement sidewalk sand", "the grass": "grass", "the steps": "step steps stair stairs", "the bench": "bench"
+    ])
+    private static func words(_ phrases: [String: String]) -> [String: String] {
+        phrases.reduce(into: [:]) { all, phrase in phrase.value.split(separator: " ").forEach { all[String($0)] = phrase.key } }
+    }
+
+    /// The last word that means something, so "metal railing" is a railing.
+    static func phrase(for object: String, isHeld: Bool, isLow: Bool) -> String? {
+        let known = isHeld ? holdable : isLow ? supports.merging(grounds) { $1 } : supports
+        return object.lowercased().split { !$0.isLetter }.reversed().lazy.compactMap { known[String($0)] }.first
+    }
+
+    /// Two looks, one closer than the other, have to name the same thing. The model likes to say a hand rests on whatever is
+    /// behind it, so the body has to allow it: a hand on their own body or hanging down rests on nothing else.
+    @available(iOS 27.0, *)
+    static func touches(in image: UIImage, body: Body3D, skipping pockets: [PoseJoint]) async -> [Touch] {
+        let shape = BodyShape(body, aspect: image.size.width / image.size.height), isLow = shape.posture == .sitting || shape.isLow
+        var found: [Touch] = []
+        for (hand, isLeft) in [(PoseJoint.leftWrist, true), (.rightWrist, false)] where shape.shown.contains(hand) && !pockets.contains(hand) {
+            let spot = shape.handSpot(isLeft: isLeft)
+            func look(_ meters: CGFloat) async -> Touch? {
+                guard let seen = await lookAtHand(isLeft: isLeft, in: image, body: body, meters: meters),
+                      seen.use == .holdingAnObject || seen.use == .restingOnSomething && spot == nil,
+                      let object = phrase(for: seen.object, isHeld: seen.use == .holdingAnObject, isLow: isLow) else { return nil }
+                return Touch(hand: hand, object: object, isHeld: seen.use == .holdingAnObject)
+            }
+            if let touch = await look(0.7), await look(1.1) == touch { found.append(touch) }
+        }
+        return found
+    }
+
+    /// The model alone also says this about people who only hold a phone, a third of the time. Someone who takes a mirror
+    /// selfie faces the mirror with the phone up, and with that it was right 35 of 38 times and found 35 of 41.
+    @available(iOS 27.0, *)
+    static func isMirrorSelfie(_ image: UIImage, body: Body3D, touches: [Touch]) async -> Bool {
+        let shape = BodyShape(body, aspect: image.size.width / image.size.height)
+        let holding = touches.filter { $0.isHeld && ["a phone", "a camera"].contains($0.object) }.map(\.hand)
+        let lowest = shape.back.y - 0.35 * simd_length(shape.back)
+        guard let yaw = shape.yawDegrees, abs(yaw) < 75, holding.contains(where: { shape.joints[$0]!.y > lowest }) else { return false }
+        let side = max(image.size.width, image.size.height)
+        guard let picture = square(of: image, around: CGPoint(x: image.size.width / 2, y: image.size.height / 2), side: side) else { return false }
+        let seen = try? await LanguageModelSession().respond(
+            to: Prompt {
+                "Look at how this photo of a person was taken."
+                Attachment(picture)
+            },
+            generating: SeenShot.self,
+            options: GenerationOptions(sampling: .greedy)
+        ).content
+        return seen?.way == .mirrorSelfie
+    }
+
+    /// True only when every hand that shows is clearly not holding anything.
+    static func handsAreEmpty(in image: UIImage, body: Body3D) async -> Bool {
+        guard #available(iOS 27.0, *), hasModel else { return false }
+        let hands = [(PoseJoint.leftWrist, true), (.rightWrist, false)].filter { body.visible[$0.0] != nil }
+        for (_, isLeft) in hands {
+            guard let seen = await lookAtHand(isLeft: isLeft, in: image, body: body, meters: 0.7),
+                  seen.use != .holdingAnObject, seen.use != .cannotTell else { return false }
+        }
+        return !hands.isEmpty
+    }
+
+    @available(iOS 27.0, *)
+    private static func lookAtHand(isLeft: Bool, in image: UIImage, body: Body3D, meters: CGFloat) async -> SeenTouch? {
+        let size = image.size, wrist = body.points[isLeft ? .leftWrist : .rightWrist]!, elbow = body.points[isLeft ? .leftElbow : .rightElbow]!
+        // The hand is a little past the wrist.
+        let point = CGPoint(x: (wrist.x + (wrist.x - elbow.x) * 0.3) * size.width, y: (wrist.y + (wrist.y - elbow.y) * 0.3) * size.height)
+        guard let picture = square(of: image, around: point, side: body.pointsPerMeter * size.height * meters) else { return nil }
+        return try? await LanguageModelSession().respond(
+            to: Prompt {
+                "This picture is centered on one hand of a person."
+                Attachment(picture)
+            },
+            generating: SeenTouch.self,
+            options: GenerationOptions(sampling: .greedy)
+        ).content
+    }
+
+    /// Asked about the whole person, the model misses half the pockets. Close up it still misses some, but "in a pocket"
+    /// was never wrong on 48 people without one. Its other answers were often wrong, so they aren't used.
+    @available(iOS 27.0, *)
+    private static func pockets(in image: UIImage, body: Body3D) async -> [PoseJoint] {
+        let size = image.size, shape = BodyShape(body, aspect: size.width / size.height), side = body.pointsPerMeter * size.height * 0.8
+        var found: [PoseJoint] = []
+        for (wrist, isLeft) in [(PoseJoint.leftWrist, true), (.rightWrist, false)] where shape.shown.contains(wrist) && shape.handSpot(isLeft: isLeft) == .hip {
+            let point = body.points[wrist]!
+            guard let picture = square(of: image, around: CGPoint(x: point.x * size.width, y: point.y * size.height), side: side) else { continue }
+            let seen = try? await LanguageModelSession().respond(
+                to: Prompt {
+                    "This picture is centered on one hand or wrist of a person. Say where that hand is."
+                    Attachment(picture)
+                },
+                generating: SeenHand.self,
+                options: GenerationOptions(sampling: .greedy)
+            ).content
+            if seen?.place == .insidePocket { found.append(wrist) }
+        }
+        return found
+    }
+
+    private static func readPerson(_ image: UIImage, subject: CGRect?) async -> PhotoDetails? {
         guard #available(iOS 27.0, *), case .available = SystemLanguageModel.default.availability,
-              let person = await Task.detached(operation: { croppedToPerson(image) }).value else { return nil }
+              let person = await Task.detached(operation: { croppedToPerson(image, subject: subject) }).value else { return nil }
         let session = LanguageModelSession()
         guard let seen = try? await session.respond(
             to: Prompt {
@@ -193,7 +382,7 @@ struct PhotoDetails {
         let wristGaps: [Hands: CGFloat]
     }
 
-    private static func croppedToPerson(_ image: UIImage) -> Person? {
+    private static func croppedToPerson(_ image: UIImage, subject: CGRect?) -> Person? {
         let scale = min(1, 1200 / max(image.size.width, image.size.height, 1))
         let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
         let format = UIGraphicsImageRendererFormat()
@@ -206,9 +395,12 @@ struct PhotoDetails {
         let faces = VNDetectFaceRectanglesRequest()
         let poses = VNDetectHumanBodyPoseRequest()
         try? VNImageRequestHandler(cgImage: cgImage).perform([request, faces, poses])
-        guard let box = request.results?.map(\.boundingBox).max(by: { $0.width * $0.height < $1.width * $1.height }) else {
-            return nil
+        let wanted = subject.map { CGRect(x: $0.minX, y: 1 - $0.maxY, width: $0.width, height: $0.height) } ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        func shown(_ box: CGRect) -> CGFloat {
+            let shared = box.intersection(wanted)
+            return shared.isNull ? 0 : shared.width * shared.height
         }
+        guard let box = request.results?.map(\.boundingBox).max(by: { shown($0) < shown($1) }), shown(box) > 0 else { return nil }
         let person = CGRect(x: box.minX * size.width, y: (1 - box.maxY) * size.height,
                             width: box.width * size.width, height: box.height * size.height)
         let inset = -0.12 * max(person.width, person.height)
@@ -273,6 +465,84 @@ private extension PhotoDetails {
         default: break
         }
     }
+}
+
+/// When to look for a detail, and how long to show it. One look each time the pose settles, since a look takes a second or more.
+struct DetailTips {
+    private var heldSince: Date?
+    private var lastCheck = Date.distantPast
+    private var needsCheck = true
+    private var candidate: String?
+    private var next: String?
+    private var shownSince: Date?
+    private var given: Set<String> = []
+
+    /// Call with every reading. True when it's time to look at a frame.
+    mutating func shouldCheck(isMatched: Bool, now: Date = Date()) -> Bool {
+        guard isMatched else {
+            heldSince = nil
+            candidate = nil
+            next = nil
+            shownSince = nil
+            needsCheck = true
+            return false
+        }
+        heldSince = heldSince ?? now
+        // People are often still moving when the pose first matches.
+        guard needsCheck, let heldSince, now.timeIntervalSince(heldSince) >= 0.7, now.timeIntervalSince(lastCheck) >= 10 else { return false }
+        needsCheck = false
+        lastCheck = now
+        return true
+    }
+
+    /// Two looks have to agree, because one alone was wrong about three times as often. True when a second is needed.
+    /// The same detail is only asked for once.
+    mutating func found(_ tip: String?) -> Bool {
+        let first = candidate
+        candidate = nil
+        guard heldSince != nil, let tip, !given.contains(tip) else { return false }
+        if first == nil {
+            candidate = tip
+            return true
+        }
+        guard first == tip else { return false }
+        next = tip
+        shownSince = nil
+        return false
+    }
+
+    /// The tip to show instead of "take the shot".
+    mutating func current(now: Date = Date()) -> String? {
+        guard let tip = next else { return nil }
+        given.insert(tip)
+        let since = shownSince ?? now
+        shownSince = since
+        if now.timeIntervalSince(since) < 6 { return tip }
+        next = nil
+        return nil
+    }
+}
+
+@Generable
+private struct SeenShot {
+    @Generable enum Way { case mirrorSelfie, takenBySomeoneElse, cannotTell }
+
+    @Guide(description: "How the photo was taken. A mirror selfie shows the person's reflection, pointing the phone or camera that takes the photo at the mirror.") var way: Way
+}
+
+@Generable
+private struct SeenTouch {
+    @Generable enum Use { case holdingAnObject, restingOnSomething, touchingTheirOwnBodyOrClothes, notTouchingAnything, cannotTell }
+
+    @Guide(description: "What the hand in the middle of the picture is doing") var use: Use
+    @Guide(description: "The object that hand is holding or resting on, in one or two plain words. Say nothing if there is none.") var object: String
+}
+
+@Generable
+private struct SeenHand {
+    @Generable enum Place { case insidePocket, restingOnHipOrWaist, hangingFree, holdingSomething, touchingSomethingElse, notVisible }
+
+    @Guide(description: "Where the hand at the end of the arm in the middle of the picture is") var place: Place
 }
 
 /// The model picks from every option, including ones no tip uses, so it isn't pushed into a wrong answer.

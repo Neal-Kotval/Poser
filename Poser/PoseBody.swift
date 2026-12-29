@@ -16,6 +16,8 @@ struct Body3D: Equatable {
     /// Meters toward the camera, measured from the hips.
     private(set) var depth: [PoseJoint: Float] = [:]
     let headDepth: Float
+    /// From the right ear to the left one, in meters with Y up and Z toward the camera. Library poses don't have it.
+    var ears: SIMD3<Float>?
     /// Two points a meter apart, which carry the scale along when the body is moved.
     private var rulerTop = CGPoint.zero, rulerBottom: CGPoint
     /// Hips whose leg the photo doesn't show at all, and how much of the back is left when both are gone.
@@ -74,6 +76,13 @@ struct Body3D: Equatable {
         return copy
     }
 
+    /// Around the joints and head, with room for the rest of the head, hands and feet.
+    func box(aspect: CGFloat) -> CGRect {
+        let room = pointsPerMeter * 0.12
+        return points.values.reduce(CGRect(origin: head, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+            .insetBy(dx: -room / aspect, dy: -room)
+    }
+
     /// The joints inside the photo.
     var visible: [PoseJoint: CGPoint] {
         points.filter { (0...1).contains($0.value.x) && (0...1).contains($0.value.y) }
@@ -117,6 +126,21 @@ struct Body3D: Equatable {
         return total / CGFloat(shared.count) / size
     }
 
+    /// Joints that Vision, which looks on its own, clearly sees somewhere else. One of the two is wrong, and there is no telling which.
+    func disputed(by seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Set<PoseJoint> {
+        let body = named(like: seen, aspect: aspect)
+        let room = CGFloat(simd_length(BodyShape(self, aspect: aspect).back)) * pointsPerMeter * 0.35
+        return Set(seen.filter { joint, spot in
+            body.points[joint].map { hypot(($0.x - spot.x) * aspect, $0.y - spot.y) > room } ?? false
+        }.keys)
+    }
+
+    /// Vision's joints under this body's own names.
+    func matched(_ seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Set<PoseJoint> {
+        let isSwapped = named(like: seen, aspect: aspect).points != points
+        return Set(seen.keys.map { isSwapped ? $0.mirrored : $0 })
+    }
+
     /// Vision sometimes calls the left side the right one, mostly from behind. This takes on its names, to compare the two.
     func named(like seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Body3D {
         var swapped = self
@@ -125,6 +149,7 @@ struct Body3D: Equatable {
             (swapped.points[left], swapped.points[right]) = (points[right], points[left])
             (swapped.depth[left], swapped.depth[right]) = (depth[right], depth[left])
         }
+        swapped.ears = ears.map { -$0 }
         swapped.hiddenLegs = Set(hiddenLegs.map { $0 == .leftHip ? .rightHip : .leftHip })
         return swapped.miss(seen, aspect: aspect) < miss(seen, aspect: aspect) ? swapped : self
     }
@@ -133,6 +158,8 @@ struct Body3D: Equatable {
 /// A body in meters around its hips, with Y up and Z toward the camera, so it can be compared with one from another photo.
 struct BodyShape {
     private(set) var joints: [PoseJoint: SIMD3<Float>]
+    private(set) var head: SIMD3<Float>
+    private(set) var ears: SIMD3<Float>?
     /// Joints inside the photo, without legs that are hidden behind something.
     let shown: Set<PoseJoint>
 
@@ -144,6 +171,8 @@ struct BodyShape {
         }
         let hips = (joints[.leftHip]! + joints[.rightHip]!) / 2
         joints = joints.mapValues { $0 - hips }
+        head = SIMD3(Float(body.head.x * aspect / scale), Float(-body.head.y / scale), body.headDepth) - hips
+        ears = body.ears
         var hidden: Set<PoseJoint> = []
         if body.hiddenLegs.contains(.leftHip) { hidden.formUnion([.leftKnee, .leftAnkle]) }
         if body.hiddenLegs.contains(.rightHip) { hidden.formUnion([.rightKnee, .rightAnkle]) }
@@ -154,15 +183,37 @@ struct BodyShape {
         guard let old else { return self }
         var copy = self
         copy.joints = joints.reduce(into: [:]) { $0[$1.key] = simd_mix(old.joints[$1.key]!, $1.value, SIMD3(repeating: amount)) }
+        copy.head = simd_mix(old.head, head, SIMD3(repeating: amount))
+        if let ears, let before = old.ears { copy.ears = simd_mix(before, ears, SIMD3(repeating: amount)) }
         return copy
     }
 
     /// Seen from a camera this much higher.
-    func tipped(by degrees: Double) -> BodyShape {
-        let turn = simd_quatf(angle: Float(degrees) * .pi / 180, axis: SIMD3(1, 0, 0))
+    func tipped(by degrees: Double) -> BodyShape { rotated(by: degrees, around: SIMD3(1, 0, 0)) }
+
+    /// After they turn this much to their right.
+    func turned(by degrees: Double) -> BodyShape { rotated(by: -degrees, around: SIMD3(0, 1, 0)) }
+
+    private func rotated(by degrees: Double, around axis: SIMD3<Float>) -> BodyShape {
+        let turn = simd_quatf(angle: Float(degrees) * .pi / 180, axis: axis)
         var copy = self
         copy.joints = joints.mapValues { turn.act($0) }
+        copy.head = turn.act(head)
         return copy
+    }
+
+    /// The same body with one limb in another place.
+    func moving(_ places: [PoseJoint: SIMD3<Float>]) -> BodyShape {
+        var copy = self
+        copy.joints.merge(places) { $1 }
+        return copy
+    }
+
+    /// Meters around the torso. Times `Body3D.pointsPerMeter`, it says how big someone looks whatever their pose,
+    /// and was the steadiest measure of size in tests.
+    var torsoLength: Float {
+        [line(.leftShoulder, .rightShoulder), line(.rightShoulder, .rightHip), line(.rightHip, .leftHip), line(.leftHip, .leftShoulder)]
+            .map(simd_length).reduce(0, +)
     }
 
     var showsLegs: Bool { shown.contains(.leftKnee) || shown.contains(.rightKnee) }
@@ -185,8 +236,123 @@ struct BodyShape {
     /// Positive when the camera is on their left, like `ShotSpec.subjectYawDegrees`.
     var yawDegrees: Double? { facing.map { -Double(atan2($0.front.x, $0.front.z)) * 180 / .pi } }
 
+    /// Which way their head points, positive to their left. The line between the ears shows it from any side.
+    var headYawDegrees: Double? {
+        ears.flatMap { simd_length(SIMD2($0.x, $0.z)) > 0.05 ? Double(atan2(-$0.z, $0.x)) * 180 / .pi : nil }
+    }
+
     /// How far their upper body tips toward the camera, which is also how far above them the camera is.
     var tipDegrees: Double { Double(asin(max(-1, min(1, back.z / max(simd_length(back), 0.01))))) * 180 / .pi }
+}
+
+/// What a pose is about, the way a photographer would say it. Read from the 3D body, so the photo and the live view are
+/// understood the same way and it costs nothing per frame.
+extension BodyShape {
+    enum HandSpot { case aboveHead, face, crossed, together, knee, lap, hip, side }
+    enum Posture { case sitting, standing }
+    enum LegSpot { case crossed, leftUp, rightUp, leftForward, rightForward }
+
+    /// Where a hand rests. Nil when it is nowhere in particular.
+    func handSpot(isLeft: Bool) -> HandSpot? {
+        let sides: [(PoseJoint, PoseJoint, PoseJoint, PoseJoint, PoseJoint)] = [
+            (.leftShoulder, .leftElbow, .leftWrist, .leftHip, .leftKnee), (.rightShoulder, .rightElbow, .rightWrist, .rightHip, .rightKnee)
+        ]
+        let (own, other) = isLeft ? (sides[0], sides[1]) : (sides[1], sides[0])
+        func at(_ joint: PoseJoint) -> SIMD3<Float> { joints[joint]! }
+        // As if their torso were half a meter long.
+        let size = simd_length(back) / 0.5
+        let wrist = at(own.2), otherWrist = at(other.2)
+        func isNear(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ meters: Float) -> Bool { simd_distance(a, b) < meters * size }
+        func gap(to a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
+            let line = b - a, share = simd_clamp(simd_dot(wrist - a, line) / max(simd_length_squared(line), 1e-6), 0, 1)
+            return simd_distance(wrist, a + line * share)
+        }
+        if wrist.y > head.y + 0.22 * size { return .aboveHead }
+        if isNear(wrist, head, 0.27) { return .face }
+        if isNear(wrist, at(other.1), 0.17), isNear(otherWrist, at(own.1), 0.2) { return .crossed }
+        if isNear(wrist, otherWrist, 0.14) { return .together }
+        if Self.degrees(at(own.4) - at(own.3), -back) > 45, min(gap(to: at(own.3), at(own.4)), gap(to: at(other.3), at(other.4))) < 0.17 * size {
+            return isNear(wrist, at(own.4), 0.2) || isNear(wrist, at(other.4), 0.2) ? .knee : .lap
+        }
+        let elbow = Self.degrees(at(own.0) - at(own.1), wrist - at(own.1))
+        if isNear(wrist, at(own.3), 0.24), elbow < 145 { return .hip }
+        return elbow > 150 && Self.degrees(wrist - at(own.0), SIMD3(0, -1, 0)) < 25 ? .side : nil
+    }
+
+    /// The hand measured from what it rests on, as if their torso were a meter long. Unlike the name of the spot, this doesn't
+    /// jump when a reading is slightly off.
+    func handOffset(from spot: HandSpot, isLeft: Bool) -> SIMD3<Float> {
+        let base: SIMD3<Float>
+        switch spot {
+        case .aboveHead, .face: base = head
+        case .crossed: base = joints[isLeft ? .rightElbow : .leftElbow]!
+        case .together: base = joints[isLeft ? .rightWrist : .leftWrist]!
+        case .knee, .lap, .hip: base = joints[isLeft ? .leftHip : .rightHip]!
+        case .side: base = joints[isLeft ? .leftShoulder : .rightShoulder]!
+        }
+        return (joints[isLeft ? .leftWrist : .rightWrist]! - base) / max(simd_length(back), 0.01)
+    }
+
+    /// Nil in between, or when their legs don't show.
+    var posture: Posture? {
+        guard shown.isSuperset(of: [.leftKnee, .rightKnee]) else { return nil }
+        let thighs = [line(.leftHip, .leftKnee), line(.rightHip, .rightKnee)]
+        let bend = thighs.map { Self.degrees($0, -back) }
+        // Someone standing can bend forward as far, but their legs still point down.
+        if bend.min()! > 50, thighs.allSatisfy({ Self.degrees($0, SIMD3(0, -1, 0)) > 35 }) { return .sitting }
+        return bend.max()! < 35 ? .standing : nil
+    }
+
+    /// Legs folded under them. Crouching and sitting on the ground or a step look too alike to tell apart.
+    var isLow: Bool {
+        guard shown.isSuperset(of: [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle]) else { return false }
+        return [(PoseJoint.leftHip, PoseJoint.leftKnee, PoseJoint.leftAnkle), (.rightHip, .rightKnee, .rightAnkle)].allSatisfy { hip, knee, ankle in
+            let reach = line(hip, ankle)
+            return Self.degrees(line(knee, hip), line(knee, ankle)) < 75 && reach.y < -0.1 && simd_length(SIMD2(reach.x, reach.z)) < 0.4
+        }
+    }
+
+    /// Nil when the legs do nothing in particular, or their feet don't show.
+    var legSpot: LegSpot? {
+        guard let feet = feetOffset else { return nil }
+        if posture != .sitting {
+            guard standsOnALeg else { return nil }
+            if abs(feet.y) > 0.5 { return feet.y > 0 ? .leftUp : .rightUp }
+            if abs(feet.z) > 0.76 { return feet.z > 0 ? .leftForward : .rightForward }
+        }
+        return feet.x < -0.08 ? .crossed : nil
+    }
+
+    /// From the right foot to the left one: toward their left, up, and toward their front, as if their torso were a meter long.
+    var feetOffset: SIMD3<Float>? {
+        guard shown.isSuperset(of: [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle]) else { return nil }
+        let left = simd_normalize(line(.rightHip, .leftHip)), front = simd_normalize(simd_cross(left, back))
+        let feet = line(.rightAnkle, .leftAnkle)
+        return SIMD3(simd_dot(feet, left), feet.y, simd_dot(feet, front)) / max(simd_length(back), 0.01)
+    }
+
+    /// Upright on at least one straight leg, which rules out lying down and sitting on steps.
+    private var standsOnALeg: Bool {
+        let down = SIMD3<Float>(0, -1, 0)
+        return posture != .sitting && Self.degrees(back, -down) < 45 && [(PoseJoint.leftHip, PoseJoint.leftKnee, PoseJoint.leftAnkle), (.rightHip, .rightKnee, .rightAnkle)]
+            .contains { hip, knee, ankle in Self.degrees(line(hip, knee), down) < 35 && Self.degrees(line(knee, ankle), down) < 35 }
+    }
+
+    /// How far their weight is to the side of their feet, as if their torso were a meter long. Someone standing freely stays
+    /// near zero, so more means something else holds them up. Nil when they sit or their feet don't show.
+    var sideLean: Float? {
+        guard standsOnALeg, feetOffset != nil else { return nil }
+        func x(_ a: PoseJoint, _ b: PoseJoint) -> Float { (joints[a]!.x + joints[b]!.x) / 2 }
+        // Each part's share of a body's weight.
+        let weight = 0.08 * head.x + 0.25 * x(.leftShoulder, .rightShoulder) + 0.05 * x(.leftElbow, .rightElbow)
+            + 0.05 * x(.leftWrist, .rightWrist) + 0.22 * x(.leftKnee, .rightKnee) + 0.1 * x(.leftAnkle, .rightAnkle)
+        let feet = [joints[.leftAnkle]!.x, joints[.rightAnkle]!.x]
+        return (weight - min(max(weight, feet.min()!), feet.max()!)) / max(simd_length(back), 0.01)
+    }
+
+    static func degrees(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Double {
+        Double(acos(max(-1, min(1, simd_dot(a, b) / max(simd_length(a) * simd_length(b), 1e-6))))) * 180 / .pi
+    }
 }
 
 private enum BundledBodies {

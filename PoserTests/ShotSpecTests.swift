@@ -327,10 +327,10 @@ final class ShotSpecTests: XCTestCase {
         let coffee = PhotoDetails(smiling: true, hands: .touchingFaceOrHair, prop: .cup)
         let pockets = PhotoDetails(smiling: false, hands: .inPockets)
         let smile = PhotoDetails(smiling: true, hands: .inPockets)
-        XCTAssertEqual(PhotoDetails.tip(reference: coffee, shot: pockets), "Hold a cup like in the reference.")
-        XCTAssertEqual(PhotoDetails.tip(reference: pockets, shot: coffee), "Put a hand in your pocket like in the reference.")
-        XCTAssertEqual(PhotoDetails.tip(reference: smile, shot: pockets), "Smile like in the reference.")
-        XCTAssertEqual(PhotoDetails.tip(reference: pockets, shot: smile), "Relax your smile like in the reference.")
+        XCTAssertEqual(PhotoDetails.tip(reference: coffee, shot: pockets), "Ask them to hold a cup")
+        XCTAssertEqual(PhotoDetails.tip(reference: pockets, shot: coffee), "Ask them to put a hand in their pocket")
+        XCTAssertEqual(PhotoDetails.tip(reference: smile, shot: pockets), "Ask them to smile")
+        XCTAssertEqual(PhotoDetails.tip(reference: pockets, shot: smile), "Ask them to relax their smile")
     }
 
     func testFinishingTipStaysQuietWhenUnsureOrMatching() {
@@ -344,9 +344,37 @@ final class ShotSpecTests: XCTestCase {
     func testFinishingTipCorrectsGazeOnlyWhenBothAreClear() {
         let camera = PhotoDetails(looksAtCamera: true)
         let away = PhotoDetails(looksAtCamera: false)
-        XCTAssertEqual(PhotoDetails.tip(reference: camera, shot: away), "Look at the camera like in the reference.")
-        XCTAssertEqual(PhotoDetails.tip(reference: away, shot: camera), "Look away from the camera like in the reference.")
+        XCTAssertEqual(PhotoDetails.tip(reference: camera, shot: away), "Ask them to look at the camera")
+        XCTAssertEqual(PhotoDetails.tip(reference: away, shot: camera), "Ask them to look away from the camera")
         XCTAssertNil(PhotoDetails.tip(reference: camera, shot: PhotoDetails()))
+    }
+
+    func testADetailShowsOnceAfterThePoseSettles() {
+        var tips = DetailTips()
+        let start = Date()
+        func check(_ seconds: Double, matched: Bool = true) -> Bool { tips.shouldCheck(isMatched: matched, now: start.addingTimeInterval(seconds)) }
+        func shown(_ seconds: Double) -> String? { tips.current(now: start.addingTimeInterval(seconds)) }
+        XCTAssertFalse(check(0), "They may still be moving")
+        XCTAssertTrue(check(1))
+        XCTAssertFalse(check(1.1), "One look is enough while they hold the pose")
+        XCTAssertNil(shown(1.1), "Taking the shot never waits for the look")
+        XCTAssertTrue(tips.found("Ask them to smile"))
+        XCTAssertNil(shown(2), "One look can be wrong")
+        XCTAssertFalse(tips.found("Ask them to smile"))
+        XCTAssertEqual(shown(3), "Ask them to smile")
+        XCTAssertEqual(shown(8), "Ask them to smile")
+        XCTAssertNil(shown(9.5))
+        XCTAssertFalse(check(12, matched: false))
+        XCTAssertFalse(check(13))
+        XCTAssertTrue(check(14))
+        XCTAssertFalse(tips.found("Ask them to smile"))
+        XCTAssertNil(shown(15), "Already asked")
+        XCTAssertTrue(tips.found("Ask them to hold a cup"))
+        XCTAssertFalse(tips.found("Ask them to look at the camera"))
+        XCTAssertNil(shown(15), "The two looks disagree")
+        XCTAssertFalse(check(16, matched: false))
+        XCTAssertFalse(tips.found("Ask them to hold a cup"))
+        XCTAssertNil(shown(16), "They moved on before the look finished")
     }
 
     func testHandTipStaysQuietWhenTheWristIsAlreadyThere() {
@@ -446,13 +474,14 @@ final class ShotSpecTests: XCTestCase {
         #else
         let camera = CameraModel()
         camera.start()
+        camera.finderSize = CGSize(width: 200, height: 400)
         let photo = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400)).image { _ in }
         let arrived = expectation(description: "every photo")
         arrived.expectedFulfillmentCount = 3
         var order: [Int] = []
         for number in 0..<3 {
             XCTAssertTrue(camera.canShoot)
-            camera.capture(aspect: 0.5, sample: photo) { image in
+            camera.capture(sample: photo) { image in
                 XCTAssertEqual(image.size.width / image.size.height, 0.5, accuracy: 0.01)
                 order.append(number)
                 arrived.fulfill()
