@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Report a photo that someone shared in Poser. You don’t need the app or an account.">
+<title>Report a photo in Poser</title>
+<style>
+  :root { color-scheme: light dark; --ink: light-dark(#121213, #fff); --line: light-dark(#e7e7e9, #2e2e30); --soft: light-dark(#66666b, #a3a3a8); --tile: light-dark(#f2f2f3, #222224); --red: light-dark(#d92d3a, #ff7f86); --link: light-dark(#2f4dff, #fff); }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { font: 17px/1.45 system-ui, sans-serif; color: var(--ink); max-width: 520px; margin: 0 auto; padding: 28px 20px 64px; background: light-dark(#fdfdfd, #121213); }
+  .logo { height: 26px; display: block; }
+  @media (prefers-color-scheme: dark) { .logo { filter: invert(1); } }
+  h1 { font-size: 32px; line-height: 1.15; letter-spacing: -.02em; margin: 32px 0 8px; } h1:focus { outline: none; }
+  p { margin: 0; } .soft { color: var(--soft); font-size: 15px; }
+  fieldset { border: 0; padding: 0; margin: 24px 0 0; min-width: 0; } legend, .title { font-weight: 600; padding: 0; }
+  .choice { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .choice input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: #2f4dff; }
+  .choice span { display: block; }
+  .field { display: block; margin-top: 20px; } .field .title, .field .soft { display: block; }
+  .field input, textarea { font: inherit; color: inherit; width: 100%; margin-top: 8px; padding: 13px 16px; border: 0; border-radius: 16px; background: var(--tile); }
+  textarea { min-height: 120px; resize: vertical; }
+  :is(input, textarea, button, a):focus-visible { outline: 3px solid #2f4dff; outline-offset: 2px; }
+  button { font: inherit; font-weight: 600; width: 100%; min-height: 52px; margin-top: 24px; border: 0; border-radius: 26px; background: #2f4dff; color: #fff; cursor: pointer; }
+  button:active { transform: scale(.98); } button:disabled { opacity: .5; cursor: default; }
+  #problem { color: var(--red); margin-top: 16px; }
+  a { color: var(--link); }
+</style>
+<img class="logo" src="/logo.svg" alt="Poser">
+<main id="start">
+  <h1>Report a photo</h1>
+  <p>For photos people shared in Poser. You don’t need the app or an account, and we don’t tell anyone who reported it.</p>
+  <form id="form">
+    <fieldset>
+      <legend>What’s wrong with it?</legend>
+      <label class="choice"><input type="radio" name="reason" value="inPhoto" required><span>I’m in this photo<span class="soft">And didn’t say yes to it</span></span></label>
+      <label class="choice"><input type="radio" name="reason" value="myPhoto"><span>It’s a photo I took</span></label>
+      <label class="choice"><input type="radio" name="reason" value="minor"><span>Someone looks under 18</span></label>
+      <label class="choice"><input type="radio" name="reason" value="sexual"><span>Nudity or something sexual</span></label>
+      <label class="choice"><input type="radio" name="reason" value="hate"><span>Hate, violence or bullying</span></label>
+      <label class="choice"><input type="radio" name="reason" value="other"><span>Something else</span></label>
+    </fieldset>
+    <label class="field"><span class="title">Which photo is it?</span><span class="soft" id="hint"></span>
+      <textarea name="details" maxlength="2000" required aria-describedby="hint"></textarea></label>
+    <div id="contact" hidden>
+      <label class="choice" id="intimate" style="margin-top:12px"><input type="checkbox" name="intimate"><span>It’s a nude or sexual photo<span class="soft">We remove these, and any copies we know of, within 48 hours</span></span></label>
+      <label class="field"><span class="title">Your full name</span><input name="name" autocomplete="name" maxlength="100"></label>
+      <label class="field"><span class="title">Email</span><input name="email" type="email" autocomplete="email" maxlength="200"></label>
+      <label class="choice" style="margin-top:12px"><input type="checkbox" name="forSomeoneElse"><span>I’m reporting for someone else</span></label>
+      <label class="choice"><input type="checkbox" name="confirmed"><span id="statement"></span></label>
+      <p class="soft" style="margin-top:12px">We only use this to handle your report.</p>
+    </div>
+    <p id="problem" role="alert" hidden></p>
+    <button>Send report</button>
+  </form>
+</main>
+<main id="done" hidden>
+  <h1 tabindex="-1">Thanks, we’ve got it</h1>
+  <p id="next"></p>
+  <p class="soft" style="margin-top:12px">Your report number is <strong id="number"></strong>. Keep it in case you need to ask about it.</p>
+</main>
+<script type="module">
+  const $ = id => document.getElementById(id), form = $("form");
+  const reason = () => form.elements.reason.value, needsContact = () => ["inPhoto", "myPhoto"].includes(reason());
+
+  function show() {
+    const contact = needsContact(), other = form.elements.forSomeoneElse.checked, mine = reason() === "myPhoto";
+    $("contact").hidden = !contact;
+    $("intimate").hidden = mine;
+    for (const name of ["name", "email", "confirmed"]) form.elements[name].required = contact;
+    $("hint").textContent = "Say what it shows, where it was taken, and the username next to it if you know it."
+      + (mine ? " Add where we can see the original, and your address." : "");
+    $("statement").textContent = mine
+      ? (other ? "What I wrote is true, it was shared without the owner’s OK, and I can speak for them" : "What I wrote is true, I took it, and it was shared without my OK")
+      : (other ? "What I wrote is true, it was shared without their OK, and I can speak for them" : "What I wrote is true, and it was shared without my OK");
+  }
+  form.onchange = show;
+  show();
+
+  let store, db;
+  async function connect() {
+    if (store) return;
+    const sdk = "https://www.gstatic.com/firebasejs/12.6.0/firebase-";
+    const [{ initializeApp }, firestore, config] = await Promise.all([import(`${sdk}app.js`), import(`${sdk}firestore.js`), fetch("/__/firebase/init.json").then(reply => reply.json())]);
+    db = firestore;
+    store = db.getFirestore(initializeApp(config));
+    if (["localhost", "127.0.0.1"].includes(location.hostname)) db.connectFirestoreEmulator(store, "127.0.0.1", 8080);
+  }
+
+  // The same kind of number the app gives, without letters and digits that look alike.
+  const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const number = [...crypto.getRandomValues(new Uint32Array(8))].map(value => letters[value % letters.length]).join("");
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector("button"), text = name => form.elements[name].value.trim();
+    $("problem").hidden = true;
+    button.disabled = true;
+    button.textContent = "Sending";
+    try {
+      if (!navigator.onLine) throw new Error("offline");
+      await connect();
+      const report = { reason: reason(), status: "open", createdAt: db.serverTimestamp(), details: text("details") };
+      if (needsContact()) Object.assign(report, { name: text("name"), email: text("email"), forSomeoneElse: form.elements.forSomeoneElse.checked,
+        intimate: reason() === "inPhoto" && form.elements.intimate.checked });
+      // A transaction fails without a connection. A plain write would wait for one without ever saying so.
+      await db.runTransaction(store, async change => { change.set(db.doc(store, "reports", number), report); });
+      $("number").textContent = number;
+      $("next").textContent = needsContact() ? "We’ll look for the photo, check it and email you." : "We’ll look for the photo and check it.";
+      $("start").hidden = true;
+      $("done").hidden = false;
+      $("done").querySelector("h1").focus();
+    } catch (error) {
+      $("problem").textContent = navigator.onLine ? "It didn’t send. Try again in a moment." : "You’re offline. Connect to the internet and try again.";
+      $("problem").hidden = false;
+      button.disabled = false;
+      button.textContent = "Send report";
+    }
+  };
+</script>
+</html>

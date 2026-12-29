@@ -1,5 +1,7 @@
 # Password rules: what to set in Firebase
 
+**Set and live since December 29, 2026.** Still to check: the reset page, step 1 under "Check it". Use a test account.
+
 The app checks these before "Make an account" or "Change password" turns on. Firebase has to check them too, because the reset link in the email opens a web page that never goes through the app.
 
 | Rule | In the app | In Firebase |
@@ -10,7 +12,7 @@ The app checks these before "Make an account" or "Change password" turns on. Fir
 
 **These don't go in Firestore.** Firebase Authentication keeps the passwords and checks them itself. Never save a password, or its strength, in a Firestore document. `firestore.rules` doesn't change.
 
-## Set it up
+## How it was set up
 
 1. Open the [Firebase console](https://console.firebase.google.com/project/poser-d7d98/authentication/settings), then Authentication > Settings > Password policy.
 2. Set the three rules above. Leave lowercase and number **off**, or people will be turned away for something the app never asked for.

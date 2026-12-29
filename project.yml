@@ -44,6 +44,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.nealkotval.Poser
         INFOPLIST_FILE: Poser/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        # Free Apple teams may not be able to sign this, and we run Debug builds on our phones with those.
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Poser/Poser.entitlements
   PoserTests:
     type: bundle.unit-test
     platform: iOS

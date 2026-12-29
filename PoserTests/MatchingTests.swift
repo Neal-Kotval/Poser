@@ -258,12 +258,21 @@ final class MatchingTests: XCTestCase {
     }
 
     func testBundledPinterestReferencesLoad() {
-        XCTAssertEqual(ReferenceCatalog.everything.filter { $0.sharedPhoto == nil }.count, 816)
+        let own = ReferenceCatalog.everything.filter { $0.source == nil }, pinterest = ReferenceCatalog.everything.filter { $0.source != nil }
+        XCTAssertEqual(pinterest.filter { $0.sharedPhoto == nil }.count, 816)
+        XCTAssertFalse(own.isEmpty)
+        for photo in own {
+            XCTAssertNotNil(photo.sticker, "Missing sticker for \(photo.assetName)")
+            XCTAssertNotNil(photo.body, "Missing body for \(photo.assetName)")
+            XCTAssertNotNil(ReferenceSearch.referenceLabels[photo.assetName], "Missing labels for \(photo.assetName)")
+            XCTAssertNotNil(photo.image, "Missing photo for \(photo.assetName)")
+            XCTAssertTrue(ReferenceCatalog.placeSettings.values.contains { $0.contains(photo.setting ?? "") }, "\(photo.assetName) isn't in any place")
+        }
         XCTAssertEqual(ReferenceCatalog.items.filter { $0.sticker == nil }.map(\.assetName), [])
         for reference in ReferenceCatalog.everything {
             XCTAssertNotNil(reference.preview, "Missing preview for \(reference.assetName)")
-            XCTAssertEqual(reference.source?.host, "www.pinterest.com")
-            XCTAssertEqual(reference.license, "Rights unverified")
+            XCTAssertEqual(reference.source?.host, reference.source == nil ? nil : "www.pinterest.com")
+            XCTAssertEqual(reference.license, reference.source == nil ? "Our own photo" : "Rights unverified")
         }
         for reference in [ReferenceCatalog.everything[0], ReferenceCatalog.everything[407], ReferenceCatalog.everything[815]] {
             XCTAssertNotNil(reference.image, "Missing full image for \(reference.assetName)")

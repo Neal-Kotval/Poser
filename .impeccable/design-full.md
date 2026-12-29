@@ -66,8 +66,8 @@ Titles use about -2% letter spacing. Sentence case everywhere.
 ## Graphics
 Files and renderers are in `docs/graphics/`: `render.swift` for the place objects, `pigeon.swift` for the pigeon's clips, stills and app icon, and `poses.swift` for the Browse by pose tiles. `docs/graphics-mockup.png` shows the older pigeon.
 - **Look:** soft 3D in our blues. Round, chunky shapes, few details, bright shadows that never go near black, one dot eye.
-- **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, looking around while a scan runs, pecking when nothing matches or a photo gives no 3D model, looking around when a photo has no one in it, taking a photo while the phone is handed over, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
-- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Grass, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
+- **Pigeon:** round, two blues, one big eye, small beak, and a camera on a strap. It wears the camera everywhere, except when it sets it down to peck and in the drink and backpack tiles. It is a bystander. It never talks, gives instructions, or appears while lining up a shot. Tourist on the welcome screen, standing on the word "Poser", looking around while a scan runs, pecking when nothing matches or a photo gives no 3D model, looking around when a photo has no one in it, taking a photo while the phone is handed over, posing on empty Shots, napping at the bottom of Settings and when camera access is off.
+- **Place objects:** cup for Café, taxi for Street, steps for Steps, flower for Nature, boat for Water. Beside the "Poses" title for the selected place, and on outings in Shots where every pose shares one category. It comes from the pose's category, so never describe it as where the photo was taken. Umbrella and camera have no place yet.
 - **Empty Shots:** a sticker sheet with person-shaped blanks.
 - **Peel:** hold a cutout and its corner curls up. Pull it off, the photo drops away and the sticker lands on your own page, already selected in arrange mode. "Done" sticks it down with a slap and closes. Sharing is a small button next to it.
 - **App icon:** the tourist pigeon on Sky, in `docs/app-icon/`. Dark uses the same art on Ink. Tinted uses a flat gray version without the white edge.
@@ -83,7 +83,7 @@ Files and renderers are in `docs/graphics/`: `render.swift` for the place object
 
 ## First time opening
 `docs/onboarding-mockup.png` shows the older flow with one pose pick. The account step is optional, and there is no tutorial.
-1. **Welcome:** a crowd of cutouts, "Copy a pose you like", "Get started", and "I have an account", which logs in and goes straight to Poses. If an account was logged out on this phone, "Log in" is the main button and "Get started" sits under it.
+1. **Welcome:** a crowd of cutouts, the word "Poser" with the live pigeon landing on it, so together they make the logo, then "Copy a pose you like", "Get started", and "I have an account", which logs in and goes straight to Poses. If an account was logged out on this phone, "Log in" is the main button and "Get started" sits under it.
 2. **Where do you take photos?** The five place objects, pick any number. The pigeon starts alone, and someone from each picked place jumps out from behind its object to join it, while the others shuffle over. "Next" appears after the first pick.
 3. **Tap poses you'd try:** the same people fly onto their own photo cards, in a section per picked place with its name and object. Photos, not bare cutouts, so the place is clear. Tap any number, then "Save 3 poses".
 4. **Make an account:** up to three of the picked people fly over and stand with the pigeon. Apple, Google or email, or "Not now". New people then pick a username and name, which can also wait. Hidden for anyone already logged in.
@@ -163,15 +163,26 @@ See `docs/dark-mockup.png` and `docs/dark-camera-mockup.png`. Same layouts, phot
 ## Access and motion
 Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead of snapping under Reduce Motion. Peel, long press and drag to select each need a plain button too.
 
+## Logo
+`PoserLogo`: "Poser" in tight Instrument Sans Bold, in Ink, with the pigeon posing on top. The pigeon does the posing, so the letters stay straight and plain. Very small, or next to the app icon, use the word alone. See `docs/logo-mockup.png`.
+
 ## Sharing
-A take offers "Share photo" and "Share sticker", each with a preview, and "Save photo to Photos". If the sticker can not be cut out, only the photo is offered. If saving to Photos fails, say the shot is still in Poser.
+See `docs/side-by-side-mockup.png`. Sharing a take opens on **Side by side**: the pose and the shot next to each other, with people stepping out of their photos, on the paper from the person's own sticker page, with the logo at the bottom right. It is a square, light or dark like the app, and has no score. "Photo" and "Sticker" sit next to it. One "Share" button and one "Save to Photos" button work on whichever is picked, and the preview is exactly what gets sent. If someone can not be cut out, their side is the plain photo and "Sticker" is not offered. If saving to Photos fails, say the shot is still in Poser.
 
 ### Adding to Poses
-Not built. See `docs/share-mockup.png`.
+See `docs/share-mockup.png`. Built, but off until it is turned on in Firebase.
 - **Start:** an "Add to Poses" row under the share buttons, only for photos taken in Poser. The rules show once, before the first share.
 - **Adults only:** the person sharing and everyone in the photo. Every photo is checked by a person before it shows.
 - **Card:** the same as every other pose. The username shows on hold, never under the card. No likes, comments, followers or counts.
-- **Report:** in the hold menu, no account needed. "I'm in this photo" comes first and hides the photo from everyone right away while it is checked.
+- **Age:** "Agree" asks Apple if they are 18 or older. If they are younger or say no, it says so above the button and nothing is saved.
+- **Sending:** the card as others will see it, the place guessed from the pose that was copied, "Show my username", and one line to tick that everyone is an adult and said yes. It starts unticked and "Send" waits for it. Afterwards "Shared poses" opens with "Waiting for a check".
+- **Decided:** a "View" bar says "Your pose is in Poses" or "wasn’t added" the next time the app is open. "Shared poses" in Settings always says why, and "Remove" is always there.
+- **In the feed:** shared poses come first in their place, newest first. New ones wait until the app is opened again so the page never moves, and removed ones go right away.
+- **In the camera:** the username is under the sticker. The full photo has "More from @username" and "Report".
+- **Their page:** picture letter, username and poses only. The menu has "Report" and "Block". Blocking is quiet and undone in Settings.
+- **Report:** in the hold menu, no account needed. "I'm in this photo" comes first and hides the photo from everyone right away while it is checked. It asks for a name and email. Every report ends with a number and "Block".
+- **Report on the web:** the same questions at `/report`, for people without the app. They describe the photo instead of holding it.
+- **Settings:** "Privacy and safety" has shared poses, blocked people, how to report, contact, community rules and terms.
 
 ## Not decided yet
 - How close a body has to be to count as matched. Bodies differ from the reference, so test on a phone.

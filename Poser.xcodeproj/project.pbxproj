@@ -28,6 +28,7 @@
 		D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A62 /* PeelView.swift */; };
 		D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */; };
 		D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B72 /* PagePaper.swift */; };
+		D1E2F3A4B5C6071829304BA1 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */; };
 		D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */; };
 		D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C282 /* AccountView.swift */; };
 		D1E2F3A4B5C607182930C181 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C182 /* Account.swift */; };
@@ -52,11 +53,15 @@
 		5A0C1E7B2D4F6A8B9C0D1E0A /* LiveCoachTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E09 /* LiveCoachTests.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E10 /* ProfileStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */; };
 		D1E2F3A4B5C607182930C381 /* AccountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C382 /* AccountTests.swift */; };
+		5A4E0C1D2B3A495867700011 /* SharingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700012 /* SharingTests.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E18 /* ReferenceSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */; };
 		FBA5E0C1D2B3A49586770010 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770020 /* FirebaseAuth */; };
 		FBA5E0C1D2B3A49586770011 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770021 /* FirebaseCore */; };
 		FBA5E0C1D2B3A49586770012 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770022 /* FirebaseFirestore */; };
 		FBA5E0C1D2B3A49586770001 /* FirebaseAccounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */; };
+		5A4E0C1D2B3A495867700005 /* SharingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700006 /* SharingView.swift */; };
+		5A4E0C1D2B3A495867700003 /* FirebaseSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700004 /* FirebaseSharing.swift */; };
+		5A4E0C1D2B3A495867700001 /* Sharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700002 /* Sharing.swift */; };
 		FBA5E0C1D2B3A49586770003 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */; };
 /* End PBXBuildFile section */
 
@@ -72,6 +77,7 @@
 
 /* Begin PBXFileReference section */
 		113D6761988EB0B77F608C22 /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fonts; sourceTree = "<group>"; };
+		5A4E0C1D2B3A495867700010 /* Poser.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Poser.entitlements; sourceTree = "<group>"; };
 		113D6761988EB0B77F608C23 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		00E9C851F5E46FCB3464F117 /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
 		27A4ED2C0016F1A86C4B3C25 /* ShootStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShootStore.swift; sourceTree = "<group>"; };
@@ -82,6 +88,7 @@
 		D1E2F3A4B5C6071829304A62 /* PeelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeelView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerBoard.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304B72 /* PagePaper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PagePaper.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilePicture.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C282 /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C182 /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
@@ -119,8 +126,12 @@
 		5A0C1E7B2D4F6A8B9C0D1E09 /* LiveCoachTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveCoachTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStoreTests.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C382 /* AccountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountTests.swift; sourceTree = "<group>"; };
+		5A4E0C1D2B3A495867700012 /* SharingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceSearchTests.swift; sourceTree = "<group>"; };
 		FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseAccounts.swift; sourceTree = "<group>"; };
+		5A4E0C1D2B3A495867700006 /* SharingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingView.swift; sourceTree = "<group>"; };
+		5A4E0C1D2B3A495867700004 /* FirebaseSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseSharing.swift; sourceTree = "<group>"; };
+		5A4E0C1D2B3A495867700002 /* Sharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sharing.swift; sourceTree = "<group>"; };
 		FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -166,6 +177,7 @@
 				5A0C1E7B2D4F6A8B9C0D1E09 /* LiveCoachTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */,
 				D1E2F3A4B5C607182930C382 /* AccountTests.swift */,
+				5A4E0C1D2B3A495867700012 /* SharingTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */,
 			);
 			path = PoserTests;
@@ -177,6 +189,7 @@
 				76BBB6E7618692362776FC5B /* Assets.xcassets */,
 				113D6761988EB0B77F608C22 /* Fonts */,
 				113D6761988EB0B77F608C23 /* Info.plist */,
+				5A4E0C1D2B3A495867700010 /* Poser.entitlements */,
 				B28EA2C3D4E5F60718293A4B /* PinterestLibrary */,
 				7B0D3F1A2C4E5D6F80912A54 /* BodyModels */,
 				D1E2F3A4B5C6071829304A54 /* Pigeon */,
@@ -188,11 +201,15 @@
 				D1E2F3A4B5C6071829304A62 /* PeelView.swift */,
 				D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */,
 				D1E2F3A4B5C6071829304B72 /* PagePaper.swift */,
+				D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */,
 				D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */,
 				D1E2F3A4B5C607182930C282 /* AccountView.swift */,
 				D1E2F3A4B5C607182930C182 /* Account.swift */,
 				D1E2F3A4B5C607182930D182 /* Belongings.swift */,
 				FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */,
+				5A4E0C1D2B3A495867700006 /* SharingView.swift */,
+				5A4E0C1D2B3A495867700004 /* FirebaseSharing.swift */,
+				5A4E0C1D2B3A495867700002 /* Sharing.swift */,
 				FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */,
 				3DAC834AB4513408C49B1400 /* HomeView.swift */,
 				65CF4B431723F11B20C72D26 /* InspirationStore.swift */,
@@ -331,6 +348,7 @@
 				5A0C1E7B2D4F6A8B9C0D1E0A /* LiveCoachTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E10 /* ProfileStoreTests.swift in Sources */,
 				D1E2F3A4B5C607182930C381 /* AccountTests.swift in Sources */,
+				5A4E0C1D2B3A495867700011 /* SharingTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E18 /* ReferenceSearchTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -347,11 +365,15 @@
 				D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */,
 				D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */,
 				D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */,
+				D1E2F3A4B5C6071829304BA1 /* ShareSheet.swift in Sources */,
 				D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */,
 				D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */,
 				D1E2F3A4B5C607182930C181 /* Account.swift in Sources */,
 				D1E2F3A4B5C607182930D181 /* Belongings.swift in Sources */,
 				FBA5E0C1D2B3A49586770001 /* FirebaseAccounts.swift in Sources */,
+				5A4E0C1D2B3A495867700005 /* SharingView.swift in Sources */,
+				5A4E0C1D2B3A495867700003 /* FirebaseSharing.swift in Sources */,
+				5A4E0C1D2B3A495867700001 /* Sharing.swift in Sources */,
 				934758836B26E53568726AB7 /* HomeView.swift in Sources */,
 				529BAAE2787F053604F8E491 /* InspirationStore.swift in Sources */,
 				E3E530D35DAFFB8A7960731A /* PoseMatcher.swift in Sources */,
@@ -573,6 +595,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Poser/Poser.entitlements;
 				INFOPLIST_FILE = Poser/Info.plist;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				LD_RUNPATH_SEARCH_PATHS = (

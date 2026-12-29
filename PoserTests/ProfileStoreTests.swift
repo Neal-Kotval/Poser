@@ -131,6 +131,33 @@ final class ProfileStoreTests: XCTestCase {
         }
     }
 
+    func testSideBySideIsASquareWithBothPhotosAndTheLogo() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        func photo(_ color: UIColor) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 600, height: 900), format: format).image { color.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 600, height: 900)) }
+        }
+        let halves = (SideBySide.Half(photo: photo(.red), sticker: nil), SideBySide.Half(photo: photo(.green), sticker: nil))
+        let page = SideBySide(pose: halves.0, shot: halves.1, paper: .plain)
+        let made = await page.picture(in: .light), night = await page.picture(in: .dark)
+        let art = try XCTUnwrap(made?.cgImage), dark = try XCTUnwrap(night?.cgImage)
+        XCTAssertEqual(CGSize(width: art.width, height: art.height), CGSize(width: 1080, height: 1080))
+        func color(_ x: Int, _ y: Int, of art: CGImage) -> [Int] {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                .draw(art, in: CGRect(x: -x, y: y - art.height + 1, width: art.width, height: art.height))
+            return pixel.prefix(3).map { Int($0) }
+        }
+        XCTAssertGreaterThan(color(288, 480, of: art)[0], 200)
+        XCTAssertLessThan(color(288, 480, of: art)[1], 80)
+        XCTAssertGreaterThan(color(792, 480, of: art)[1], 200)
+        XCTAssertGreaterThan(color(20, 20, of: art).min() ?? 0, 250, "the page around them")
+        XCTAssertLessThan(color(750, 990, of: art).max() ?? 255, 60, "the P of the logo")
+        XCTAssertLessThan(color(20, 20, of: dark).max() ?? 255, 40, "dark like the app")
+        XCTAssertGreaterThan(color(750, 990, of: dark).min() ?? 0, 230)
+    }
+
     func testAStickerShowsTheWholeHeadAndReachesTheBottom() {
         let image = CGSize(width: 400, height: 1000), tall = 2.5
         let faces: [CGRect] = [CGRect(x: 0.6, y: 0.05, width: 0.2, height: 0.08), CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.6)]

@@ -3,7 +3,7 @@ import Foundation
 /// The shots, saved poses, stickers and profile that are open. Each account has its own on the phone, and so does nobody being logged in.
 @MainActor final class Belongings {
     static let shared: Belongings = {
-        let belongings = Belongings(accounts: .standard, shelves: Shelves())
+        let belongings = Belongings(accounts: .standard, sharing: .standard, shelves: Shelves())
         #if DEBUG
         if belongings.shelves.open == nil, ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile") {
             belongings.shoots.seedDemo()
@@ -18,11 +18,12 @@ import Foundation
     let inspiration: InspirationStore
     let profile: UserProfileStore
     let bookmarks: ReferenceLikeStore
+    let sharing: SharingStore
     private let shelves: Shelves
     /// What other accounts on this phone have put away. Only looked up while nobody is logged in.
     private(set) var hidden: Shelves.Hidden
 
-    init(accounts: AccountStore, shelves: Shelves) {
+    init(accounts: AccountStore, sharing: SharingStore? = nil, shelves: Shelves) {
         shelves.catchUp(with: accounts.account?.id)
         self.accounts = accounts
         self.shelves = shelves
@@ -31,7 +32,11 @@ import Foundation
         inspiration = InspirationStore(folder: shelves.folder("Inspiration"))
         profile = UserProfileStore(folder: shelves.folder("Profile"))
         bookmarks = ReferenceLikeStore(defaults: shelves.defaults)
+        let sharing = sharing ?? SharingStore(service: nil, defaults: shelves.defaults)
+        self.sharing = sharing
+        sharing.username = { [weak accounts] in accounts?.account?.username }
         accounts.belongings = self
+        sharing.open(shelves.open)
     }
 
     /// What was saved while nobody was logged in, or nil when there is nothing to ask about.
@@ -55,6 +60,7 @@ import Foundation
         inspiration.open(shelves.folder("Inspiration"))
         profile.open(shelves.folder("Profile"))
         bookmarks.reload()
+        sharing.open(shelves.open)
     }
 }
 
@@ -62,6 +68,8 @@ import Foundation
 @MainActor final class Shelves {
     private static let openKey = "poser.openAccount"
     private static let searches = "poser.recentSearches"
+    /// Settings that each account has its own of.
+    private static let kept = [ReferenceLikeStore.key, searches, SharingStore.blockedKey, SharingStore.hiddenKey]
 
     let defaults: UserDefaults
     private let root: URL
@@ -101,7 +109,7 @@ import Foundation
 
     func show(_ account: String?) {
         guard account != open else { return }
-        for name in [ReferenceLikeStore.key, Self.searches] {
+        for name in Self.kept {
             let next = defaults.object(forKey: key(name, of: account))
             defaults.set(defaults.object(forKey: name), forKey: "\(name).\(open ?? "nobody")")
             defaults.set(next, forKey: name)
@@ -147,7 +155,15 @@ import Foundation
             searches += saved.filter { !searches.contains($0) }
         }
         defaults.set(try JSONEncoder().encode(Array(searches.prefix(8))), forKey: key(Self.searches, of: to))
-        for name in [ReferenceLikeStore.key, Self.searches] { defaults.removeObject(forKey: key(name, of: from)) }
+        // Whoever was blocked stays blocked.
+        let blocked = [to, from].flatMap { account in
+            defaults.data(forKey: key(SharingStore.blockedKey, of: account)).flatMap { try? JSONDecoder().decode([Sharer].self, from: $0) } ?? []
+        }
+        var known: Set<String> = []
+        if !blocked.isEmpty { defaults.set(try JSONEncoder().encode(blocked.filter { known.insert($0.author).inserted }), forKey: key(SharingStore.blockedKey, of: to)) }
+        let hidden = Set([from, to].flatMap { defaults.stringArray(forKey: key(SharingStore.hiddenKey, of: $0)) ?? [] })
+        if !hidden.isEmpty { defaults.set(hidden.sorted(), forKey: key(SharingStore.hiddenKey, of: to)) }
+        for name in Self.kept { defaults.removeObject(forKey: key(name, of: from)) }
         if let from { try? files.removeItem(at: home(from)) }
     }
 

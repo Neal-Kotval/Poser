@@ -11,7 +11,7 @@ import UIKit
 //   export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 //   swiftc -O -parse-as-library -target arm64-apple-ios26.0-macabi -sdk "$SDKROOT" -Fsystem "$SDKROOT/System/iOSSupport/System/Library/Frameworks" \
 //     -I "$SDKROOT/System/iOSSupport/usr/lib/swift" -L "$SDKROOT/System/iOSSupport/usr/lib/swift" \
-//     $(ls Poser/*.swift | grep -v PoserApp) <symbols> Tools/ReferenceLibrary/people.swift -o /tmp/people/people
+//     $(ls Poser/*.swift | grep -v -e PoserApp -e Firebase) Tools/ReferenceLibrary/without_firebase.swift <symbols> Tools/ReferenceLibrary/people.swift -o /tmp/people/people
 //   /tmp/people/people Poser/PinterestLibrary              lists the photos where it sees more than one person
 //   /tmp/people/people Poser/PinterestLibrary <name> ...    writes the ones that really have, since one person can be seen twice
 

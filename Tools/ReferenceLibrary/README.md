@@ -111,6 +111,10 @@ This skips coverage quotas only; person confirmation, attribution, rights, uniqu
 
 Before release, evaluate 50 held-out surroundings photos: at least 80% should produce three feasible references in the first 12. Verify scan → browse → selection → live coach → capture → comparison in airplane mode on a physical iPhone, including weak scenes, missing images, rescan/reset, and Dynamic Type. Target warm p95 scan-to-gallery latency below five seconds. These physical-device and relevance checks cannot be established from Mac tests alone.
 
+## Our own photos
+
+`add_photos.swift` adds photos we took straight to `Poser/PinterestLibrary` with their sticker, 3D body, preview, labels and catalog entry. It takes a second or so for each. Their names start with `own-` and they come first in their place. Setup steps are at the top of the script. Only add photos everyone in them said yes to, because this repository is public.
+
 ## Scene labels
 
 Scene matching compares a scan with labels made ahead of time. Rerun this whenever photos in `Poser/PinterestLibrary` change:

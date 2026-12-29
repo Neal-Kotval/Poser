@@ -28,5 +28,112 @@ service cloud.firestore {
       allow delete: if request.auth != null && request.auth.uid == uid
         && !existsAfter(claim(resource.data.username));
     }
+
+    // Shared poses. See `Poser/FirebaseSharing.swift` for the app and `web/` for the pages.
+
+    function at(collection, id) { return /databases/$(database)/documents/$(collection)/$(id); }
+    function sharingIsOn() { return get(at('config', 'sharing')).data.on == true; }
+    function isReviewer() { return request.auth != null && exists(at('reviewers', request.auth.uid)); }
+    // The script that looks at new photos first and pings our chat. See `Tools/Review/check.py`.
+    function isRobot() { return request.auth != null && exists(at('robots', request.auth.uid)); }
+    function sent(id) { return request.auth != null && get(at('submissions', id)).data.uid == request.auth.uid; }
+    function changesOnly(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields); }
+    // The new username has to be the one they have now, and a pose shared without one stays that way.
+    function takesMyUsername() {
+      return changesOnly(['username']) && resource.data.username != null
+        && request.resource.data.username == get(user(request.auth.uid)).data.username;
+    }
+
+    // Whether sharing is on and where to write to us, and who can review. Only changed in the Firebase console.
+    match /config/{name} { allow get: if true; }
+    match /reviewers/{uid} { allow get: if request.auth != null && request.auth.uid == uid; }
+
+    match /bans/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow read, create, delete: if isReviewer();
+    }
+
+    // Fingerprints of photos that were taken down, so a reviewer is warned about a copy.
+    match /removed/{fingerprint} { allow read, create: if isReviewer(); }
+
+    // When someone agreed to the rules, and the two names their poses are grouped under.
+    match /sharers/{uid} {
+      allow get, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['named', 'unnamed', 'version', 'agreed'])
+        && request.resource.data.named is string && request.resource.data.named.size() == 36
+        && request.resource.data.unnamed is string && request.resource.data.unnamed.size() == 36
+        && request.resource.data.version is int && request.resource.data.agreed == request.time
+        && (resource == null || changesOnly(['version', 'agreed']));
+    }
+
+    // Who sent what. Only they and a reviewer can see it.
+    match /submissions/{id} {
+      function mine() { return request.auth != null && resource.data.uid == request.auth.uid; }
+      function sharer() { return get(at('sharers', request.auth.uid)).data; }
+
+      allow read: if mine() || isReviewer() || (resource.data.status == 'waiting' && isRobot());
+      allow create: if request.auth != null && sharingIsOn()
+        && !exists(at('bans', request.auth.uid))
+        && id.matches('^[0-9A-F-]{36}$')
+        && request.resource.data.keys().hasOnly(['uid', 'author', 'username', 'place', 'status', 'fingerprint', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'waiting'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.place in ['cafe', 'street', 'stairs', 'grass', 'water']
+        && request.resource.data.fingerprint is string && request.resource.data.fingerprint.size() == 64
+        && ((request.resource.data.username == null && request.resource.data.author == sharer().unnamed)
+            || (request.resource.data.username == get(user(request.auth.uid)).data.username && request.resource.data.author == sharer().named))
+        && existsAfter(at('photos', id));
+      allow update: if isReviewer()
+        || (mine() && takesMyUsername())
+        || (changesOnly(['status']) && resource.data.status == 'live' && request.resource.data.status == 'hidden'
+            && get(at('poses', id)).data.hidden == false && getAfter(at('poses', id)).data.hidden == true)
+        // It can turn a photo away but never add one.
+        || (isRobot() && resource.data.status == 'waiting' && request.resource.data.status in ['waiting', 'rejected']
+            && changesOnly(['check', 'status', 'reason', 'decidedBy', 'decidedAt']));
+      allow delete: if mine() || isReviewer();
+    }
+
+    match /photos/{id} {
+      allow get: if isReviewer() || (exists(at('submissions', id)) && sent(id))
+        || (isRobot() && get(at('submissions', id)).data.status == 'waiting')
+        || (sharingIsOn() && get(at('poses', id)).data.hidden == false);
+      allow create: if request.auth != null
+        && !exists(at('submissions', id))
+        && getAfter(at('submissions', id)).data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['jpeg'])
+        && request.resource.data.jpeg is bytes && request.resource.data.jpeg.size() < 900000;
+      allow delete: if isReviewer() || sent(id);
+    }
+
+    // What everyone sees. A reviewer adds it, and a report from someone in the photo hides it until they have looked.
+    match /poses/{id} {
+      allow read: if isReviewer() || (sharingIsOn() && resource.data.hidden == false);
+      allow create: if isReviewer();
+      allow update: if isReviewer()
+        || (sent(id) && takesMyUsername())
+        || (changesOnly(['hidden', 'report']) && resource.data.hidden == false && request.resource.data.hidden == true
+            && !exists(at('reports', request.resource.data.report))
+            && getAfter(at('reports', request.resource.data.report)).data.pose == id
+            && getAfter(at('reports', request.resource.data.report)).data.reason == 'inPhoto');
+      allow delete: if isReviewer() || sent(id);
+    }
+
+    // Anyone can report, with or without an account, and nobody else can see who did.
+    match /reports/{id} {
+      function short(field, most) { return !(field in request.resource.data) || (request.resource.data[field] is string && request.resource.data[field].size() <= most); }
+
+      allow create: if id.matches('^[A-Z0-9]{8}$')
+        && request.resource.data.keys().hasOnly(['reason', 'author', 'pose', 'status', 'createdAt', 'name', 'email', 'intimate', 'forSomeoneElse', 'details'])
+        && request.resource.data.reason in ['inPhoto', 'myPhoto', 'minor', 'sexual', 'hate', 'other']
+        && request.resource.data.status == 'open' && request.resource.data.createdAt == request.time
+        && short('author', 60) && short('pose', 36) && short('name', 100) && short('email', 200) && short('details', 2000)
+        && (!(request.resource.data.reason in ['inPhoto', 'myPhoto'])
+            || (request.resource.data.name.size() > 0 && request.resource.data.email.size() > 3));
+      allow read, update: if isReviewer();
+      allow read: if resource.data.status == 'open' && isRobot();
+      allow update: if isRobot() && resource.data.status == 'open' && changesOnly(['pinged']);
+    }
   }
 }

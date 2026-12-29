@@ -58,6 +58,7 @@ struct HomeView: View {
         enum Entry {
             case reference(ReferenceAsset)
             case imported(InspirationItem)
+            case shared(SharedPose)
         }
 
         let entry: Entry
@@ -66,6 +67,7 @@ struct HomeView: View {
             switch entry {
             case .reference(let asset): asset.id
             case .imported(let item): item.id
+            case .shared(let pose): pose.id
             }
         }
 
@@ -73,6 +75,16 @@ struct HomeView: View {
             switch entry {
             case .reference(let asset): asset.title
             case .imported(let item): item.title
+            case .shared(let pose): pose.title
+            }
+        }
+
+        /// What it is bookmarked under. Photos someone imported are always in Saved.
+        var savedName: String? {
+            switch entry {
+            case .reference(let asset): asset.assetName
+            case .imported: nil
+            case .shared(let pose): pose.id.uuidString
             }
         }
     }
@@ -106,6 +118,7 @@ struct HomeView: View {
     @StateObject private var profile = Belongings.shared.profile
     @StateObject private var bookmarks = Belongings.shared.bookmarks
     @StateObject private var accounts = Belongings.shared.accounts
+    @StateObject private var sharing = Belongings.shared.sharing
 
     @AppStorage("poser.onboarding") private var intro: Intro = .welcome
     @AppStorage("poser.sawWelcome") private var sawWelcome = false
@@ -139,6 +152,9 @@ struct HomeView: View {
     @State private var openedShot: ShotLink?
     @State private var peeledShot: CompletedShot?
     @State private var showingProfile = false
+    @State private var reported: SharedPose?
+    @State private var sharer: Sharer?
+    @State private var showingShared = false
     @State private var notice: Notice?
     @State private var deletionNotice: UUID?
     @State private var error: String?
@@ -179,7 +195,7 @@ struct HomeView: View {
         ("cafe", "Café", "cup"),
         ("street", "Street", "taxi"),
         ("stairs", "Steps", "steps"),
-        ("grass", "Grass", "flower"),
+        ("grass", "Nature", "flower"),
         ("water", "Water", "boat")
     ]
     // Everyone here has a cutout sharp enough to fill the space it gets.
@@ -312,6 +328,20 @@ struct HomeView: View {
                     Text(error ?? "")
                 }
         }
+        .sheet(item: $reported) { ReportSheet(sharer: $0.sharer, pose: $0.id) }
+        .fullScreenCover(item: $sharer, onDismiss: openQueuedLaunch) { person in
+            SharerPage(sharer: person) { pose in
+                afterReview = Launch(pose: pose)
+                sharer = nil
+            }
+        }
+        .fullScreenCover(isPresented: $showingShared) { SharedPoses(symbol: "close") { showingShared = false } }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { sharing.arrive() } }
+        .onChange(of: sharing.decided) { _, pose in
+            guard let pose else { return }
+            sharing.decided = nil
+            notice = Notice(title: pose.status == .live ? "Your pose is in Poses" : "Your pose wasn’t added", actionTitle: "View") { showingShared = true }
+        }
         .alert("Couldn’t finish", isPresented: errorIsPresented) { Button("OK") { error = nil } } message: {
             Text(error ?? "")
         }
@@ -332,6 +362,7 @@ struct HomeView: View {
         .environmentObject(profile)
         .environmentObject(bookmarks)
         .environmentObject(accounts)
+        .environmentObject(sharing)
         .task(configureDemo)
         .task {
             // The first camera opened after a launch should not have to wait for the newest imports.
@@ -616,6 +647,7 @@ struct HomeView: View {
     private var wallTiles: [PoseTile] {
         if isSaved {
             return inspiration.items.map { PoseTile(entry: .imported($0)) }
+                + sharing.poses.filter { bookmarks.isLiked($0.id.uuidString) }.map { PoseTile(entry: .shared($0)) }
                 + ReferenceCatalog.everything.filter { bookmarks.isLiked($0.assetName) }.map { PoseTile(entry: .reference($0)) }
         }
         let tags = Self.places.first(where: { $0.id == placeID }).flatMap { ReferenceCatalog.placeSettings[$0.title] } ?? ["cafe"]
@@ -625,7 +657,8 @@ struct HomeView: View {
         let featuredIDs = Set(featured.map(\.id))
         let here = ReferenceCatalog.items.filter { tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
         let rest = here.filter(\.isSharp) + here.filter { !$0.isSharp }
-        return (featured + rest).map { PoseTile(entry: .reference($0)) }
+        return sharing.poses.filter { $0.place == placeID }.map { PoseTile(entry: .shared($0)) }
+            + (featured + rest).map { PoseTile(entry: .reference($0)) }
     }
 
     private var poseWall: some View {
@@ -710,6 +743,7 @@ struct HomeView: View {
         switch tile.entry {
         case .reference(let asset): full ? asset.image ?? asset.preview : asset.preview ?? asset.image
         case .imported(let item): full ? inspiration.poseImage(for: item) : inspiration.image(for: item)
+        case .shared(let pose): sharing.image(for: pose.id)
         }
     }
 
@@ -754,6 +788,12 @@ struct HomeView: View {
                         if !selecting {
                             Button(isSaved(tile) ? "Remove from Saved" : "Save pose",
                                    image: isSaved(tile) ? .iconBookmarkOff : .iconBookmark) { toggleSaved(tile) }
+                            if case .shared(let pose) = tile.entry, !sharing.isMine(pose) {
+                                if let username = pose.username {
+                                    Button("More from @\(username)", image: .iconPoses) { sharer = pose.sharer }
+                                }
+                                Button("Report", image: .iconFlag, role: .destructive) { reported = pose }.tint(.poserDelete)
+                            }
                         }
                     }
                     .background {
@@ -773,6 +813,8 @@ struct HomeView: View {
                     .onScrollVisibilityChange(threshold: 0.25) { visible in
                         if visible { visibleCards.insert(tile.id) } else { visibleCards.remove(tile.id) }
                     }
+                } else if case .shared(let pose) = tile.entry {
+                    SharedPosePlaceholder(id: pose.id)
                 }
             }
     }
@@ -792,14 +834,13 @@ struct HomeView: View {
     }
 
     private func isSaved(_ tile: PoseTile) -> Bool {
-        guard case .reference(let asset) = tile.entry else { return true }
-        return bookmarks.isLiked(asset.assetName)
+        tile.savedName.map(bookmarks.isLiked) ?? true
     }
 
     private func toggleSaved(_ tile: PoseTile) {
-        guard case .reference(let asset) = tile.entry, !bookmarks.isLiked(asset.assetName) else { return remove([tile]) }
+        guard let name = tile.savedName, !bookmarks.isLiked(name) else { return remove([tile]) }
         let motion: Animation = reduceMotion ? .poserFade : .poserRise
-        withAnimation(motion) { bookmarks.setSaved(asset.assetName, true) }
+        withAnimation(motion) { bookmarks.setSaved(name, true) }
         notice = Notice(title: "Saved", actionTitle: "View") {
             searching = false
             query = ""
@@ -812,10 +853,7 @@ struct HomeView: View {
         var names: [String] = []
         var photos: Set<UUID> = []
         for tile in tiles {
-            switch tile.entry {
-            case .reference(let asset): names.append(asset.assetName)
-            case .imported(let item): photos.insert(item.id)
-            }
+            if let name = tile.savedName { names.append(name) } else { photos.insert(tile.id) }
         }
         do {
             try withAnimation(reduceMotion ? .poserFade : .poserRise) {
@@ -1107,7 +1145,11 @@ struct HomeView: View {
                     welcomeCollage(scale: scale)
                         .frame(maxWidth: .infinity)
                     VStack(spacing: 10) {
-                        heading("Copy a pose you like")
+                        // The pigeon lands on the low letters, which finishes the logo.
+                        PoserLogo(height: 70 * scale, pigeon: false)
+                            .padding(.top, -18 * scale - 16)
+                            .padding(.bottom, 8)
+                        heading("Copy a pose you like", size: 24)
                         Text("Pick a pose, then hand your phone\(textSize.isAccessibilitySize ? " " : "\n")to a friend. Poser guides them.")
                             .font(.poser(17))
                             .lineSpacing(3)
@@ -1228,8 +1270,8 @@ struct HomeView: View {
                         .offset(x: person.x * scale, y: person.y * scale)
                 }
             }
-            PerchSpot(page: Intro.welcome.rawValue, height: 152 * scale, perch: perch)
-                .offset(x: 120 * scale, y: 482 * scale)
+            PerchSpot(page: Intro.welcome.rawValue, height: 136 * scale, perch: perch)
+                .offset(x: 148 * scale, y: 498 * scale)
         }
         .frame(width: 390 * scale, height: 632 * scale, alignment: .topLeading)
         .accessibilityHidden(true)
@@ -1651,6 +1693,7 @@ struct HomeView: View {
         let image = ReferenceCatalog.asset(id: uuid).flatMap { $0.image ?? $0.preview }
             ?? (inspiration.items + inspiration.pending).first(where: { $0.id == uuid })
                 .flatMap { inspiration.image(for: $0) }
+            ?? sharing.pose(uuid).flatMap { sharing.image(for: $0.id) }
         return image.map { PoseChoice(id: uuid, image: $0) }
     }
 
