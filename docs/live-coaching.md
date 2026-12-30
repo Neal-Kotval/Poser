@@ -24,7 +24,9 @@ Where things are:
 | When the big one looks, and holding its reading | `CloseLooker` and `HeldBody` in `LiveCoach.swift` |
 | Finding and following the person | `LiveFrameAnalyzer` |
 | Comparing two bodies | `PoseMatcher`, `BodyShape` in `PoseBody.swift` |
-| Choosing the tip, and every limit | `LiveCoach.evaluate`, `CoachTolerances` |
+| What one person has to change | `PersonCoach` in `LiveCoach.swift` |
+| Where they are in the picture, and what the phone or camera does about it | `FramingCoach` in `LiveCoach.swift` |
+| Choosing the tip, and every limit | `TipPicker`, `CoachTolerances`. `LiveCoach` runs all three |
 | What someone holds, smile and gaze | `PhotoDetails` in `ShotCoach.swift` |
 | Recording and replaying a shoot | `ShootRecorder` in `LiveCoach.swift`, `LoadMeter` in `Camera.swift` |
 
@@ -38,7 +40,7 @@ The big body model isn't in git. In a new worktree, copy `BodyFeatures.mlmodelc`
 2. **The camera is read up to ten times a second.** About once a second `LiveFrameAnalyzer` takes a full look: Apple Vision finds the person, their outline and the light, then InstantHMR reads their 3D body. In between, `LiveFrameAnalyzer.follow` runs only InstantHMR, on a crop around their last body. If the result jumps, it takes a full look right away. A hot phone drops to about three readings a second.
 3. **The big model checks the pose when needed.** The small one misreads a visible limb by over 30° in a third of photos. So `CloseLooker` also runs SAM 3D Body on the live camera, and `HeldBody` keeps its reading until InstantHMR says they moved: a limb, the head or the whole body turned over 30° for 3 frames in a row, or 5 seconds went by. Until then the held reading follows along when they, their head or the camera's height clearly turned, by over 15°. It runs at most a third of the time, so a slow or hot phone looks less often. This reading (`LiveReading.closeBody`) judges the pose. InstantHMR still follows the person and frames the shot.
 4. **The two are compared.** `PoseMatcher.compare(references:live:doubt:)` works out how far they should turn and how much higher or lower the phone should be. It takes both out, then lists each limb that still differs (`PoseFix`).
-5. **One tip is chosen.** `LiveCoach.evaluate` lists everything that is off, each divided by its own limit in `CoachTolerances`, so 1 is the most that still counts as matching. It shows the most urgent one:
+5. **One tip is chosen.** `LiveCoach.problems` lists everything that is off, each divided by its own limit in `CoachTolerances`, so 1 is the most that still counts as matching. It shows the most urgent one:
 
 | Problem | Limit | Urgency | Based on |
 | --- | --- | --- | --- |
@@ -84,7 +86,7 @@ The photos were equally accurate. Whether people find two things at once easier 
 
 The best tip is one nobody has to follow. Framing used to be about half of all tip time, and most of it is something the camera can do. The lens already sees 10% more on each side than the finder shows, and the saved photo is cropped anyway.
 
-So `LiveCoach` first works out how to slide and enlarge the picture so the person lands on the figure (`AutoFrame`, `framing(for:)`). The finder glides there, the saved photo uses the same crop, and tips are only about what is still off.
+So `FramingCoach` first works out how to slide and enlarge the picture so the person lands on the figure (`AutoFrame`, `framing(for:)`). The finder glides there, the saved photo uses the same crop, and tips are only about what is still off.
 
 - It enlarges up to 1.35x, about 6.6 of 12 megapixels. Past that, walking closer looks better. It can't show more than the lens sees, so someone too close still gets "Move the phone back".
 - Tips are judged from where the picture is heading, not where it is mid-glide. Otherwise "Turn the phone left" flashes before the picture fixes it.
@@ -229,7 +231,7 @@ All on a Mac. SAM 3D Body counts as the right answer, so its own mistakes don't 
 | Right height tip after the camera moved, before | 71% | 82% | 50% |
 | Right height tip after the camera moved, now | 65% | 82% | 50% |
 
-The body model measures tipping against the camera, not the line to the person: turning a camera 12° in place moved its reading by 8° to 11°, depending on the lens. `LiveCoach.uprightTip` corrects for that.
+The body model measures tipping against the camera, not the line to the person: turning a camera 12° in place moved its reading by 8° to 11°, depending on the lens. `FramingCoach.uprightTip` corrects for that.
 
 **Simulated shoots.** 377 made-up sessions where a person reacts to tips with delay and overshoot, and readings carry the measured errors. Useful for comparing versions, not for predicting real shoots:
 
