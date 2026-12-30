@@ -192,6 +192,15 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(LiveSubjectSelector.select(boxes: [behind, pair[1], pair[0]], targets: pair, previousBoxes: pair), [2, 1])
     }
 
+    func testAStrangerWhoStoodThereAllAlongIsNotThePersonWhoMoved() {
+        let previous = CGRect(x: 0.4, y: 0.2, width: 0.1, height: 0.65), stranger = CGRect(x: 0.33, y: 0.25, width: 0.08, height: 0.45)
+        func pick(_ boxes: [CGRect]) -> Int? {
+            LiveSubjectSelector.select(boxes: boxes, targets: [LiveSubjectSelector.anywhere], previousBoxes: [previous], others: [stranger])[0]
+        }
+        XCTAssertNil(pick([stranger]), "Vision missed them for a moment")
+        XCTAssertEqual(pick([stranger, previous.offsetBy(dx: 0.12, dy: 0)]), 1)
+    }
+
     func testTouchingSomeoneBringsThemBackIntoThePair() {
         let stranger = CGRect(x: 0.75, y: 0.2, width: 0.14, height: 0.55), boxes = [pair[0], pair[1], stranger]
         XCTAssertEqual(LiveSubjectSelector.select(boxes: boxes, targets: pair, previousBoxes: [pair[0], stranger]), [0, 2])

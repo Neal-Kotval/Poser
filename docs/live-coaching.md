@@ -109,6 +109,16 @@ The pose in the photo is as accurate as before. What is left is mostly arms, leg
 
 When several people are in view, `LiveSubjectSelector` starts with whoever is closest to the photo's place **and size**. Place alone made it follow a small passerby in the middle instead of the person standing off to the side (10 of 10 made-up scenes, now 0). After that it stays with the same person. Touching someone in the finder, which also focuses, follows them instead. It never switches by itself, because a half-hidden person can look like a different one.
 
+Until December 30, 2026 it remembered the outline, which merges with whoever stands close behind, and then picked the wrong person out of it. Now it remembers the body, and where everyone else was: whoever stands where a stranger stood is that stranger. Remembering the body alone didn't help (69% in the first row), it needs both. Following one person of a dancing couple in public clips:
+
+| | Before | Now |
+| --- | --- | --- |
+| Still phone, stays on the same person | 73% of frames | 94% |
+| Still phone, on a stranger in the background | 10% | 0% |
+| Phone swinging left and right, stays on the same person | 54% | 61% |
+
+What is left is mostly the couple itself: when one dancer hides the other it can continue with the wrong one. On 197 photos of two people close together, 10 of 148 changed readings fit the person clearly better and none worse. The check is `~/Datasets/poser-shoots/scripts/one-person/run.sh`.
+
 ### Two people
 
 Built on December 30, 2026 for duo poses. The app still asks for one person, so nothing uses it yet. `LiveFrameAnalyzer.analyze` takes the place of each person in the photo and gives back one reading for each, in that order. One person is the same code with one place.
@@ -119,7 +129,7 @@ Built on December 30, 2026 for duo poses. The app still asks for one person, so 
 - **One person read twice** counts once: same head within 8 cm, or bodies that differ by less than 15%. Real people in a hug are at least 15 cm and 23% apart.
 - **The big model** reads everyone who is due from the same frame, still at most a third of the time.
 
-Checked on a Mac with two public dance videos (couples who hold each other, trade places and have other couples or mirrors behind them) and 52 photos of two people. In the clip with other couples behind, both were right in all 385 frames, with three gaps of 0.25 s. Running the one-person tracker twice put both on the same person in 28% of frames. In the photos it read both people in 49 of 52. Five people were placed badly, all tiny, dark, in water or cut off.
+Checked on a Mac with two public dance videos (couples who hold each other, trade places and have other couples or mirrors behind them) and 52 photos of two people. In the clip with other couples behind, both were right in all 385 frames, with three gaps of 0.25 s. Running the one-person tracker of that day twice put both on the same person in 28% of frames. In the photos it read both people in 49 of 52. Five people were placed badly, all tiny, dark, in water or cut off.
 
 Two people can still trade places in the tracker when one hides the other and frames are dropped. The held reading is then the other person's for up to 5 seconds. A match always needs a fresh look, so it can't end in a wrong "take the shot".
 

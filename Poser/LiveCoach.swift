@@ -174,8 +174,8 @@ enum LiveSubjectSelector {
 
     /// Someone else for each of `targets`, which are the places of the people in the photo. With several of them,
     /// nil for one who isn't there, so a passerby doesn't take their place.
-    /// `tapped` is where someone touched the picture. Whoever is there wins, next to whoever fits them best.
-    static func select(boxes: [CGRect], targets: [CGRect], previousBoxes: [CGRect?], tapped: CGPoint? = nil) -> [Int?] {
+    /// `others` is where everyone else was. `tapped` is where someone touched the picture. Whoever is there wins, next to whoever fits them best.
+    static func select(boxes: [CGRect], targets: [CGRect], previousBoxes: [CGRect?], others: [CGRect] = [], tapped: CGPoint? = nil) -> [Int?] {
         let people = people(in: boxes)
         // With some room, because joints leave out hair and hands.
         let wanted = tapped.flatMap { tapped in
@@ -192,7 +192,7 @@ enum LiveSubjectSelector {
                 return search(choice + [nil])
             }
             guard wanted == nil || choice.contains(wanted) else { return }
-            let cost = zip(choice, missing).reduce(cost(choice.map { $0.map { boxes[$0] } }, targets: targets, previousBoxes: previousBoxes)) {
+            let cost = zip(choice, missing).reduce(cost(choice.map { $0.map { boxes[$0] } }, targets: targets, previousBoxes: previousBoxes, others: others)) {
                 $1.0 == nil ? $0 + $1.1 : $0
             }
             if cost < best.cost { best = (choice, cost) }
@@ -208,15 +208,22 @@ enum LiveSubjectSelector {
         }
     }
 
-    private static func cost(_ boxes: [CGRect?], targets: [CGRect], previousBoxes: [CGRect?]) -> CGFloat {
+    /// How far apart two boxes are, in place and size.
+    static func distance(_ first: CGRect, _ second: CGRect) -> CGFloat {
+        hypot(first.midX - second.midX, first.midY - second.midY) * 3 + abs(first.height - second.height)
+    }
+
+    private static func cost(_ boxes: [CGRect?], targets: [CGRect], previousBoxes: [CGRect?], others: [CGRect]) -> CGFloat {
         let found = boxes.indices.filter { boxes[$0] != nil }, new = found.filter { previousBoxes[$0] == nil }
         func offset(_ index: Int) -> CGFloat { boxes[index]!.midX - targets[index].midX }
         func size(_ index: Int) -> CGFloat { log2(boxes[index]!.height / max(targets[index].height, 0.06)) }
         var total: CGFloat = 0
         for index in found {
             guard let previous = previousBoxes[index], let box = boxes[index] else { continue }
-            let movement = hypot(box.midX - previous.midX, box.midY - previous.midY), prominence = min(box.width * box.height, 1)
-            total += movement * 3 + abs(box.height - previous.height) + abs(offset(index)) * 0.3 - prominence * 0.1
+            let movement = distance(previous, box), prominence = min(box.width * box.height, 1)
+            // Whoever stands where a stranger was is that stranger.
+            if others.contains(where: { distance($0, box) < movement }) { return .infinity }
+            total += movement + abs(offset(index)) * 0.3 - prominence * 0.1
         }
         // Someone half as big as in the photo is as unlikely as someone half a frame away.
         if !found.isEmpty, new.count == found.count {
@@ -387,6 +394,8 @@ final class LiveFrameAnalyzer {
     private var last: [LiveReading] = []
     /// Where each of them was. One of several keeps their place for a moment when Vision misses them.
     private var places: [(box: CGRect, time: Date)?] = []
+    /// Where everyone else was at the last full look.
+    private var others: [CGRect] = []
     /// Where someone touched the picture, until the next full look picks whoever is there.
     var tapped: CGPoint?
     /// Whether the last frame followed a tap to another person.
@@ -432,9 +441,13 @@ final class LiveFrameAnalyzer {
         // the delivered intrinsics and any depth attachment directly.
         let options: [VNImageOption: Any] = delivered == nil ? [.cameraIntrinsics: intrinsics as CFData] : [:]
         let handler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, orientation: orientation, options: options)
-        var readings = Self.readings(using: handler, image: image, frameSize: frameSize, focalPixels: focalPixels,
-                                     subjectHeightMeters: subjectHeightMeters, targets: targets,
-                                     previousBoxes: targets.indices.map { places.indices.contains($0) ? places[$0]?.box : nil }, tapped: tapped)
+        // Next to a face, every body looks like it belongs to someone else.
+        let strangers = last.allSatisfy { $0.body != nil } ? others : []
+        var (readings, others) = Self.readings(using: handler, image: image, frameSize: frameSize, focalPixels: focalPixels,
+                                               subjectHeightMeters: subjectHeightMeters, targets: targets,
+                                               previousBoxes: targets.indices.map { places.indices.contains($0) ? places[$0]?.box : nil },
+                                               others: strangers, tapped: tapped)
+        self.others = others
         didSwitch = tapped != nil && readings.indices.contains { readings[$0].isSomeoneElse(than: last.indices.contains($0) ? last[$0] : nil) }
         tapped = nil
         let brightness = (CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary, attachmentModeOut: nil) as? [CFString: Any])?[
@@ -451,10 +464,9 @@ final class LiveFrameAnalyzer {
         last = readings
         places = readings.indices.map { index in
             let old = places.indices.contains(index) ? places[index] : nil
-            guard readings.count > 1 else { return readings[index].subjectBox.map { ($0, now) } }
             // An outline can include whoever stands behind them, so the body says where they are.
             let box = readings[index].body.flatMap { body in readings[index].frameAspect.map { body.box(aspect: $0) } } ?? readings[index].subjectBox
-            return box.map { ($0, now) } ?? old.flatMap { now.timeIntervalSince($0.time) < 1 ? $0 : nil }
+            return box.map { ($0, now) } ?? old.flatMap { readings.count > 1 && now.timeIntervalSince($0.time) < 1 ? $0 : nil }
         }
     }
 
@@ -511,12 +523,14 @@ final class LiveFrameAnalyzer {
                         subjectHeightMeters: Double, target: CGRect = LiveSubjectSelector.anywhere,
                         previousSubjectBox: CGRect? = nil, tapped: CGPoint? = nil) -> LiveReading {
         readings(using: handler, image: image, frameSize: frameSize, focalPixels: focalPixels, subjectHeightMeters: subjectHeightMeters,
-                 targets: [target], previousBoxes: [previousSubjectBox], tapped: tapped)[0]
+                 targets: [target], previousBoxes: [previousSubjectBox], tapped: tapped).people[0]
     }
 
     /// One person for each of `targets`, which are the places of the people in the photo. Empty for one who isn't there.
+    /// `others` is where everyone else is, for the next look.
     static func readings(using handler: VNImageRequestHandler, image: CIImage, frameSize: CGSize, focalPixels: Double,
-                         subjectHeightMeters: Double, targets: [CGRect], previousBoxes: [CGRect?], tapped: CGPoint? = nil) -> [LiveReading] {
+                         subjectHeightMeters: Double, targets: [CGRect], previousBoxes: [CGRect?], others: [CGRect] = [],
+                         tapped: CGPoint? = nil) -> (people: [LiveReading], others: [CGRect]) {
         let pose2D = VNDetectHumanBodyPoseRequest()
         let failure = VisionRunner.perform(pose2D, on: handler)
         #if DEBUG
@@ -535,7 +549,12 @@ final class LiveFrameAnalyzer {
 
         let isAlone = targets.count == 1, aspect = frameSize.width / max(frameSize.height, 1)
         let observations = pose2D.results ?? [], everyone = observations.map(Pose2DReader.points)
-        let chosen = LiveSubjectSelector.select(boxes: everyone.map { Pose2DReader.box($0) ?? .null }, targets: targets, previousBoxes: previousBoxes, tapped: tapped)
+        let boxes = everyone.map { Pose2DReader.box($0) ?? .null }
+        let chosen = LiveSubjectSelector.select(boxes: boxes, targets: targets, previousBoxes: previousBoxes, others: others, tapped: tapped)
+        // Vision sometimes finds one person twice.
+        let strangers = boxes.indices.filter { index in
+            !boxes[index].isNull && !chosen.contains { $0.map { LiveSubjectSelector.distance(boxes[$0], boxes[index]) < 0.1 } ?? false }
+        }.map { boxes[$0] }
         let seen = chosen.map { $0.map { everyone[$0] } ?? [:] }
         var readings = targets.indices.map { index in
             var reading = LiveReading(frameAspect: aspect)
@@ -574,7 +593,8 @@ final class LiveFrameAnalyzer {
                 }
                 // They stay where they are, so the missing one has to fit next to them.
                 let choice = LiveSubjectSelector.select(boxes: boxes + taken.compactMap { places[$0] }, targets: targets,
-                                                        previousBoxes: targets.indices.map { open.contains($0) ? previousBoxes[$0] : places[$0] }, tapped: tapped)
+                                                        previousBoxes: targets.indices.map { open.contains($0) ? previousBoxes[$0] : places[$0] },
+                                                        others: others, tapped: tapped)
                 for index in open {
                     guard let box = choice[index].flatMap({ boxes.indices.contains($0) ? boxes[$0] : nil }) else { continue }
                     found[index] = box
@@ -590,7 +610,7 @@ final class LiveFrameAnalyzer {
             }
         }
         let present = readings.indices.filter { places[$0] != nil }
-        guard !present.isEmpty else { return readings }
+        guard !present.isEmpty else { return (readings, strangers) }
 
         let segmentation = VNGeneratePersonSegmentationRequest()
         segmentation.qualityLevel = .balanced
@@ -613,7 +633,7 @@ final class LiveFrameAnalyzer {
                 readings[index].silhouette = ShotSpecEstimator.bestSilhouette(combined: combined, people: outlines, joints: hint, jointsAreSubject: true)
             }
             // Around two people who touch, an outline says nothing about either.
-            if !isAlone, everyone.indices.contains(where: { $0 != chosen[index] && ShotSpecEstimator.jointsInside(readings[index].silhouette, Array(everyone[$0].values)) * 2 > everyone[$0].count }) {
+            if everyone.indices.contains(where: { $0 != chosen[index] && ShotSpecEstimator.jointsInside(readings[index].silhouette, Array(everyone[$0].values)) * 2 > everyone[$0].count }) {
                 readings[index].silhouette = []
             }
             // Both framing boxes now describe the visible outline when it is available.
@@ -628,7 +648,7 @@ final class LiveFrameAnalyzer {
             }
             // A face alone is too little to read a body from. Next to someone else, joints say best who is meant.
             guard !readings[index].isFaceOnly,
-                  let person = isAlone ? readings[index].subjectBox : places[index].map({ $0.insetBy(dx: -$0.width * 0.1, dy: -$0.height * 0.05) }),
+                  let person = isAlone && outlineBox != nil ? outlineBox : places[index].map({ $0.insetBy(dx: -$0.width * 0.1, dy: -$0.height * 0.05) }),
                   let body = BodyReader.quicklySettled(image, person: person),
                   seen[index].count < 3 || body.named(like: seen[index], aspect: aspect).miss(seen[index], aspect: aspect) < 0.3 else { continue }
             readings[index].body = body
@@ -657,7 +677,7 @@ final class LiveFrameAnalyzer {
                 readings[index].hiddenAnkles = body.hiddenAnkles { outline.contains($0) }.subtracting(joints.keys)
             }
         }
-        return readings
+        return (readings, strangers)
     }
 }
 
