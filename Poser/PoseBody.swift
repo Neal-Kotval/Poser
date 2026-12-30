@@ -161,6 +161,12 @@ struct Body3D: Codable, Equatable {
         return gaps.reduce(0) { $0 + hypot(($1.0.x - $1.1.x) * aspect, $1.0.y - $1.1.y) } / CGFloat(gaps.count) / size
     }
 
+    /// Whether both are readings of one person. Two who hug are still further apart than this, and so are their heads.
+    func isSamePerson(as other: Body3D, aspect: CGFloat) -> Bool {
+        hypot((head.x - other.head.x) * aspect, head.y - other.head.y) < 0.08 * max(pointsPerMeter, other.pointsPerMeter)
+            || max(miss(other, aspect: aspect), other.miss(self, aspect: aspect)) < 0.15
+    }
+
     /// Joints that Vision, which looks on its own, clearly sees somewhere else. One of the two is wrong, and there is no telling which.
     /// `seen` goes by this body's names, see `matched`.
     func disputed(by seen: [PoseJoint: CGPoint], aspect: CGFloat) -> Set<PoseJoint> {

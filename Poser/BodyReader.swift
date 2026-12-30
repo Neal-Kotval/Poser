@@ -209,29 +209,32 @@ enum BodyReader {
 enum HandReader {
     private static let knuckles: [VNHumanHandPoseObservation.JointName] = [.indexMCP, .middleMCP, .ringMCP, .littleMCP]
 
-    /// The middle of each hand, by the wrist of `body` it belongs to.
-    static func hands(of body: Body3D, aspect: CGFloat, using handler: VNImageRequestHandler) -> [PoseJoint: CGPoint] {
+    /// The middle of each hand, for each body by the wrist it belongs to.
+    static func hands(of bodies: [Body3D], aspect: CGFloat, using handler: VNImageRequestHandler) -> [[PoseJoint: CGPoint]] {
+        guard !bodies.isEmpty else { return [] }
         let request = VNDetectHumanHandPoseRequest()
         // Room for the people around them.
         request.maximumHandCount = 6
         VisionRunner.perform(request, on: handler)
-        let torso = length(of: body, aspect: aspect)
-        var found: [(gap: CGFloat, wrist: PoseJoint, index: Int, hand: CGPoint)] = []
+        let torsos = bodies.map { length(of: $0, aspect: aspect) }
+        var found: [(gap: CGFloat, person: Int, wrist: PoseJoint, index: Int, hand: CGPoint)] = []
         for (index, observation) in (request.results ?? []).enumerated() {
             let points = ((try? observation.recognizedPoints(.all)) ?? [:]).filter { $0.value.confidence > 0.3 }
                 .mapValues { CGPoint(x: $0.location.x, y: 1 - $0.location.y) }
             let spots = knuckles.compactMap { points[$0] }
             guard spots.count >= 2 else { continue }
             let hand = CGPoint(x: spots.map(\.x).reduce(0, +) / CGFloat(spots.count), y: spots.map(\.y).reduce(0, +) / CGFloat(spots.count))
-            for wrist in [PoseJoint.leftWrist, .rightWrist] {
-                let place = body.points[wrist]!
-                let gap = [points[.wrist] ?? hand, hand].map { hypot(($0.x - place.x) * aspect, $0.y - place.y) }.min()! / torso
-                if gap < 0.3 { found.append((gap, wrist, index, hand)) }
+            for (person, body) in bodies.enumerated() {
+                for wrist in [PoseJoint.leftWrist, .rightWrist] {
+                    let place = body.points[wrist]!
+                    let gap = [points[.wrist] ?? hand, hand].map { hypot(($0.x - place.x) * aspect, $0.y - place.y) }.min()! / torsos[person]
+                    if gap < 0.3 { found.append((gap, person, wrist, index, hand)) }
+                }
             }
         }
-        var hands: [PoseJoint: CGPoint] = [:], used: Set<Int> = []
-        for match in found.sorted(by: { $0.gap < $1.gap }) where hands[match.wrist] == nil && !used.contains(match.index) {
-            hands[match.wrist] = match.hand
+        var hands = [[PoseJoint: CGPoint]](repeating: [:], count: bodies.count), used: Set<Int> = []
+        for match in found.sorted(by: { $0.gap < $1.gap }) where hands[match.person][match.wrist] == nil && !used.contains(match.index) {
+            hands[match.person][match.wrist] = match.hand
             used.insert(match.index)
         }
         return hands

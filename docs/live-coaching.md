@@ -109,6 +109,22 @@ The pose in the photo is as accurate as before. What is left is mostly arms, leg
 
 When several people are in view, `LiveSubjectSelector` starts with whoever is closest to the photo's place **and size**. Place alone made it follow a small passerby in the middle instead of the person standing off to the side (10 of 10 made-up scenes, now 0). After that it stays with the same person. Touching someone in the finder, which also focuses, follows them instead. It never switches by itself, because a half-hidden person can look like a different one.
 
+### Two people
+
+Built on December 30, 2026 for duo poses. The app still asks for one person, so nothing uses it yet. `LiveFrameAnalyzer.analyze` takes the place of each person in the photo and gives back one reading for each, in that order. One person is the same code with one place.
+
+- **Who is who:** two people are compared with the photo by how they stand next to each other, wherever the phone points. Someone less than about half as big as they should be next to the other one is in the background.
+- **A missing person's place stays empty** instead of going to a stranger. When Vision misses someone, nobody further than about 13% of the frame away can take their place for a second. Touching someone brings them back into the pair.
+- **The body says where someone is, not their outline.** Outlines of people who stand close merge. Reading the body from the outline gave the same person twice in 6 of 40 photos, reading it from their own joints in none. An outline that holds most of someone else's joints isn't used at all.
+- **One person read twice** counts once: same head within 8 cm, or bodies that differ by less than 15%. Real people in a hug are at least 15 cm and 23% apart.
+- **The big model** reads everyone who is due from the same frame, still at most a third of the time.
+
+Checked on a Mac with two public dance videos (couples who hold each other, trade places and have other couples or mirrors behind them) and 52 photos of two people. In the clip with other couples behind, both were right in all 385 frames, with three gaps of 0.25 s. Running the one-person tracker twice put both on the same person in 28% of frames. In the photos it read both people in 49 of 52. Five people were placed badly, all tiny, dark, in water or cut off.
+
+Two people can still trade places in the tracker when one hides the other and frames are dropped. The held reading is then the other person's for up to 5 seconds. A match always needs a fresh look, so it can't end in a wrong "take the shot".
+
+Not checked: a phone, speed and heat with two people, and a blurry or dark stage, where it often loses them. The check is `~/Datasets/poser-shoots/scripts/two-people/run.sh`.
+
 ## Portraits
 
 In a head and shoulders photo the hips and legs are guesses, and there is hardly an arm to compare. `BodyShape.isPortrait` says so, and then the turn, the shoulder line and the head are enough to coach on. Where someone is and how big they are comes from the head and shoulders when the photo cuts off the hips. On retakes that was off by 0.7% of the frame up and down, against 2.7% for the guessed torso.

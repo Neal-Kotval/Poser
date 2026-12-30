@@ -674,9 +674,9 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             return camera.isVirtualDevice || camera.videoZoomFactor > 1
         }
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer),
-              let read = analyzer.analyze(sampleBuffer, target: current.box, isZoomed: isZoomed) else { return }
+              let read = analyzer.analyze(sampleBuffer, targets: [current.box], isZoomed: isZoomed) else { return }
         if analyzer.didSwitch { closeLooker.resetSubject() }
-        let reading = closeLooker.refine(read, in: CIImage(cvPixelBuffer: pixels).oriented(.right))
+        let reading = closeLooker.refine(read, in: CIImage(cvPixelBuffer: pixels).oriented(.right))[0]
         #if DEBUG && !targetEnvironment(simulator)
         loadMeter.read()
         #endif

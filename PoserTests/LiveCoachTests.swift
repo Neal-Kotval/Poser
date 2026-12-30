@@ -157,32 +157,62 @@ final class LiveCoachTests: XCTestCase {
     func testLiveSubjectSelectionUsesReferencePositionInsteadOfFirstDetection() {
         let left = CGRect(x: 0.05, y: 0.15, width: 0.24, height: 0.65)
         let right = CGRect(x: 0.65, y: 0.15, width: 0.24, height: 0.65)
-        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], target: CGRect(x: 0.65, y: 0.1, width: 0.24, height: 0.7), previousBox: nil), 1)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], targets: [CGRect(x: 0.65, y: 0.1, width: 0.24, height: 0.7)], previousBoxes: [nil]), [1])
     }
 
     func testSomeoneFarAwayInTheMiddleIsNotTheSubject() {
         let subject = CGRect(x: 0.62, y: 0.12, width: 0.28, height: 0.8), passerby = CGRect(x: 0.47, y: 0.4, width: 0.06, height: 0.15)
         let target = CGRect(x: 0.36, y: 0.1, width: 0.28, height: 0.82)
-        XCTAssertEqual(LiveSubjectSelector.select(boxes: [passerby, subject], target: target, previousBox: nil), 1)
-        XCTAssertEqual(LiveSubjectSelector.select(boxes: [passerby, subject], target: LiveSubjectSelector.anywhere, previousBox: nil), 1)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [passerby, subject], targets: [target], previousBoxes: [nil]), [1])
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [passerby, subject], targets: [LiveSubjectSelector.anywhere], previousBoxes: [nil]), [1])
     }
 
     func testTouchingSomeoneFollowsThem() {
         let left = CGRect(x: 0.1, y: 0.15, width: 0.24, height: 0.65), right = CGRect(x: 0.6, y: 0.15, width: 0.24, height: 0.65)
         func choice(_ tapped: CGPoint) -> Int? {
-            LiveSubjectSelector.select(boxes: [left, right], target: left, previousBox: left, tapped: tapped)
+            LiveSubjectSelector.select(boxes: [left, right], targets: [left], previousBoxes: [left], tapped: tapped)[0]
         }
         XCTAssertEqual(choice(CGPoint(x: 0.7, y: 0.3)), 1)
         XCTAssertEqual(choice(CGPoint(x: 0.7, y: 0.11)), 1, "hair is above the joints")
         XCTAssertEqual(choice(CGPoint(x: 0.47, y: 0.05)), 0, "nobody there, so nothing changes")
     }
 
+    private let pair = [CGRect(x: 0.3, y: 0.15, width: 0.18, height: 0.7), CGRect(x: 0.52, y: 0.15, width: 0.18, height: 0.7)]
+
+    func testTwoPeopleStandLikeInThePhotoWhereverThePhonePoints() {
+        let left = CGRect(x: 0.02, y: 0.3, width: 0.13, height: 0.5), right = CGRect(x: 0.17, y: 0.3, width: 0.13, height: 0.5)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [right, left], targets: pair, previousBoxes: [nil, nil]), [1, 0])
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [right], targets: pair, previousBoxes: [nil, nil]).compactMap { $0 }, [0])
+    }
+
+    func testAPasserbyDoesNotTakeAMissingPersonsPlace() {
+        let far = CGRect(x: 0.55, y: 0.35, width: 0.07, height: 0.28), behind = CGRect(x: 0.72, y: 0.2, width: 0.14, height: 0.55)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [pair[0], far], targets: pair, previousBoxes: [nil, nil]), [0, nil], "too small next to the other one")
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [pair[0], behind], targets: pair, previousBoxes: pair), [0, nil], "nobody moves that far at once")
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [behind, pair[1], pair[0]], targets: pair, previousBoxes: pair), [2, 1])
+    }
+
+    func testTouchingSomeoneBringsThemBackIntoThePair() {
+        let stranger = CGRect(x: 0.75, y: 0.2, width: 0.14, height: 0.55), boxes = [pair[0], pair[1], stranger]
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: boxes, targets: pair, previousBoxes: [pair[0], stranger]), [0, 2])
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: boxes, targets: pair, previousBoxes: [pair[0], stranger], tapped: CGPoint(x: 0.6, y: 0.4)), [0, 1])
+    }
+
+    func testTwoReadingsOfOnePersonAreNotAPair() throws {
+        let one = try person(), other = one.moved { CGPoint(x: $0.x + one.pointsPerMeter * 0.3 / 0.75, y: $0.y) }
+        XCTAssertTrue(one.isSamePerson(as: one.moved { CGPoint(x: $0.x + 0.01, y: $0.y) }, aspect: 0.75))
+        let bigger = one.moved { CGPoint(x: one.head.x + ($0.x - one.head.x) * 1.8, y: one.head.y + ($0.y - one.head.y) * 1.8) }
+        XCTAssertGreaterThan(one.miss(bigger, aspect: 0.75), 0.15)
+        XCTAssertTrue(one.isSamePerson(as: bigger, aspect: 0.75), "two people never share a head")
+        XCTAssertFalse(one.isSamePerson(as: other, aspect: 0.75), "side by side in a hug")
+    }
+
     func testLiveSubjectSelectionStaysWithTrackedPerson() {
         let left = CGRect(x: 0.25, y: 0.15, width: 0.24, height: 0.65)
         let right = CGRect(x: 0.55, y: 0.15, width: 0.24, height: 0.65)
-        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], target: LiveSubjectSelector.anywhere,
-                                                   previousBox: CGRect(x: 0.57, y: 0.15, width: 0.24, height: 0.65)), 1)
-        XCTAssertNil(LiveSubjectSelector.select(boxes: [], target: LiveSubjectSelector.anywhere, previousBox: nil))
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], targets: [LiveSubjectSelector.anywhere],
+                                                   previousBoxes: [CGRect(x: 0.57, y: 0.15, width: 0.24, height: 0.65)]), [1])
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [], targets: [LiveSubjectSelector.anywhere], previousBoxes: [nil]), [nil])
     }
 
     private func reading(distance: Double = 2.0, box: CGRect? = CGRect(x: 0.35, y: 0.1, width: 0.3, height: 0.8)) -> LiveReading {
