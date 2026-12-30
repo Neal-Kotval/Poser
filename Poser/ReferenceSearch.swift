@@ -1,5 +1,6 @@
 import CoreImage.CIFilterBuiltins
 import Foundation
+import NaturalLanguage
 import UIKit
 import Vision
 
@@ -32,7 +33,22 @@ enum ReferenceSearch {
                      pins: ["1058", "0634", "1091", "1057712662502407347", "528961918754021925", "865183778420689639", "832532681159169710", "596164069472652111", "890446157610396732", "751960469076714173"])
     ]
 
+    enum SearchMatch: Identifiable {
+        case reference(ReferenceAsset)
+        case imported(InspirationItem)
+        case shared(SharedPose)
+
+        var id: UUID {
+            switch self {
+            case .reference(let asset): asset.id
+            case .imported(let item): item.id
+            case .shared(let pose): pose.id
+            }
+        }
+    }
+
     @MainActor private static var last: (terms: [Substring], poses: [ReferenceAsset]) = ([], [])
+    @MainActor private static var lastAll: (key: String, matches: [SearchMatch]) = ("", [])
 
     /// Keeps the last answer, because the page asks again every time a card scrolls into view.
     @MainActor static func poses(matching query: String) -> [ReferenceAsset] {
@@ -41,8 +57,22 @@ enum ReferenceSearch {
         return last.poses
     }
 
-    private static func find(_ terms: [Substring], query: String) -> [ReferenceAsset] {
+    @MainActor static func search(_ query: String, imported: [InspirationItem], shared: [SharedPose],
+                                  sharedLabels: [UUID: [String: Double]] = [:]) -> [SearchMatch] {
+        let terms = ReferenceCatalog.searchTerms(query)
         guard !terms.isEmpty else { return [] }
+        let key = [
+            terms.joined(separator: " "),
+            imported.map { "\($0.id.uuidString):\($0.sceneLabels?.count ?? -1)" }.joined(separator: ","),
+            shared.map { "\($0.id.uuidString):\(sharedLabels[$0.id]?.count ?? -1)" }.joined(separator: ",")
+        ].joined(separator: "|")
+        if key == lastAll.key { return lastAll.matches }
+        let matches = findAll(terms, query: query, imported: imported, shared: shared, sharedLabels: sharedLabels)
+        lastAll = (key, matches)
+        return matches
+    }
+
+    private static func directReferences(_ terms: [Substring], query: String) -> [ReferenceAsset] {
         let labeled = poseCategories.filter { category in
             ([category.title] + category.aliases).contains { name in
                 let label = ReferenceCatalog.searchTerms(name)
@@ -53,13 +83,84 @@ enum ReferenceSearch {
         return (labeled + ReferenceCatalog.items(matching: nil, query: query)).filter { seen.insert($0.id).inserted }
     }
 
-    /// Labels for every bundled reference, made ahead of time by Tools/ReferenceLibrary/scene_labels.swift.
-    static let referenceLabels: [String: SceneLabels] = {
+    private static func find(_ terms: [Substring], query: String) -> [ReferenceAsset] {
+        guard !terms.isEmpty else { return [] }
+        let direct = directReferences(terms, query: query)
+        return direct.isEmpty ? semantic.search(terms) : direct
+    }
+
+    private static func findAll(_ terms: [Substring], query: String, imported: [InspirationItem],
+                                shared: [SharedPose], sharedLabels: [UUID: [String: Double]]) -> [SearchMatch] {
+        let directRefs = directReferences(terms, query: query)
+        let directShared = shared.filter { matchesSharedDirectly($0, terms: terms) }
+        let dynamicImported = imported.map { item in
+            SemanticIndex.DynamicItem(match: .imported(item), labels: item.sceneLabels ?? [:], extra: [])
+        }
+        let dynamicShared = shared.map { pose in
+            let title = SharedPlace.title(pose.place)
+            let settings = Array(ReferenceCatalog.placeSettings[title] ?? [pose.place])
+            return SemanticIndex.DynamicItem(match: .shared(pose), labels: sharedLabels[pose.id] ?? [:], extra: [title] + settings)
+        }
+
+        if !directRefs.isEmpty {
+            let extraDynamic = semantic.searchDynamic(terms, items: dynamicImported + dynamicShared)
+            var seen = Set<UUID>()
+            let combined = directShared.map(SearchMatch.shared) + extraDynamic + directRefs.map(SearchMatch.reference)
+            return combined.filter { seen.insert($0.id).inserted }
+        }
+
+        let ranked = semantic.searchAll(terms, dynamic: dynamicImported + dynamicShared)
+        var seen = Set<UUID>()
+        return (directShared.map(SearchMatch.shared) + ranked).filter { seen.insert($0.id).inserted }
+    }
+
+    private static func matchesSharedDirectly(_ pose: SharedPose, terms: [Substring]) -> Bool {
+        let placeTitle = SharedPlace.title(pose.place)
+        let placeWords = ReferenceCatalog.searchTerms(placeTitle)
+            + (ReferenceCatalog.placeSettings[placeTitle] ?? []).flatMap(ReferenceCatalog.searchTerms)
+        let userWords = pose.username.map(ReferenceCatalog.searchTerms) ?? []
+        let allWords = placeWords + userWords
+        return terms.allSatisfy { term in
+            allWords.contains { $0 == term || (term.count > 2 && $0.hasPrefix(term)) }
+                || (term.count > 2 && "steps".hasPrefix(term) && pose.place == "street")
+        }
+    }
+
+    nonisolated static func classify(_ data: Data) -> [String: Double] {
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(data: data).perform([request])
+        return extractLabels(from: request)
+    }
+
+    nonisolated static func classify(_ image: UIImage) -> [String: Double] {
+        guard let cgImage = image.cgImage else { return [:] }
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(cgImage: cgImage, orientation: CGImagePropertyOrientation(image.imageOrientation)).perform([request])
+        return extractLabels(from: request)
+    }
+
+    nonisolated static func extractLabels(from request: VNClassifyImageRequest) -> [String: Double] {
+        Dictionary(
+            (request.results ?? [])
+                .filter { $0.confidence >= 0.12 }
+                .map { ($0.identifier, (Double($0.confidence) * 1000).rounded() / 1000) },
+            uniquingKeysWith: max
+        )
+    }
+
+    static func warmSearch() { _ = semantic }
+
+    private static let rawSceneLabels: [String: [String: Double]] = {
         guard let url = Bundle.main.url(forResource: "scene-labels", withExtension: "json", subdirectory: "PinterestLibrary"),
               let data = try? Data(contentsOf: url),
               let labels = try? JSONDecoder().decode([String: [String: Double]].self, from: data) else { return [:] }
-        return labels.mapValues(SceneLabels.init)
+        return labels
     }()
+
+    /// Labels for every bundled reference, made ahead of time by Tools/ReferenceLibrary/scene_labels.swift.
+    static let referenceLabels: [String: SceneLabels] = rawSceneLabels.mapValues(SceneLabels.init)
+
+    private static let semantic = SemanticIndex(items: ReferenceCatalog.items, labels: rawSceneLabels, categories: poseCategories)
 
     static func sceneMatches(for image: UIImage, inspiration: [SceneCandidate], limit: Int = 24) async -> [SceneMatch] {
         guard limit > 0 else { return [] }
@@ -92,6 +193,304 @@ enum ReferenceSearch {
     }
 }
 
+private struct SemanticIndex {
+    struct DynamicItem {
+        let match: ReferenceSearch.SearchMatch
+        let labels: [String: Double]
+        let extra: [String]
+    }
+
+    private struct Entry {
+        let asset: ReferenceAsset
+        let tags: [(word: String, weight: Double)]
+    }
+
+    private struct PreparedTerm {
+        let raw: String
+        let lemma: String
+        let vector: [Double]?
+        let vocabScores: [String: Double]
+    }
+
+    private static let ignoredLabels: Set<String> = [
+        "people", "adult", "teen", "child", "structure", "land", "conveyance", "portal",
+        "material", "liquid", "water_body", "container", "luggage", "machine", "utensil",
+        "wood_processed", "wood_natural", "optical_equipment", "consumer_electronics",
+        "clothing", "footwear", "headgear", "textile", "furniture", "plant", "vegetation",
+        "recreation", "sport", "art", "decoration", "outdoor", "daytime", "path", "document"
+    ]
+    private static let ignoredParts: Set<String> = ["other", "real", "single"]
+    private static let stopWords: Set<String> = [
+        "a", "an", "the", "in", "on", "at", "by", "with", "of", "for", "to", "from",
+        "near", "next", "my", "me", "pose", "poses", "photo", "photos", "pic", "picture", "shot"
+    ]
+
+    private let entries: [Entry]
+    private let vocab: [String]
+    private let vectors: [String: [Double]]
+    private let embedding: NLEmbedding?
+
+    init(items: [ReferenceAsset], labels: [String: [String: Double]], categories: [ReferenceSearch.PoseCategory]) {
+        let embedding = NLEmbedding.wordEmbedding(for: .english)
+        let tagger = NLTagger(tagSchemes: [.lemma])
+        var lemmas: [String: String] = [:]
+        func lemmatize(_ word: String) -> String {
+            if let cached = lemmas[word] { return cached }
+            tagger.string = word
+            let value = tagger.tag(at: word.startIndex, unit: .word, scheme: .lemma).0?.rawValue.lowercased() ?? word
+            lemmas[word] = value
+            return value
+        }
+
+        var categoryWords: [UUID: [String]] = [:]
+        for category in categories {
+            let words = ([category.title] + category.aliases)
+                .flatMap { ReferenceCatalog.searchTerms($0).map(String.init) }
+                .filter { !Self.stopWords.contains($0) }
+            for asset in category.references {
+                categoryWords[asset.id, default: []] += words
+            }
+        }
+
+        var seenVocab = Set<String>()
+        entries = items.map { asset in
+            let extra = [asset.setting, asset.pose].compactMap { $0 } + (categoryWords[asset.id] ?? [])
+            let tags = Self.buildTags(labels: labels[asset.assetName] ?? [:], extra: extra, lemmatize: lemmatize)
+            for (word, _) in tags { seenVocab.insert(word) }
+            return Entry(asset: asset, tags: tags)
+        }
+
+        vocab = Array(seenVocab)
+        self.embedding = embedding
+        var normalized: [String: [Double]] = [:]
+        if let embedding {
+            for word in seenVocab {
+                if let vector = embedding.vector(for: word) {
+                    normalized[word] = Self.normalize(vector)
+                }
+            }
+        }
+        vectors = normalized
+    }
+
+    func search(_ rawTerms: [Substring]) -> [ReferenceAsset] {
+        let prepared = prepare(rawTerms).filter { !$0.vocabScores.isEmpty }
+        guard !prepared.isEmpty else { return [] }
+        var hits: [(index: Int, asset: ReferenceAsset, matched: Int, score: Double)] = []
+        for (index, entry) in entries.enumerated() {
+            let (matched, total) = scoreIndexed(entry.tags, against: prepared)
+            if matched > 0 { hits.append((index, entry.asset, matched, total)) }
+        }
+        return rank(hits, totalTerms: prepared.count).map(\.asset)
+    }
+
+    func searchDynamic(_ rawTerms: [Substring], items: [DynamicItem]) -> [ReferenceSearch.SearchMatch] {
+        guard !items.isEmpty else { return [] }
+        let prepared = prepare(rawTerms)
+        guard !prepared.isEmpty else { return [] }
+        var extraVectors: [String: [Double]] = [:]
+        let tagger = NLTagger(tagSchemes: [.lemma])
+        var hits: [(index: Int, match: ReferenceSearch.SearchMatch, matched: Int, score: Double)] = []
+        for (index, item) in items.enumerated() {
+            let tags = Self.buildTags(labels: item.labels, extra: item.extra) { Self.lemmatize($0, with: tagger) }
+            let (matched, total) = scoreDynamic(tags, against: prepared, extraVectors: &extraVectors)
+            if matched > 0 { hits.append((index, item.match, matched, total)) }
+        }
+        let activeCount = max(1, prepared.filter { term in
+            !term.vocabScores.isEmpty || hits.contains { $0.matched > 0 }
+        }.count)
+        let strict = hits.filter { $0.matched == prepared.count }
+        let chosen = strict.isEmpty ? hits.filter { $0.score >= 0.45 && $0.matched >= min(activeCount, 1) } : strict
+        return chosen.sorted {
+            if $0.matched != $1.matched { return $0.matched > $1.matched }
+            if abs($0.score - $1.score) > 0.01 { return $0.score > $1.score }
+            return $0.index < $1.index
+        }.map(\.match)
+    }
+
+    func searchAll(_ rawTerms: [Substring], dynamic: [DynamicItem]) -> [ReferenceSearch.SearchMatch] {
+        let prepared = prepare(rawTerms)
+        guard !prepared.isEmpty else { return [] }
+        var extraVectors: [String: [Double]] = [:]
+        let tagger = NLTagger(tagSchemes: [.lemma])
+
+        var hits: [(index: Int, match: ReferenceSearch.SearchMatch, matched: Int, score: Double)] = []
+        var activeTermIndices = Set<Int>()
+        for (termIndex, term) in prepared.enumerated() where !term.vocabScores.isEmpty {
+            activeTermIndices.insert(termIndex)
+        }
+
+        for (index, item) in dynamic.enumerated() {
+            let tags = Self.buildTags(labels: item.labels, extra: item.extra) { Self.lemmatize($0, with: tagger) }
+            var total = 0.0
+            var matched = 0
+            for (termIndex, term) in prepared.enumerated() {
+                let best = bestScore(for: term, in: tags, extraVectors: &extraVectors)
+                if best >= 0.28 {
+                    matched += 1
+                    total += best
+                    activeTermIndices.insert(termIndex)
+                }
+            }
+            if matched > 0 { hits.append((index, item.match, matched, total)) }
+        }
+
+        let indexedTerms = prepared.filter { !$0.vocabScores.isEmpty }
+        if !indexedTerms.isEmpty {
+            let offset = dynamic.count
+            for (index, entry) in entries.enumerated() {
+                let (matched, total) = scoreIndexed(entry.tags, against: indexedTerms)
+                if matched > 0 { hits.append((offset + index, .reference(entry.asset), matched, total)) }
+            }
+        }
+
+        guard !activeTermIndices.isEmpty else { return [] }
+        let strict = hits.filter { $0.matched == activeTermIndices.count }
+        let chosen = strict.isEmpty ? hits.filter { $0.score >= 0.45 } : strict
+        return chosen.sorted {
+            if $0.matched != $1.matched { return $0.matched > $1.matched }
+            if abs($0.score - $1.score) > 0.01 { return $0.score > $1.score }
+            return $0.index < $1.index
+        }.map(\.match)
+    }
+
+    private func prepare(_ rawTerms: [Substring]) -> [PreparedTerm] {
+        let raw = rawTerms.map(String.init)
+        let filtered = raw.filter { !Self.stopWords.contains($0) }
+        let terms = filtered.isEmpty ? raw : filtered
+        let tagger = NLTagger(tagSchemes: [.lemma])
+        return terms.map { term in
+            let lemma = Self.lemmatize(term, with: tagger)
+            let queryVector = (embedding?.vector(for: term) ?? embedding?.vector(for: lemma)).map(Self.normalize)
+            var scores: [String: Double] = [:]
+            for word in vocab {
+                if let similarity = wordSimilarity(term: term, lemma: lemma, queryVector: queryVector, word: word, wordVector: vectors[word]) {
+                    scores[word] = similarity
+                }
+            }
+            return PreparedTerm(raw: term, lemma: lemma, vector: queryVector, vocabScores: scores)
+        }
+    }
+
+    private func scoreIndexed(_ tags: [(word: String, weight: Double)], against terms: [PreparedTerm]) -> (Int, Double) {
+        var total = 0.0
+        var matched = 0
+        for term in terms {
+            var best = 0.0
+            for (word, weight) in tags {
+                if let similarity = term.vocabScores[word] {
+                    best = max(best, similarity * (0.35 + 0.65 * weight))
+                }
+            }
+            if best >= 0.28 {
+                matched += 1
+                total += best
+            }
+        }
+        return (matched, total)
+    }
+
+    private func scoreDynamic(_ tags: [(word: String, weight: Double)], against terms: [PreparedTerm],
+                              extraVectors: inout [String: [Double]]) -> (Int, Double) {
+        var total = 0.0
+        var matched = 0
+        for term in terms {
+            let best = bestScore(for: term, in: tags, extraVectors: &extraVectors)
+            if best >= 0.28 {
+                matched += 1
+                total += best
+            }
+        }
+        return (matched, total)
+    }
+
+    private func bestScore(for term: PreparedTerm, in tags: [(word: String, weight: Double)],
+                           extraVectors: inout [String: [Double]]) -> Double {
+        var best = 0.0
+        for (word, weight) in tags {
+            let similarity: Double?
+            if let known = term.vocabScores[word] {
+                similarity = known
+            } else {
+                let wordVector: [Double]?
+                if let cached = vectors[word] ?? extraVectors[word] {
+                    wordVector = cached
+                } else if let vector = embedding?.vector(for: word) {
+                    let normalized = Self.normalize(vector)
+                    extraVectors[word] = normalized
+                    wordVector = normalized
+                } else {
+                    wordVector = nil
+                }
+                similarity = wordSimilarity(term: term.raw, lemma: term.lemma, queryVector: term.vector, word: word, wordVector: wordVector)
+            }
+            if let similarity {
+                best = max(best, similarity * (0.35 + 0.65 * weight))
+            }
+        }
+        return best
+    }
+
+    private func wordSimilarity(term: String, lemma: String, queryVector: [Double]?, word: String, wordVector: [Double]?) -> Double? {
+        if word == term || word == lemma { return 1 }
+        if term.count >= 4 && (word.hasPrefix(term) || word.hasPrefix(lemma)) { return 0.9 }
+        if let queryVector, let wordVector {
+            let similarity = Self.dot(queryVector, wordVector)
+            if similarity >= 0.56 {
+                return 0.45 + (similarity - 0.56) / 0.44 * 0.45
+            }
+        }
+        return nil
+    }
+
+    private func rank<T>(_ hits: [(index: Int, asset: T, matched: Int, score: Double)],
+                         totalTerms: Int) -> [(index: Int, asset: T, matched: Int, score: Double)] {
+        let strict = hits.filter { $0.matched == totalTerms }
+        let chosen = strict.isEmpty ? hits.filter { $0.score >= 0.45 } : strict
+        return chosen.sorted {
+            if $0.matched != $1.matched { return $0.matched > $1.matched }
+            if abs($0.score - $1.score) > 0.01 { return $0.score > $1.score }
+            return $0.index < $1.index
+        }
+    }
+
+    private static func buildTags(labels: [String: Double], extra: [String],
+                                  lemmatize: (String) -> String) -> [(word: String, weight: Double)] {
+        var weights: [String: Double] = [:]
+        func add(_ word: String, _ weight: Double) {
+            weights[word] = max(weights[word] ?? 0, weight)
+            let lemma = lemmatize(word)
+            weights[lemma] = max(weights[lemma] ?? 0, weight)
+        }
+        for raw in extra {
+            for word in ReferenceCatalog.searchTerms(raw).map(String.init) where !stopWords.contains(word) {
+                add(word, 0.95)
+            }
+        }
+        for (label, confidence) in labels where !ignoredLabels.contains(label) && confidence >= 0.12 {
+            let boosted = sqrt(confidence)
+            for part in label.split(separator: "_").map(String.init) where !ignoredParts.contains(part) {
+                add(part, boosted)
+            }
+        }
+        return weights.sorted { $0.value > $1.value }.prefix(24).map { ($0.key, $0.value) }
+    }
+
+    private static func lemmatize(_ word: String, with tagger: NLTagger) -> String {
+        tagger.string = word
+        return tagger.tag(at: word.startIndex, unit: .word, scheme: .lemma).0?.rawValue.lowercased() ?? word
+    }
+
+    private static func normalize(_ vector: [Double]) -> [Double] {
+        let length = sqrt(vector.reduce(0) { $0 + $1 * $1 })
+        return length > 0 ? vector.map { $0 / length } : vector
+    }
+
+    private static func dot(_ a: [Double], _ b: [Double]) -> Double {
+        zip(a, b).reduce(0) { $0 + $1.0 * $1.1 }
+    }
+}
+
 struct ImportInspection {
     struct Person: Identifiable {
         let id: Int
@@ -103,6 +502,7 @@ struct ImportInspection {
     let people: [Person]
     let selections: [Int: UIImage]
     let stickers: [Int: Sticker]
+    var sceneLabels: [String: Double] = [:]
 
     private typealias Found = (box: CGRect, topHalf: Bool, body: Body3D?)
 
@@ -127,7 +527,7 @@ struct ImportInspection {
             let normalized = image.resized(maxDimension: 1400)
             guard let pixels = normalized.cgImage else { throw InspirationStoreError.imageEncodingFailed }
             let handler = VNImageRequestHandler(cgImage: pixels)
-            let detected = try posed(in: pixels, using: handler)
+            let (detected, sceneLabels) = try posed(in: pixels, using: handler)
             var people = detected.enumerated().map { Person(id: $0.offset, box: $0.element.box, topHalf: $0.element.topHalf) }
             var selections: [Int: UIImage] = [:]
             var stickers: [Int: Sticker] = [:]
@@ -158,12 +558,12 @@ struct ImportInspection {
                     }
                 }
             }
-            return ImportInspection(photo: normalized, people: people, selections: selections, stickers: stickers)
+            return ImportInspection(photo: normalized, people: people, selections: selections, stickers: stickers, sceneLabels: sceneLabels)
         }.value
     }
 
     /// Everyone whose pose can be copied. Vision says who is there and the 3D model says whether their pose is in the photo.
-    private static func posed(in pixels: CGImage, using handler: VNImageRequestHandler) throws -> [Found] {
+    private static func posed(in pixels: CGImage, using handler: VNImageRequestHandler) throws -> ([Found], [String: Double]) {
         let joints = VNDetectHumanBodyPoseRequest(), whole = VNDetectHumanRectanglesRequest(), upper = VNDetectHumanRectanglesRequest()
         let faces = VNDetectFaceRectanglesRequest(), labels = VNClassifyImageRequest()
         whole.upperBodyOnly = false
@@ -187,7 +587,7 @@ struct ImportInspection {
             return (box, hidesLegs(body, in: box), body)
         }
         let tallest = found.map(\.box.height).max() ?? 0
-        return found.filter { $0.box.height >= tallest * 0.5 }.sorted { $0.box.midX < $1.box.midX }
+        return (found.filter { $0.box.height >= tallest * 0.5 }.sorted { $0.box.midX < $1.box.midX }, ReferenceSearch.extractLabels(from: labels))
     }
 
     /// Where at least two of Vision's detectors see a person. Each one alone is fooled by dogs, clocks or fire hydrants.

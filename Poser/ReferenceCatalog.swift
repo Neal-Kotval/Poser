@@ -287,9 +287,10 @@ enum ReferenceCatalog {
                   poses.isEmpty || poses.contains(asset.pose ?? "") else { return false }
             let text = searchText([asset.title, asset.setting ?? "", asset.pose ?? ""].joined(separator: " "))
             return terms.allSatisfy { term in
-                text.contains(term) || term.count > 2 && placeSettings.contains { place, settings in
-                    searchText(place).hasPrefix(term) && settings.contains(asset.setting ?? "")
-                }
+                text.contains(term) || term.count > 2 && ("steps".hasPrefix(term) && asset.setting == "stairs"
+                    || placeSettings.contains { place, settings in
+                        searchText(place).hasPrefix(term) && settings.contains(asset.setting ?? "")
+                    })
             }
         }
     }
@@ -297,8 +298,7 @@ enum ReferenceCatalog {
     /// What each place on the Poses page covers. Searching for a place finds the same photos.
     static let placeSettings: [String: Set<String>] = [
         "Café": ["cafe"],
-        "Street": ["street", "wall", "window"],
-        "Steps": ["stairs"],
+        "Street": ["street", "wall", "window", "stairs"],
         "Nature": ["park", "garden", "landscape"],
         "Water": ["beach", "waterfront"]
     ]

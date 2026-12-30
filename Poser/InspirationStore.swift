@@ -9,6 +9,7 @@ struct InspirationItem: Codable, Identifiable, Equatable {
     let filename: String
     var needsReview: Bool? = nil
     var subjectIsolated: Bool? = nil
+    var sceneLabels: [String: Double]? = nil
 }
 
 enum InspirationSource: Equatable {
@@ -93,7 +94,7 @@ final class InspirationStore: ObservableObject {
     @discardableResult
     func add(_ image: UIImage, source: InspirationSource, originalData: Data? = nil,
              needsReview: Bool = false, replacing: InspirationItem? = nil,
-             subjectIsolated: Bool = false) throws -> InspirationItem {
+             subjectIsolated: Bool = false, sceneLabels: [String: Double]? = nil) throws -> InspirationItem {
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: nil)
         let id = UUID()
         let filename = "\(id.uuidString).jpg"
@@ -107,7 +108,8 @@ final class InspirationStore: ObservableObject {
             title: replacing?.title ?? "Reference \(library.count + 1)",
             source: source.label,
             createdAt: Date(),
-            filename: filename, needsReview: needsReview, subjectIsolated: subjectIsolated ? true : nil
+            filename: filename, needsReview: needsReview, subjectIsolated: subjectIsolated ? true : nil,
+            sceneLabels: sceneLabels ?? replacing?.sceneLabels
         )
         let updated = [item] + library.filter { $0.id != replacing?.id }
         do {
@@ -200,6 +202,30 @@ final class InspirationStore: ObservableObject {
         updated[index].needsReview = needsReview
         try persist(updated)
         return updated[index]
+    }
+
+    func fillMissingLabels() async {
+        let generation = clearGeneration
+        let missing = items.filter { $0.sceneLabels == nil }
+        guard !missing.isEmpty else { return }
+        var found: [UUID: [String: Double]] = [:]
+        for item in missing {
+            let url = folder.appendingPathComponent(item.filename)
+            let labels = await Task.detached(priority: .utility) {
+                (try? Data(contentsOf: url)).map(ReferenceSearch.classify) ?? [:]
+            }.value
+            guard generation == clearGeneration else { return }
+            found[item.id] = labels
+        }
+        var updated = library
+        var changed = false
+        for index in updated.indices {
+            if let labels = found[updated[index].id], updated[index].sceneLabels == nil {
+                updated[index].sceneLabels = labels
+                changed = true
+            }
+        }
+        if changed { try? persist(updated) }
     }
 
     func remove(ids: Set<UUID>) throws {

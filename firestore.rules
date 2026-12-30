@@ -80,7 +80,7 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.status == 'waiting'
         && request.resource.data.createdAt == request.time
-        && request.resource.data.place in ['cafe', 'street', 'stairs', 'grass', 'water']
+        && request.resource.data.place in ['cafe', 'street', 'grass', 'water']
         && request.resource.data.fingerprint is string && request.resource.data.fingerprint.size() == 64
         && ((request.resource.data.username == null && request.resource.data.author == sharer().unnamed)
             || (request.resource.data.username == get(user(request.auth.uid)).data.username && request.resource.data.author == sharer().named))

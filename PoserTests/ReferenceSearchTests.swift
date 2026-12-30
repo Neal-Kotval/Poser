@@ -1,3 +1,4 @@
+import NaturalLanguage
 import XCTest
 import UIKit
 @testable import Poser
@@ -6,6 +7,67 @@ final class ReferenceSearchTests: XCTestCase {
     func testEveryReferenceHasSceneLabels() {
         let missing = ReferenceCatalog.items.map(\.assetName).filter { ReferenceSearch.referenceLabels[$0] == nil }
         XCTAssertEqual(missing, [], "Rerun Tools/ReferenceLibrary/scene_labels.swift")
+    }
+
+    @MainActor func testSemanticSearchFindsVisualDetailsAndSynonyms() {
+        let sunset = ReferenceSearch.poses(matching: "sunset")
+        XCTAssertFalse(sunset.isEmpty)
+
+        let bench = ReferenceSearch.poses(matching: "sitting on a bench")
+        XCTAssertFalse(bench.isEmpty)
+        XCTAssertTrue(bench.prefix(5).allSatisfy { $0.pose == "sitting" })
+
+        let night = ReferenceSearch.poses(matching: "night street")
+        XCTAssertFalse(night.isEmpty)
+        XCTAssertTrue(night.prefix(3).allSatisfy { $0.setting == "street" || $0.setting == "wall" || $0.setting == "waterfront" })
+
+        let graffiti = ReferenceSearch.poses(matching: "graffiti")
+        XCTAssertTrue(graffiti.prefix(3).contains { $0.assetName == "own-4484" })
+
+        if NLEmbedding.wordEmbedding(for: .english) != nil {
+            let latte = ReferenceSearch.poses(matching: "holding a latte")
+            XCTAssertFalse(latte.isEmpty)
+            XCTAssertTrue(latte.prefix(3).allSatisfy { $0.setting == "cafe" })
+
+            let sea = ReferenceSearch.poses(matching: "by the sea")
+            XCTAssertFalse(sea.isEmpty)
+            XCTAssertTrue(sea.prefix(3).allSatisfy { $0.setting == "beach" || $0.setting == "waterfront" })
+        }
+
+        XCTAssertTrue(ReferenceSearch.poses(matching: "zzzrandomgibberish").isEmpty)
+    }
+
+    @MainActor func testUnifiedSearchIncludesImportedAndSharedPoses() {
+        let dogImport = InspirationItem(id: UUID(), title: "Reference 1", source: "Photo library", createdAt: .now,
+                                        filename: "dog.jpg", sceneLabels: ["dog": 0.92, "snow": 0.81])
+        let cafeShared = SharedPose(id: UUID(), author: "author-1", username: "mia", place: "cafe", createdAt: .now)
+        let sunsetShared = SharedPose(id: UUID(), author: "author-2", username: nil, place: "water", createdAt: .now)
+        let sharedLabels: [UUID: [String: Double]] = [
+            cafeShared.id: ["coffee": 0.78, "cup": 0.84],
+            sunsetShared.id: ["sunset_sunrise": 0.91, "ocean": 0.85]
+        ]
+
+        let dogHits = ReferenceSearch.search("dog", imported: [dogImport], shared: [cafeShared, sunsetShared], sharedLabels: sharedLabels)
+        XCTAssertEqual(dogHits.first?.id, dogImport.id)
+
+        let byUser = ReferenceSearch.search("@mia", imported: [dogImport], shared: [cafeShared, sunsetShared], sharedLabels: sharedLabels)
+        XCTAssertEqual(byUser.map(\.id), [cafeShared.id])
+
+        let byPlace = ReferenceSearch.search("Café", imported: [dogImport], shared: [cafeShared, sunsetShared], sharedLabels: sharedLabels)
+        XCTAssertEqual(byPlace.first?.id, cafeShared.id)
+
+        let sunsetHits = ReferenceSearch.search("sunset", imported: [dogImport], shared: [cafeShared, sunsetShared], sharedLabels: sharedLabels)
+        XCTAssertTrue(sunsetHits.contains { $0.id == sunsetShared.id })
+
+        if NLEmbedding.wordEmbedding(for: .english) != nil {
+            let puppyHits = ReferenceSearch.search("puppy", imported: [dogImport], shared: [cafeShared, sunsetShared], sharedLabels: sharedLabels)
+            XCTAssertEqual(puppyHits.first?.id, dogImport.id)
+
+            let latteHits = ReferenceSearch.search("latte", imported: [dogImport], shared: [cafeShared, sunsetShared], sharedLabels: sharedLabels)
+            XCTAssertTrue(latteHits.contains { $0.id == cafeShared.id })
+        }
+
+        XCTAssertTrue(ReferenceSearch.search("zzzrandomgibberish", imported: [dogImport], shared: [cafeShared, sunsetShared], sharedLabels: sharedLabels).isEmpty)
     }
 
     func testKindOfPlaceDecidesSimilarity() {

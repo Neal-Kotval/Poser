@@ -36,7 +36,7 @@ struct Submission: Identifiable, Equatable {
 }
 
 enum SharedPlace {
-    static let all = [("cafe", "Café"), ("street", "Street"), ("stairs", "Steps"), ("grass", "Nature"), ("water", "Water")]
+    static let all = [("cafe", "Café"), ("street", "Street"), ("grass", "Nature"), ("water", "Water")]
 
     static func title(_ id: String) -> String { all.first { $0.0 == id }?.1 ?? "Shared" }
 
@@ -159,6 +159,7 @@ enum SharedPhoto {
     @Published private var shown: [SharedPose] = []
     @Published private var hidden: Set<String> = []
     @Published private var loaded: Set<UUID> = []
+    @Published private(set) var labels: [UUID: [String: Double]] = [:]
 
     /// Read when it is needed, because it can change without the photos changing.
     var username: () -> String? = { nil }
@@ -235,7 +236,12 @@ enum SharedPhoto {
         latest = poses
         let known = Dictionary(uniqueKeysWithValues: poses.map { ($0.id, $0) })
         shown = shown.isEmpty ? poses : shown.compactMap { known[$0.id] }
-        forgetPhotos(except: Set(poses.map(\.id)).union(submissions.map(\.id)))
+        let kept = Set(poses.map(\.id)).union(submissions.map(\.id))
+        forgetPhotos(except: kept)
+        labels = labels.filter { kept.contains($0.key) }
+        for pose in poses where labels[pose.id] == nil {
+            if let cached = readLabels(pose.id) { labels[pose.id] = cached }
+        }
     }
 
     /// The app was opened again.
@@ -280,6 +286,19 @@ enum SharedPhoto {
     // MARK: Photos
 
     private func file(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).jpg") }
+    private func labelsFile(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).labels") }
+
+    private func readLabels(_ id: UUID) -> [String: Double]? {
+        guard let data = try? Data(contentsOf: labelsFile(id)) else { return nil }
+        return try? JSONDecoder().decode([String: Double].self, from: data)
+    }
+
+    private func saveLabels(_ classified: [String: Double], for id: UUID) {
+        labels[id] = classified
+        if let encoded = try? JSONEncoder().encode(classified) {
+            try? encoded.write(to: labelsFile(id), options: .lockedWithPhone)
+        }
+    }
 
     func image(for id: UUID) -> UIImage? {
         if let known = images.object(forKey: id as NSUUID) { return known }
@@ -296,6 +315,25 @@ enum SharedPhoto {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: file(id), options: .lockedWithPhone)
         loaded.insert(id)
+        if labels[id] == nil {
+            let classified = await Task.detached(priority: .utility) { ReferenceSearch.classify(data) }.value
+            saveLabels(classified, for: id)
+        }
+    }
+
+    func fillMissingLabels() async {
+        let missing = poses.filter { labels[$0.id] == nil && FileManager.default.fileExists(atPath: file($0.id).path) }
+        for pose in missing {
+            if let cached = readLabels(pose.id) {
+                labels[pose.id] = cached
+                continue
+            }
+            let url = file(pose.id)
+            let classified = await Task.detached(priority: .utility) {
+                (try? Data(contentsOf: url)).map(ReferenceSearch.classify) ?? [:]
+            }.value
+            saveLabels(classified, for: pose.id)
+        }
     }
 
     private func forgetPhotos(except kept: Set<UUID>) {

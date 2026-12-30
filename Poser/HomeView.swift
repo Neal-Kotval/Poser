@@ -194,7 +194,6 @@ struct HomeView: View {
         ("saved", "Saved", nil),
         ("cafe", "Café", "cup"),
         ("street", "Street", "taxi"),
-        ("stairs", "Steps", "steps"),
         ("grass", "Nature", "flower"),
         ("water", "Water", "boat")
     ]
@@ -214,8 +213,6 @@ struct HomeView: View {
                  "1089167491156741356", "767160117811869461", "445997169373968647", "302022718782183778"],
         "street": ["1136455287210920131", "1000573242233044334", "84231455526221144", "85357355435278583", "833588212322420450",
                    "581597739419480950", "875176140112537303", "15903404931206841", "901634787915573394"],
-        "stairs": ["273523377363958838", "870883646694721021", "1102115340070255580", "729301733447692761", "926897167086356988",
-                   "698339486006016115", "1092826665843190237", "1053560906591392948", "312789136645817993"],
         "grass": ["423901383693688612", "97601516921749386", "654710864624688573", "719379740517506305", "616993217727731548",
                   "1144477324085027629", "721138959131761269", "958281626986486339", "865183778420689639"],
         "water": ["425590233563223100", "57772807715464338", "664773595061808059", "717127940715531295", "3588874696970199",
@@ -232,7 +229,10 @@ struct HomeView: View {
 
     private var isOnboarding: Bool { intro != .complete && !Self.bypassIntro }
     private var placeID: String {
-        get { openPlace.isEmpty ? favoritePlaces.first ?? "cafe" : openPlace }
+        get {
+            let id = openPlace == "stairs" ? "street" : openPlace
+            return id.isEmpty ? favoritePlaces.first ?? "cafe" : id
+        }
         nonmutating set { openPlace = newValue }
     }
     private var isSaved: Bool { placeID == "saved" }
@@ -636,7 +636,11 @@ struct HomeView: View {
         }
     }
 
-    private var favoritePlaces: [String] { pickedPlaces.split(separator: ",").map(String.init) }
+    private var favoritePlaces: [String] {
+        var seen = Set<String>()
+        return pickedPlaces.split(separator: ",").map { $0 == "stairs" ? "street" : String($0) }
+            .filter { id in Self.places.contains { $0.id == id && $0.art != nil } && seen.insert(id).inserted }
+    }
 
     private var railPlaces: [(id: String, title: String, art: String?)] {
         let favorites = favoritePlaces.compactMap { id in Self.places.first { $0.id == id } }
@@ -953,8 +957,11 @@ struct HomeView: View {
         dropLink()
         // Decoding these on the tap itself would hold up the results.
         Task.detached(priority: .utility) {
+            ReferenceSearch.warmSearch()
             for asset in ReferenceSearch.poseCategories.flatMap({ $0.references.prefix(6) }) { _ = asset.sticker }
         }
+        Task { await inspiration.fillMissingLabels() }
+        Task { await sharing.fillMissingLabels() }
         withAnimation(reduceMotion ? .poserFade : .poserRise) { searching = true }
         // Loading the keyboard blocks everything for a moment, so the field stretches first.
         Task {
@@ -1015,7 +1022,7 @@ struct HomeView: View {
 
     private var searchContent: some View {
         let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let results = browsing ? [] : ReferenceSearch.poses(matching: query)
+        let results = browsing ? [] : ReferenceSearch.search(query, imported: inspiration.items, shared: sharing.poses, sharedLabels: sharing.labels)
         return ZStack(alignment: .top) {
             if browsing {
                 ScrollView { searchBrowse }
@@ -1025,7 +1032,7 @@ struct HomeView: View {
                     VStack(spacing: 8) {
                         Text("No poses found").font(.poser(22, .semibold))
                             .accessibilityAddTraits(.isHeader)
-                        Text("Try a place or a pose, like café or sitting.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                        Text("Try a place, pose, or mood, like café, sitting, or sunset.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(32)
@@ -1035,7 +1042,13 @@ struct HomeView: View {
                 ScrollView {
                     // Typing on only fades when the poses really change.
                     ZStack(alignment: .top) {
-                        wall(results.map { PoseTile(entry: .reference($0)) }, top: 48)
+                        wall(results.map { match in
+                            switch match {
+                            case .reference(let asset): PoseTile(entry: .reference(asset))
+                            case .imported(let item): PoseTile(entry: .imported(item))
+                            case .shared(let pose): PoseTile(entry: .shared(pose))
+                            }
+                        }, top: 48)
                             .id(results.map(\.id))
                             .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
                     }
@@ -1314,7 +1327,7 @@ struct HomeView: View {
                     placeCrowd(width: geometry.size.width - 40, height: 236 * scale)
                         .padding(.top, 12)
                     let art = Self.places.filter { $0.art != nil }
-                    let perRow = textSize.isAccessibilitySize ? 2 : 3
+                    let perRow = 2
                     VStack(spacing: 20) {
                         ForEach(Array(stride(from: 0, to: art.count, by: perRow)), id: \.self) { start in
                             HStack(spacing: 10) {
@@ -1864,7 +1877,8 @@ struct HomeView: View {
                 guard !Task.isCancelled, generation == inspiration.clearGeneration else { return }
                 let needsReview = quick || inspection?.people.count != 1 || inspection?.people.first?.topHalf == true
                 let item = try inspiration.add(inspection?.photo ?? image, source: .photoLibrary,
-                                               originalData: data, needsReview: needsReview)
+                                               originalData: data, needsReview: needsReview,
+                                               sceneLabels: inspection?.sceneLabels)
                 imported.append(item.id)
                 if inspection?.people.count == 1 {
                     let photo = inspection?.photo ?? image
@@ -1918,7 +1932,7 @@ struct HomeView: View {
             let result = try? await ImportInspection.inspect(image, includeStickers: true)
             guard let old = previous.item, inspiration.pending.contains(where: { $0.id == old.id }) else { return }
             let item = try inspiration.add(result?.photo ?? image, source: .photoLibrary, originalData: data,
-                                           needsReview: true, replacing: old)
+                                           needsReview: true, replacing: old, sceneLabels: result?.sceneLabels)
             if showingReview {
                 review = Review(item: item, inspect: result, photo: result?.photo ?? image, quick: previous.quick)
             }

@@ -5,30 +5,30 @@ Written December 29, 2026 for whoever works on this next, person or agent. How i
 ## Where things stand
 
 - **On `main`:** everything below. The app, web pages, rules and automatic check are all there.
-- **Live on Firebase (`poser-d7d98`):** the same rules, index, review page and report page.
+- **Live on Firebase (`poser-d7d98`):** the index, review page, report page and rules are deployed, though `firestore.rules` and `web/review.html` need a redeploy (`firebase deploy --only firestore,hosting --project poser-d7d98`) after merging Steps into Street.
 - **Sharing is off.** `config/sharing` doesn't exist yet, so the app shows nothing about it.
 
 | What | Where |
 | --- | --- |
 | 19 of our own photos, first in most places. Nathan confirmed everyone in them is fine with them being public. | `Poser/PinterestLibrary` (`own-*`), `Tools/ReferenceLibrary/add_photos.swift` |
 | Report page and review page | `web/`, `firebase.json` |
-| Automatic check and chat ping | `Tools/Review/`, `.github/workflows/review.yml`, `robots` in `firestore.rules` |
+| Automatic check and email ping | `Tools/Review/`, `.github/workflows/review.yml`, `robots` in `firestore.rules` |
 | Apple's age question | `AgeAnswer` in `Poser/Sharing.swift`, `ShareRules` in `Poser/SharingView.swift`, `Poser/Poser.entitlements` |
 | "Grass" is now "Nature" | Only the name people see. The stored value is still `grass`, so don't change it in Firestore or the rules. |
 
 ## Waiting on Nathan
 
-1. **Discord or Slack?** Both work as they are. GroupMe needs a small change to `ping` in `Tools/Review/check.py`.
+1. **Support Gmail:** create the shared Gmail, turn on 2-Step Verification and generate an App Password for `MAIL_USER` / `MAIL_PASSWORD`.
 2. **His phone:** building to it is fine again. Check first that the build includes the coaching work on `nathanbai50/live-guidance`, or it replaces the newer coach on his phone.
 
 ## Left to do before sharing goes on
 
 In order:
 
-1. Make the robot account and add the three GitHub secrets. Steps are in the README. GitHub runs the job every 15 minutes, but it does nothing until then.
-2. Add the four of us to `reviewers`.
-3. Turn on Declared Age Range for the app's ID, with a paid Apple Developer account.
-4. Set up a support email. Nathan will do this later. Sharing can't turn on without one.
+1. Create the shared support Gmail and generate a Google App Password.
+2. Make the robot account and add the GitHub secrets (`ROBOT_EMAIL`, `ROBOT_PASSWORD`, `MAIL_USER`, `MAIL_PASSWORD`, and optionally `MAIL_TO`). Steps are in the README. GitHub runs the job every 15 minutes, but it does nothing until then.
+3. Add the four of us to `reviewers`.
+4. Turn on Declared Age Range for the app's ID, with a paid Apple Developer account.
 5. Set `config/sharing` to `on: true` with that email as `contact`, and try it with just us first.
 
 Good to have later: a push notification when a pose is decided (today it's a notice in the app), our own Café photos, and protection against someone flooding us with fake reports.
