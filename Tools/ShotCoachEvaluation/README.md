@@ -10,7 +10,7 @@ Run `Tools/ShotCoachEvaluation/run.sh [photo count] [photo folder]` on a Mac wit
 app's own source files, real Apple Vision and the bundled body model, and defaults to 40 bundled references.
 
 The 816 Pinterest photos the coach was measured on left the app on December 30, 2026. They are on Nathan's Mac in
-`~/Datasets/poser-pinterest`, with their bodies and cutouts. Pass `~/Datasets/poser-pinterest/images` as the photo
+`~/Documents/poser-pinterest`, with their bodies and cutouts. Pass `~/Documents/poser-pinterest/images` as the photo
 folder to test on them. Never put them back in this repository.
 
 Run `Tools/ShotCoachEvaluation/run.sh pairs [photo count] [photo folder]` to check the pose comparison on its own. It compares
