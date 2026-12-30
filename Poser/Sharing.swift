@@ -391,7 +391,7 @@ enum SharedPhoto {
     init(delay: Duration = .milliseconds(700), review: Duration = .seconds(8)) {
         self.delay = delay
         self.review = review
-        let people = [("938789484863053584", "mia"), ("252764597833674037", "mia"), ("745064332153676108", "theo"), ("1090856341027212103", nil)]
+        let people = [("04405309-6a85-4b0b-b40c-20a222579b1b", "mia"), ("85cc29a6-19bc-45fd-88d8-75be4fd3e9aa", "mia"), ("801f1360-4a22-4004-b4aa-8edebcf911c2", "theo"), ("2c5dd5fe-9171-4dea-9217-6c187892611f", nil)]
         live = people.enumerated().compactMap { index, person in
             ReferenceCatalog.byPin[person.0].map {
                 SharedPose(id: UUID(uuidString: "00000000-0000-4000-8000-00000000000\(index)")!, author: person.1 ?? "someone", username: person.1,

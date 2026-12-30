@@ -198,28 +198,44 @@ struct HomeView: View {
         ("water", "Water", "boat")
     ]
     // Everyone here has a cutout sharp enough to fill the space it gets.
-    private static let introAssets = ["55169164188410803", "765260161723314754", "607071224804150761",
-                                      "1000573242233044334", "1102115340070255580", "15903404931206841"]
+    private static let introAssets = ["801f1360-4a22-4004-b4aa-8edebcf911c2", "6849",
+                                      "e320ca81-ac8d-4189-8532-f8f59b51b8cf", "00103f7f-f206-4de0-8cf1-0a827135c69f",
+                                      "85cc29a6-19bc-45fd-88d8-75be4fd3e9aa", "50d5b10a-df5e-4fb6-bd88-88b615f962e8"]
         .compactMap { ReferenceCatalog.byPin[$0] }
     private static let crowd: [(asset: ReferenceAsset, x: CGFloat, y: CGFloat, height: CGFloat)] =
-        [("1102115340070255580", -22, 74, 300), ("607071224804150761", 98, 58, 316),
-         ("1000573242233044334", 196, 60, 316), ("1092826665843190237", 298, 84, 300),
-         ("55169164188410803", -12, 274, 340), ("15903404931206841", 218, 272, 340),
-         ("765260161723314754", 131, 240, 372)]
+        [("85cc29a6-19bc-45fd-88d8-75be4fd3e9aa", -22, 74, 300),
+         ("e320ca81-ac8d-4189-8532-f8f59b51b8cf", 98, 58, 316),
+         ("00103f7f-f206-4de0-8cf1-0a827135c69f", 196, 60, 316),
+         ("04405309-6a85-4b0b-b40c-20a222579b1b", 298, 84, 300),
+         ("801f1360-4a22-4004-b4aa-8edebcf911c2", -12, 274, 340),
+         ("50d5b10a-df5e-4fb6-bd88-88b615f962e8", 218, 272, 340),
+         ("6849", 131, 240, 372)]
         .compactMap { pin, x, y, height in ReferenceCatalog.byPin[pin].map { ($0, x, y, height) } }
     /// The first person stands in for the place on the places question, so they need a clean full-body cutout.
     private static let introPoses: [String: [ReferenceAsset]] = [
-        "cafe": ["1093459984559500609", "5066618330942791", "178877416446704026", "1144899536554421084", "252764597833674037",
-                 "1089167491156741356", "767160117811869461", "445997169373968647", "302022718782183778"],
-        "street": ["1136455287210920131", "1000573242233044334", "84231455526221144", "85357355435278583", "833588212322420450",
-                   "581597739419480950", "875176140112537303", "15903404931206841", "901634787915573394"],
-        "grass": ["423901383693688612", "97601516921749386", "654710864624688573", "719379740517506305", "616993217727731548",
-                  "1144477324085027629", "721138959131761269", "958281626986486339", "865183778420689639"],
-        "water": ["425590233563223100", "57772807715464338", "664773595061808059", "717127940715531295", "3588874696970199",
-                  "23151385579452986", "605945324901532378", "658229301781571621", "696861742391807384"]
+        "cafe": ["5a1cbfac-9393-418a-9121-2e5c3d443d12", "85cc29a6-19bc-45fd-88d8-75be4fd3e9aa",
+                 "17f593c6-c7dc-4474-9e66-45c165ceaa31", "04405309-6a85-4b0b-b40c-20a222579b1b",
+                 "6a28fded-2af3-445c-9750-b4460386b917", "f913f0dc-e7a0-4906-97b7-1cebe3288fd6",
+                 "b8dfe2da-16f7-4eaa-95d1-80bd81a8c8aa", "17bd2783-3bf5-4411-a195-b7d04f64fc83",
+                 "1124de9e-4757-4548-8a8a-038798b9333d"],
+        "street": ["00103f7f-f206-4de0-8cf1-0a827135c69f", "e320ca81-ac8d-4189-8532-f8f59b51b8cf",
+                   "50d5b10a-df5e-4fb6-bd88-88b615f962e8", "6849",
+                   "21e6ae69-41f4-4554-8797-b5e3ad30c924", "c5151aba-ee15-4297-af8b-85146af1f9fb",
+                   "4cf36109-cbca-422e-b03f-cc74e92fec10", "514627d0-54da-4c9b-9ef5-02d47069a0e4",
+                   "3666"],
+        "grass": ["801f1360-4a22-4004-b4aa-8edebcf911c2", "49637c4c-98d2-4011-b62e-e83e9cb152e7",
+                  "419d1008-044c-4371-9305-293dd2e84ac5", "3961",
+                  "9bfc5e1c-5c6f-4fc2-b50f-3b19e831c89a", "18c63b29-7e40-46fd-b195-7389c2987475",
+                  "87ee36bb-4a42-4257-bac7-e7b5ec6d637c", "c7aad297-83bf-447a-bab4-4face9decdc8",
+                  "4d1f0217-7bf8-40b0-b0dc-867fbe304c54"],
+        "water": ["4f7f2d96-0af1-41a4-bfe1-b07677438147", "1417",
+                  "2c5dd5fe-9171-4dea-9217-6c187892611f", "7c5dcccd-2331-4955-93ca-b27f8bd9cee7",
+                  "9df22815-045f-444f-9e4c-0f671420ac40", "0ea44fc8-e240-48df-8996-ffb460d25eb4",
+                  "d3076974-b478-47fe-a26d-52baca34757c", "e237e3ee-85bb-43fe-8b44-afb8340f9aef",
+                  "1b199477-cd65-4bc9-9576-37578bd1337e"]
     ].mapValues { $0.compactMap { ReferenceCatalog.byPin[$0] } }
-    private static let cafeAssets = ["252764597833674037", "91760911153194531",
-                                     "55169164188410803", "866450415834600416"]
+    private static let cafeAssets = ["85cc29a6-19bc-45fd-88d8-75be4fd3e9aa", "5a1cbfac-9393-418a-9121-2e5c3d443d12",
+                                     "6a28fded-2af3-445c-9750-b4460386b917", "17bd2783-3bf5-4411-a195-b7d04f64fc83"]
         .compactMap { ReferenceCatalog.byPin[$0] }
 
     /// Whoever is holding the phone changes from one shoot to the next, so the hand over comes back after an hour away from the camera.
@@ -1604,7 +1620,7 @@ struct HomeView: View {
     private func leavePoses(_ picks: [ReferenceAsset]) {
         guard intro == .poses else { return }
         for pose in picks { bookmarks.setSaved(pose.assetName, true) }
-        suggested = ReferenceCatalog.similar(to: picks).map { String($0.assetName.dropFirst(4)) }.joined(separator: ",")
+        suggested = ReferenceCatalog.similar(to: picks).map { $0.pin }.joined(separator: ",")
         pickedPoses = picks.map(\.assetName)
         if accounts.offered, accounts.account == nil {
             advance(to: .account, with: accountPeople)

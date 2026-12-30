@@ -16,21 +16,28 @@ enum ReferenceSearch {
         var references: [ReferenceAsset] {
             let featured = pins.compactMap { ReferenceCatalog.byPin[$0] }
             let featuredIDs = Set(featured.map(\.id))
-            let others = ReferenceCatalog.items.filter { $0.pose == title.lowercased() && !featuredIDs.contains($0.id) }
+            let pose = title.lowercased()
+            let others = ReferenceCatalog.items.filter {
+                ($0.pose == pose || (title == "With a drink" && $0.holdsDrink)) && !featuredIDs.contains($0.id)
+            }
             return featured + others
         }
     }
 
     static let poseCategories = [
-        PoseCategory(title: "Sitting", aliases: ["seated", "sit"], pins: ["953918764893936185", "981644050053146275"]),
-        PoseCategory(title: "Standing", aliases: ["stand"], pins: ["15129348744793566"]),
-        PoseCategory(title: "Leaning", aliases: ["lean"], pins: ["1071856780159805127"]),
+        PoseCategory(title: "Sitting", aliases: ["seated", "sit"], pins: ["801f1360-4a22-4004-b4aa-8edebcf911c2", "50d5b10a-df5e-4fb6-bd88-88b615f962e8"]),
+        PoseCategory(title: "Standing", aliases: ["stand"], pins: ["6849"]),
+        PoseCategory(title: "Leaning", aliases: ["lean"], pins: ["3961"]),
         PoseCategory(title: "Facing away", aliases: ["back to camera", "from behind", "looking away"],
-                     pins: ["1991", "3666", "9425", "9226", "0794", "867717053234267492", "890446157610396726", "408068416299773881", "922112092441919718", "722405596527161412", "837669599475951542", "232216924529967529"]),
-        PoseCategory(title: "With a drink", aliases: ["holding a coffee", "coffee", "cup", "drinking"],
-                     pins: ["1120833426002425867", "1051731319256218806", "1128222144176516756", "883409283182108059", "11610911540574936", "524458319119396302", "91760911153194531", "796081671652540514", "252764597833674037", "22095854416207081"]),
+                     pins: ["1991", "3666", "9425", "9226", "0794", "0f22be64-3685-48ae-bdbf-38acbe7447d4", "9ef32161-f6ae-4c85-bf6a-46aeecc58f93",
+                           "b9edb1b4-bdee-4ce6-b74d-91bda8142d15", "3fd6e457-1a9d-48d5-a1fe-42ecb069f941", "92fc25e4-5177-474f-9911-3c5b023a6f94",
+                           "157d8144-57e3-4d62-861a-7617b176e086", "a6217493-dda9-4a2e-a60f-7e70c5996a9f", "98cec46e-1340-44ac-b5c6-d260c80f37d3",
+                           "4d1f0217-7bf8-40b0-b0dc-867fbe304c54", "e237e3ee-85bb-43fe-8b44-afb8340f9aef", "120468fe-80bb-4afd-9d15-e2ee9e4e9771",
+                           "38ac5b03-c290-4b18-827b-54ef94cddc62", "071837c5-7f7f-415b-b19d-65df97e90f30", "305db066-7da9-4ee1-8647-822dffe09cb7"]),
+        PoseCategory(title: "With a drink", aliases: ["holding a coffee", "coffee", "cup", "drinking"], pins: []),
         PoseCategory(title: "Arms up", aliases: ["raised arm", "arms raised", "hand up"],
-                     pins: ["1058", "0634", "1091", "2263", "8548", "DSC04646", "3889", "1057712662502407347", "528961918754021925", "865183778420689639", "832532681159169710", "596164069472652111", "890446157610396732", "751960469076714173"])
+                     pins: ["1058", "0634", "1091", "2263", "8548", "DSC04646", "3889", "87ee36bb-4a42-4257-bac7-e7b5ec6d637c",
+                           "54d6f9a8-3831-4d7d-9ade-c888ce667092", "d91fc9a3-a2f9-4094-9392-9cb6c292ee02", "d63d986c-5f27-45fb-b894-b9636e5c8c8e"])
     ]
 
     enum SearchMatch: Identifiable {

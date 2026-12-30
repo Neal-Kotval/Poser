@@ -830,7 +830,7 @@ struct StickerBlanks: View {
     @Environment(\.pagePaper) private var paper
 
     private static let blanks: [(pin: String, x: CGFloat, y: CGFloat, height: CGFloat, angle: Double)] = [
-        ("1060668149757162760", 26, 0, 322, -2), ("1000573242233044334", 122, 18, 300, 0), ("1059964462312971609", 276, 0, 322, 2)
+        ("4cf36109-cbca-422e-b03f-cc74e92fec10", 26, 0, 322, -2), ("50d5b10a-df5e-4fb6-bd88-88b615f962e8", 122, 18, 300, 0), ("167cfdd2-cc29-4fab-a46d-16d97d25e4b4", 276, 0, 322, 2)
     ]
 
     var body: some View {

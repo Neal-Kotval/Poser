@@ -69,6 +69,9 @@ struct ReferenceAsset: Identifiable {
     let source: URL?
     var setting: String? = nil
     var pose: String? = nil
+    var holdsDrink = false
+    /// The photo's name without where it came from, like "pin-", "own-" or "dupe-".
+    var pin: String { String(assetName[assetName.index(after: assetName.firstIndex(of: "-") ?? assetName.startIndex)...]) }
 
     var tags: [ReferenceTag] {
         [setting.map { ReferenceTag(kind: .setting, value: $0) },
@@ -148,8 +151,11 @@ enum ReferenceCatalog {
         let id: UUID
         let pinID: String
         let title: String
-        /// Missing for our own photos.
         let pinURL: URL?
+        let sourceURL: URL?
+        let credit: String?
+        let license: String?
+        let holdsDrink: Bool?
         let setting: String?
         let pose: String?
     }
@@ -164,11 +170,12 @@ enum ReferenceCatalog {
                 id: entry.id,
                 title: entry.title,
                 assetName: entry.pinID,
-                credit: entry.pinURL == nil ? "Poser" : "Creator unverified",
-                license: entry.pinURL == nil ? "Our own photo" : "Rights unverified",
-                source: entry.pinURL,
+                credit: entry.credit ?? (entry.pinURL == nil ? "Poser" : "Creator unverified"),
+                license: entry.license ?? (entry.pinURL == nil ? "Our own photo" : "Rights unverified"),
+                source: entry.sourceURL ?? entry.pinURL,
                 setting: entry.setting,
-                pose: entry.pose
+                pose: entry.pose,
+                holdsDrink: entry.holdsDrink ?? false
             )
             return [photo] + (BundledPeople.photos[entry.pinID] ?? []).filter { $0.name != entry.pinID }.map { person in
                 ReferenceAsset(id: person.id, title: entry.title, assetName: person.name, sharedPhoto: entry.pinID, credit: photo.credit,
@@ -182,7 +189,7 @@ enum ReferenceCatalog {
     static let items = everything.filter { BundledStickers.frames[$0.assetName] != nil && $0.sharedPhoto == nil }
 
     private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: everything.map { ($0.id, $0) })
-    static let byPin = Dictionary(uniqueKeysWithValues: everything.map { (String($0.assetName.dropFirst(4)), $0) })
+    static let byPin = Dictionary(uniqueKeysWithValues: everything.map { ($0.pin, $0) })
 
     static func asset(id: UUID) -> ReferenceAsset? {
         itemsByID[id]

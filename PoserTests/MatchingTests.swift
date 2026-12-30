@@ -257,11 +257,14 @@ final class MatchingTests: XCTestCase {
         XCTAssertTrue([same, contrasting].allSatisfy { (0...1.0001).contains($0) })
     }
 
-    func testBundledPinterestReferencesLoad() {
-        let own = ReferenceCatalog.everything.filter { $0.source == nil }, pinterest = ReferenceCatalog.everything.filter { $0.source != nil }
+    func testBundledReferencesLoad() {
+        func from(_ prefix: String) -> [ReferenceAsset] { ReferenceCatalog.everything.filter { $0.assetName.hasPrefix(prefix) } }
+        let pinterest = from("pin-"), dupe = from("dupe-"), own = from("own-")
         XCTAssertEqual(pinterest.filter { $0.sharedPhoto == nil }.count, 816)
+        XCTAssertFalse(dupe.isEmpty)
         XCTAssertFalse(own.isEmpty)
-        for photo in own {
+        XCTAssertEqual(pinterest.count + dupe.count + own.count, ReferenceCatalog.everything.count)
+        for photo in own + dupe {
             XCTAssertNotNil(photo.sticker, "Missing sticker for \(photo.assetName)")
             XCTAssertNotNil(photo.body, "Missing body for \(photo.assetName)")
             XCTAssertNotNil(ReferenceSearch.referenceLabels[photo.assetName], "Missing labels for \(photo.assetName)")
@@ -269,10 +272,13 @@ final class MatchingTests: XCTestCase {
             XCTAssertTrue(ReferenceCatalog.placeSettings.values.contains { $0.contains(photo.setting ?? "") }, "\(photo.assetName) isn't in any place")
         }
         XCTAssertEqual(ReferenceCatalog.items.filter { $0.sticker == nil }.map(\.assetName), [])
-        for reference in ReferenceCatalog.everything {
-            XCTAssertNotNil(reference.preview, "Missing preview for \(reference.assetName)")
-            XCTAssertEqual(reference.source?.host, reference.source == nil ? nil : "www.pinterest.com")
-            XCTAssertEqual(reference.license, reference.source == nil ? "Our own photo" : "Rights unverified")
+        for reference in ReferenceCatalog.everything { XCTAssertNotNil(reference.preview, "Missing preview for \(reference.assetName)") }
+        for (photos, host, license) in [(pinterest, "www.pinterest.com", "Rights unverified"), (own, nil, "Our own photo"),
+                                        (dupe, "dupephotos.com", "Dupe Photos, used with written permission")] as [([ReferenceAsset], String?, String)] {
+            for photo in photos {
+                XCTAssertEqual(photo.source?.host, host, photo.assetName)
+                XCTAssertEqual(photo.license, license, photo.assetName)
+            }
         }
         for reference in [ReferenceCatalog.everything[0], ReferenceCatalog.everything[407], ReferenceCatalog.everything[815]] {
             XCTAssertNotNil(reference.image, "Missing full image for \(reference.assetName)")
@@ -743,7 +749,7 @@ final class MatchingTests: XCTestCase {
     }
 
     @MainActor func testSimilarPosesComeFromEveryPlaceAndSkipTheLikedOnes() throws {
-        let liked = try ["273523377363958838", "1136455287210920131"].map { try XCTUnwrap(ReferenceCatalog.byPin[$0]) }
+        let liked = try ["6849", "50d5b10a-df5e-4fb6-bd88-88b615f962e8"].map { try XCTUnwrap(ReferenceCatalog.byPin[$0]) }
         let similar = ReferenceCatalog.similar(to: liked)
         XCTAssertFalse(similar.isEmpty)
         XCTAssertTrue(Set(similar.map(\.id)).isDisjoint(with: liked.map(\.id)))

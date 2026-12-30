@@ -510,7 +510,7 @@ final class ShotSpecTests: XCTestCase {
 
     func testThePhoneReadsABodyFromAPhoto() throws {
         // A library photo whose pose is known, read as if it had been imported.
-        let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == "pin-802837071096370520" }), known = try XCTUnwrap(asset.body)
+        let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == "own-6849" }), known = try XCTUnwrap(asset.body)
         let photo = try XCTUnwrap(asset.image?.uprightCIImage), aspect = photo.extent.width / photo.extent.height
         let xs = known.visible.values.map(\.x), ys = known.visible.values.map(\.y) + [known.head.y]
         let person = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!).insetBy(dx: -0.03, dy: -0.04)
@@ -530,7 +530,7 @@ final class ShotSpecTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = InspirationStore(folder: folder)
         // The small model puts a joint of each of these at least 20% of the body away.
-        for name in ["pin-688698968070044266", "pin-934567360191352204", "pin-981925525024153541"] {
+        for name in ["dupe-83f63601-01cf-4584-b9c4-361c2e1fb6a3", "dupe-3c9fd212-57e9-4d12-beb7-90a77bdc37ee", "dupe-e6d7cb4f-2566-4a5c-826a-caee11149f0f"] {
             let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == name }), known = try XCTUnwrap(asset.body)
             let item = try store.add(try XCTUnwrap(asset.image), source: .photoLibrary)
             let photo = try XCTUnwrap(store.image(for: item))

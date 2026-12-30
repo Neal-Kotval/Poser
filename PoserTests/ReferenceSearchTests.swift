@@ -9,6 +9,18 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertEqual(missing, [], "Rerun Tools/ReferenceLibrary/scene_labels.swift")
     }
 
+    @MainActor func testDupeDrinkReferencesAreSearchableAndCredited() {
+        let references = ReferenceSearch.poses(matching: "with a drink")
+            .filter { $0.assetName.hasPrefix("dupe-") }
+
+        XCTAssertFalse(references.isEmpty)
+        for reference in references {
+            XCTAssertTrue(reference.holdsDrink)
+            XCTAssertEqual(reference.source?.host, "dupephotos.com")
+            XCTAssertFalse(reference.credit.isEmpty)
+        }
+    }
+
     @MainActor func testSemanticSearchFindsVisualDetailsAndSynonyms() {
         let sunset = ReferenceSearch.poses(matching: "sunset")
         XCTAssertFalse(sunset.isEmpty)
