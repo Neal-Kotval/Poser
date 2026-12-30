@@ -73,13 +73,17 @@ struct ShotSharePreview: View {
     /// The photo that was copied. Without it there is nothing to put next to the shot.
     let pose: UIImage?
     var reference: UUID?
-    var isDuo = false
+    /// The pair that was copied, when it was a duo pose.
+    var pair: [Body3D]?
+    private var isDuo: Bool { pair != nil }
     @EnvironmentObject private var sharing: SharingStore
     @EnvironmentObject private var accounts: AccountStore
     @EnvironmentObject private var profile: UserProfileStore
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
     @State private var adding = false
+    @State private var wantsAnotherTake = false
     @State private var choice: Choice?
     @State private var ready: [Choice: Ready] = [:]
     @State private var loaded = false
@@ -128,7 +132,9 @@ struct ShotSharePreview: View {
         .presentationCornerRadius(36)
         .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(sharing.on && accounts.offered ? 756 : 664)])
         .presentationDragIndicator(.visible)
-        .fullScreenCover(isPresented: $adding) { ShareFlow(photo: photo, guess: SharedPlace.guess(from: reference, shared: sharing.poses)) }
+        .fullScreenCover(isPresented: $adding, onDismiss: { if wantsAnotherTake { dismiss() } }) {
+            ShareFlow(photo: photo, guess: SharedPlace.guess(from: reference, shared: sharing.poses), pair: pair) { wantsAnotherTake = true }
+        }
         .task(id: scheme) { await prepare() }
     }
 

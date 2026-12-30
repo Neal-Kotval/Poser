@@ -82,6 +82,8 @@ struct PigeonView: View {
         case land, idle, snap, look, peck, wave, nap, wake
         /// Only the two in a duo pose have this one.
         case cheer
+        /// For the pages where sharing says no: looking closely, a print with nothing on it, camera put down, too young.
+        case check, blank, down, chick
         /// Landing without its own path, for when the view itself is moving.
         case fly
 
@@ -94,6 +96,7 @@ struct PigeonView: View {
             case .peck: "peck"
             case .wave, .cheer: "pose"
             case .nap, .wake: "nap"
+            case .check, .blank, .down, .chick: "pigeon-\(rawValue)"
             }
         }
 

@@ -70,20 +70,22 @@ import FirebaseFirestore
     nonisolated static func pose(_ id: String, _ data: [String: Any]) -> SharedPose? {
         guard let id = UUID(uuidString: id), let author = data["author"] as? String, let place = data["place"] as? String,
               let created = data["createdAt"] as? Timestamp else { return nil }
-        return SharedPose(id: id, author: author, username: data["username"] as? String, place: place, createdAt: created.dateValue())
+        return SharedPose(id: id, author: author, username: data["username"] as? String, place: place, createdAt: created.dateValue(),
+                          duo: (data["duo"] as? String).flatMap(PairShape.init))
     }
 
     nonisolated static func submission(_ id: String, _ data: [String: Any]) -> Submission? {
         guard let id = UUID(uuidString: id), let place = data["place"] as? String, let created = data["createdAt"] as? Timestamp,
               let status = (data["status"] as? String).flatMap(Submission.Status.init) else { return nil }
         return Submission(id: id, place: place, username: data["username"] as? String, status: status,
-                          reason: data["reason"] as? String, createdAt: created.dateValue())
+                          reason: data["reason"] as? String, createdAt: created.dateValue(), duo: (data["duo"] as? String).flatMap(PairShape.init))
     }
 
-    func photo(of id: UUID) async throws -> Data {
+    func photo(of id: UUID) async throws -> (jpeg: Data, pair: Data?) {
         try await reporting {
-            guard let data = try await document("photos", id.uuidString).getDocument().data()?["jpeg"] as? Data else { throw SharingError.unknown }
-            return data
+            let data = try await document("photos", id.uuidString).getDocument().data()
+            guard let jpeg = data?["jpeg"] as? Data else { throw SharingError.unknown }
+            return (jpeg, data?["pair"] as? Data)
         }
     }
 
@@ -107,15 +109,19 @@ import FirebaseFirestore
         }
     }
 
-    func send(_ submission: Submission, photo: Data) async throws {
+    func send(_ submission: Submission, photo: Data, pair: Data?) async throws {
         let id = try me(), sharer = document("sharers", id)
         let entry = document("submissions", submission.id.uuidString), picture = document("photos", submission.id.uuidString)
         try await write { transaction in
             let author = try transaction.getDocument(sharer).data()?[submission.username == nil ? "unnamed" : "named"] as? String
-            transaction.setData(["uid": id, "author": author ?? "", "username": submission.username ?? NSNull(), "place": submission.place,
-                                 "status": Submission.Status.waiting.rawValue, "fingerprint": SharedPhoto.fingerprint(photo),
-                                 "createdAt": FieldValue.serverTimestamp()], forDocument: entry)
-            transaction.setData(["jpeg": photo], forDocument: picture)
+            var fields: [String: Any] = ["uid": id, "author": author ?? "", "username": submission.username ?? NSNull(), "place": submission.place,
+                                         "status": Submission.Status.waiting.rawValue, "fingerprint": SharedPhoto.fingerprint(photo),
+                                         "createdAt": FieldValue.serverTimestamp()]
+            fields["duo"] = submission.duo?.rawValue
+            var file = ["jpeg": photo]
+            file["pair"] = pair
+            transaction.setData(fields, forDocument: entry)
+            transaction.setData(file, forDocument: picture)
         }
     }
 

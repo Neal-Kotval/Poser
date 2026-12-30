@@ -161,7 +161,7 @@ See `docs/dark-mockup.png` and `docs/dark-camera-mockup.png`. Same layouts, phot
 - **Going in:** the tapped card grows into the camera while its sticker moves to the top right corner, so the dark arrives with it. Closing reverses it if that card is still on screen, otherwise it fades. Under Reduce Motion, fade instead.
 
 ## Access and motion
-Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead of snapping under Reduce Motion. Peel, long press and drag to select each need a plain button too.
+Support VoiceOver, Dynamic Type and Reduce Motion. The outline fades in instead of snapping under Reduce Motion. In the sharing, account and report steps the page fades while its content rises, stickers pop up last and the pigeon keeps moving. Under Reduce Motion the page only fades and the pigeon stands still. Peel, long press and drag to select each need a plain button too.
 
 ## Logo
 `PoserLogo`: "Poser" in tight Instrument Sans Bold, in Ink, with the pigeon posing on top. The pigeon does the posing, so the letters stay straight and plain. Very small, or next to the app icon, use the word alone. See `docs/logo-mockup.png`.

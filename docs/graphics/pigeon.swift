@@ -1,6 +1,8 @@
 // Draws the pigeon: the moving clips for the app, the still pictures that stand in for them, and the app icon.
 // swiftc -Ounchecked docs/graphics/pigeon.swift -o /tmp/pigeon
 // /tmp/pigeon clips Poser/Pigeon && /tmp/pigeon stills docs/graphics && /tmp/pigeon icon docs/app-icon
+// The ones for sharing go straight to Assets.xcassets as pigeon-check, pigeon-blank, pigeon-down and pigeon-chick:
+// /tmp/pigeon stills /tmp/art check blank down chick
 import AppKit
 import CoreImage
 import simd
@@ -39,7 +41,7 @@ func track(_ k: [(Float, Float)], _ t: Float) -> Float {
     return k.last!.1
 }
 let stand: [String: Float] = ["tilt": 12, "hx": 0.12, "hy": 0.35, "yaw": 0, "nod": 0, "w1": 202, "w2": 202, "px": 0.12, "py": -0.12, "pz": 0.45, "flap": 0,
-    "eye": 1, "arc": 0, "lift": 0, "sit": 0, "tuck": 0, "bare": 0, "down": 0, "raise": 0, "flash": 0, "view": -52, "dx": 0, "dy": 0, "sx": 1, "sy": 1, "roll": 0, "noleg": 0]
+    "eye": 1, "arc": 0, "lift": 0, "sit": 0, "tuck": 0, "bare": 0, "down": 0, "raise": 0, "flash": 0, "view": -52, "dx": 0, "dy": 0, "sx": 1, "sy": 1, "roll": 0, "noleg": 0, "glass": 0, "print": 0, "chick": 0, "peer": 0]
 let pose = stand.merging(["tilt": 26, "hx": 0.10, "hy": 0.40, "nod": 14, "w1": 128, "w2": 104, "px": -0.04, "py": -0.04, "pz": 0.44, "arc": 1, "lift": 1]) { $1 }
 let nap = stand.merging(["hx": 0.12, "hy": 0.24, "nod": -10, "arc": -1, "sit": 1]) { $1 }
 let pecking = stand.merging(["down": 1]) { $1 }
@@ -50,6 +52,12 @@ func blink(_ s: Float...) -> [(Float, Float)] {
 }
 /// The two in a duo pose for the photo, so neither has a camera. The one on the right is pink.
 func dress(_ name: String) { if name.hasPrefix("pink") { (pale, blue) = (V(1.0,0.72,0.84), V(1.0,0.36,0.61)) } else { (pale, blue) = (V(0.52,0.66,1.0), V(0.20,0.32,1.0)) } }
+/// For the pages where sharing says no.
+let sharing: [String: [String: Float]] = [
+    "check": stand.merging(["bare": 1, "glass": 1, "tilt": 18, "hx": 0.16, "hy": 0.33, "nod": -4, "w1": 346, "px": 0.20, "py": -0.16, "pz": 0.50]) { $1 },
+    "blank": stand.merging(["bare": 1, "print": 1, "tilt": 6, "hx": 0.12, "hy": 0.30, "nod": -24]) { $1 },
+    "down": stand.merging(["down": 1, "tilt": 8, "hx": 0.14, "hy": 0.27, "nod": -20, "w1": 208, "w2": 208]) { $1 },
+    "chick": stand.merging(["chick": 1, "tilt": 10, "hx": 0.05, "hy": 0.0, "px": 0.04, "py": -0.36, "pz": 0.34]) { $1 }]
 struct Clip { let base: [String: Float]; let length: Float; let keys: [String: [(Float, Float)]] }
 let solo: [String: Clip] = [
     "land": Clip(base: stand, length: 1.6, keys: [
@@ -86,7 +94,21 @@ let solo: [String: Clip] = [
         "sy": [(0, 1), (0.10, 0.90), (0.26, 1.07), (0.4, 1)], "sx": [(0, 1), (0.10, 1.07), (0.26, 0.96), (0.4, 1)],
         "hy": [(0, 0.24), (0.26, 0.38), (0.4, 0.35)], "nod": [(0, -10), (0.26, 6), (0.4, 0)],
         "arc": [(0.06, -1), (0.07, 0)], "eye": [(0.06, 0.08), (0.22, 1.12), (0.4, 1), (0.7, 1), (0.77, 0.08), (0.8, 0.08), (0.9, 1)],
-        "sit": [(0.02, 1), (0.26, 0)], "w1": [(0, 202), (0.20, 172), (0.40, 206), (0.55, 202)], "w2": [(0, 202), (0.20, 172), (0.40, 206), (0.55, 202)]])
+        "sit": [(0.02, 1), (0.26, 0)], "w1": [(0, 202), (0.20, 172), (0.40, 206), (0.55, 202)], "w2": [(0, 202), (0.20, 172), (0.40, 206), (0.55, 202)]]),
+    "check": Clip(base: sharing["check"]!, length: 3.4, keys: [
+        "peer": [(0.35, 0), (0.55, 0.07), (1.20, 0.07), (1.45, -0.07), (2.10, -0.07), (2.35, 0)], "eye": blink(0.36, 2.70),
+        "tilt": [(0.35, 18), (0.65, 22), (2.05, 22), (2.40, 18)], "hx": [(0.35, 0.16), (0.65, 0.20), (2.05, 0.20), (2.40, 0.16)], "nod": [(0.35, -4), (0.65, -8), (2.05, -8), (2.40, -4)],
+        "sy": [(0, 1), (0.40, 0.98), (0.65, 1), (2.05, 1), (2.22, 1.02), (2.45, 1)]]),
+    "blank": Clip(base: sharing["blank"]!, length: 3.4, keys: [
+        "nod": [(1.00, -24), (1.25, 8), (2.10, 8), (2.40, -26), (2.55, -24)], "hy": [(1.00, 0.30), (1.25, 0.35), (2.10, 0.35), (2.40, 0.30)], "eye": blink(0.45, 1.02, 1.60, 2.12),
+        "tilt": [(1.00, 6), (1.25, 10), (2.10, 10), (2.40, 6)], "sy": [(0.90, 1), (1.03, 0.975), (1.25, 1.02), (1.40, 1), (2.10, 1), (2.40, 0.985), (2.55, 1)]]),
+    "down": Clip(base: sharing["down"]!, length: 3.6, keys: [
+        "sy": [(0.60, 1), (1.30, 1.03), (1.90, 0.97), (2.50, 1)], "hy": [(0.60, 0.27), (1.30, 0.30), (1.90, 0.24), (2.60, 0.27)], "nod": [(0.60, -20), (1.30, -14), (1.90, -27), (2.60, -20)],
+        "w1": [(0.60, 208), (1.30, 200), (1.90, 213), (2.60, 208)], "w2": [(0.60, 208), (1.30, 200), (1.90, 213), (2.60, 208)], "eye": blink(0.30, 1.85, 3.00)]),
+    "chick": Clip(base: sharing["chick"]!, length: 3.0, keys: [
+        "dy": [(0.40, 0), (0.53, 0.13), (0.66, 0), (0.79, 0.08), (0.92, 0)], "eye": blink(1.50, 1.78),
+        "w1": [(0.36, 202), (0.46, 150), (0.56, 215), (0.66, 150), (0.76, 215), (0.92, 202)], "w2": [(0.36, 202), (0.46, 150), (0.56, 215), (0.66, 150), (0.76, 215), (0.92, 202)],
+        "sy": [(0.28, 1), (0.38, 0.93), (0.50, 1.05), (0.66, 0.94), (0.79, 1.03), (0.92, 0.96), (1.06, 1)], "nod": [(1.30, 0), (1.50, 12), (2.20, 12), (2.45, 0)]])
 ]
 let proud: [String: Float] = ["bare": 1, "tilt": 20, "hx": 0.16, "hy": 0.37, "nod": 10, "arc": 1, "w1": 118, "w2": 104, "px": -0.02, "py": -0.03]
 let duo: [String: Clip] = [
@@ -99,17 +121,18 @@ let clips = ["blue", "pink"].reduce(into: solo) { all, color in for (name, clip)
 func build(_ g: (String) -> Float) -> [Part] {
     var parts: [Part] = []
     func add(_ d: @escaping F, _ c: V) { parts.append(Part(d: d, c: s(c))) }
-    let bc = V(-0.04,-0.22,0), size = V(0.56,0.52,0.52), tilt = g("tilt"), hd = V(g("hx"), g("hy"), 0), rad = Float.pi / 180
+    let small = g("chick") > 0.5
+    let bc = small ? V(-0.02,-0.42,0) : V(-0.04,-0.22,0), size = small ? V(0.40,0.36,0.38) : V(0.56,0.52,0.52), tilt = g("tilt"), hd = V(g("hx"), g("hy"), 0), rad = Float.pi / 180
     let q = simd_quatf(angle: g("nod") * rad, axis: V(0,0,1)) * simd_quatf(angle: -g("yaw") * rad, axis: V(0,1,0))
     let nk = simd_normalize(hd - bc), nd = simd_length(hd - bc)
     let whole = u(0.32, rot(ell(bc, size), bc, z: tilt), ell(hd, V(0.42,0.41,0.41)))
     parts.append(Part(d: whole, c: { simd_dot($0 - bc, nk) / nd > 0.57 ? blue : pale }))
     func skin(_ way: V) -> V { let d = simd_normalize(q.act(way)); var t: Float = 1.2; for _ in 0..<60 { t -= whole(hd + d * t) * 0.8 }; return hd + d * t }
-    let ta = (tilt + 180) * rad, tc = bc + V(cos(ta), sin(ta), 0) * 0.60
+    let ta = (tilt + 180) * rad, tc = bc + V(cos(ta), sin(ta), 0) * (small ? 0.42 : 0.60)
     add(rot(ell(tc, V(0.15,0.06,0.10)), tc, z: tilt), blue)
     for z in [Float(-1), 1] {
-        let an = g(z > 0 ? "w1" : "w2"), pv = V(g("px"), g("py"), g("pz") * z), dv = V(cos(an * rad), sin(an * rad), 0), w = pv + dv * 0.28
-        let fl = simd_quatf(angle: -g("flap") * z * rad, axis: dv.y >= 0 ? V(-1,0,0) : V(1,0,0)), fi = fl.inverse, wing = rot(ell(w, V(0.33,0.22,0.12)), w, z: an - 180)
+        let an = g(z > 0 ? "w1" : "w2"), pv = V(g("px"), g("py"), g("pz") * z), dv = V(cos(an * rad), sin(an * rad), 0), w = pv + dv * (small ? 0.16 : 0.28)
+        let fl = simd_quatf(angle: -g("flap") * z * rad, axis: dv.y >= 0 ? V(-1,0,0) : V(1,0,0)), fi = fl.inverse, wing = rot(ell(w, small ? V(0.21,0.15,0.09) : V(0.33,0.22,0.12)), w, z: an - 180)
         add({ wing(fi.act($0 - pv) + pv) }, blue)
         let yaw = g("yaw"), show = z > 0 ? 1 - max(0, min(1, (yaw - 92) / 18)) : max(0, min(1, (yaw - 12) / 18))
         if show > 0.02 {
@@ -128,10 +151,28 @@ func build(_ g: (String) -> Float) -> [Part] {
         let fc = f + V(0.06,0,0); add(rot(ell(fc, V(0.16,0.065,0.12)), fc, z: 38 * k - 34 * tuck), sky)
     }
     let beak = skin(V(0.40,-0.05,0)); add(cap(beak - q.act(V(0.03,0,0)), beak + q.act(V(0.09,-0.03,0)), 0.075, 0.035), sky)
+    if small { for (x, y) in [(Float(-0.10), Float(0.14)), (0.02, 0.17), (0.13, 0.12)] { let top = skin(V(x * 0.6, 0.41, 0)); add(cap(top - V(0,0.03,0), top + q.act(V(x, y, 0)), 0.045, 0.022), blue) } }
+    // Straight at whoever is looking, so a lens or a print is never seen from its side.
+    let out = V(0.788, 0.10, 0.616), right = simd_normalize(simd_cross(V(0,1,0), out)), high = simd_cross(out, right)
+    func facing(_ c: V, _ f: @escaping F) -> F { { let v = $0 - c; return f(V(simd_dot(v, right), simd_dot(v, high), simd_dot(v, out))) } }
+    if g("glass") > 0.5 {
+        let o = V(0,0,0), c = hd + q.act(V(0.27,0.06,0.25)) + out * 0.20
+        add(facing(c, ell(o, V(0.235,0.235,0.03))), ice)
+        add(facing(c, tor(o, 0.235, 0.036)), deep)
+        add(facing(c, ell(V(g("peer"),-0.01,0.03), V(0.125,0.15 * max(0.12, g("eye")),0.04))), ink)
+        if g("eye") > 0.6 { add(facing(c, ell(V(g("peer") + 0.045,0.055,0.065), V(0.04,0.04,0.02))), white) }
+        add(facing(c, cap(V(0.05,-0.26,0), V(0.10,-0.66,-0.12), 0.045, 0.055)), deep)
+    }
+    if g("print") > 0.5 {
+        let c = V(0.80,-0.53,0.03)
+        func leaning(_ f: @escaping F) -> F { facing(c, rot(f, V(0,0,0), z: -9)) }
+        add(leaning(box(V(0,0,0), V(0.26,0.32,0.03), 0.025)), white)
+        add(leaning(box(V(0,0.045,0.03), V(0.21,0.21,0.012), 0.01)), ice)
+    }
     guard g("bare") < 0.5 else { return parts.map(bounded) }
     let a = g("raise"), onGround = g("down") > 0.5
     var x: Float = 1.2; while whole(V(x, bc.y + 0.05, 0)) > 0.002 { x -= whole(V(x, bc.y + 0.05, 0)) * 0.8 }
-    let low = V(x + 0.09, bc.y + 0.05 - 0.20 * g("sit"), 0), high = hd + q.act(V(0.52,0.05,0.19)), c = onGround ? V(-0.62,-0.72,0.62) : low + (high - low) * a + V(0.16,0,0) * (4 * a * (1 - a))
+    let low = V(x + 0.09, bc.y + 0.05 - 0.20 * g("sit"), 0), lifted = hd + q.act(V(0.52,0.05,0.19)), c = onGround ? V(-0.62,-0.72,0.62) : low + (lifted - low) * a + V(0.16,0,0) * (4 * a * (1 - a))
     let turn: Float = onGround ? -34 : 0
     func body(_ v: V) -> V { c + simd_quatf(angle: turn * rad, axis: V(0,1,0)).act(v) }
     func hold(_ f: @escaping F) -> F { rot(f, c, y: turn) }
@@ -224,6 +265,13 @@ let rest: [String: Float] = ["land": 1.59, "peck": 0.6]
 func value(_ c: Clip, _ k: String, _ t: Float) -> Float { c.keys[k].map { track($0, t) } ?? c.base[k]! }
 
 if mode == "stills" {
+    // Name some of the sharing ones to draw only those.
+    for (name, g) in sharing where A.count < 4 || A.dropFirst(3).contains(name) {
+        dress("blue")
+        let f = sticker(draw(build { g[$0]! }, g["view"]!)) { g[$0]! }
+        save(picture(f).cropping(to: bounds([f]))!, name)
+    }
+    if A.count > 3 { exit(0) }
     for (name, clip) in ["tourist": "idle", "back": "look", "peck": "peck", "pose": "wave", "nap": "nap"] {
         let c = clips[clip]!, t = name == "back" ? 1 : rest[clip] ?? 0, f = sticker(draw(build { value(c, $0, t) }, value(c, "view", t))) { value(c, $0, t) }
         save(picture(f).cropping(to: bounds([f]))!, name)

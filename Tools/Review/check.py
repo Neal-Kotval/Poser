@@ -38,8 +38,8 @@ FINE = ["a photo of a person posing", "a person holding a camera", "a person hol
 DANGER = ["a person holding a gun", "a person holding a knife", "a swastika or nazi symbol"]
 
 
-def decide(nudity, danger, faces):
-    """`nudity` is what both models said. `faces` is how likely each one is under 18. Returns what a reviewer should look at, and whether to turn it away."""
+def decide(nudity, danger, faces, people=1):
+    """`nudity` is what both models said. `faces` is how likely each one is under 18. `people` is how many the pose is for. Returns what a reviewer should look at, and whether to turn it away."""
     flags = []
     if max(nudity) >= NUDITY_FLAG:
         flags.append("Might be nude or sexual")
@@ -48,8 +48,8 @@ def decide(nudity, danger, faces):
     young = any(face >= YOUNG_FLAG for face in faces)
     if young:
         flags.append("Someone may be under 18")
-    if len(faces) > 1:
-        flags.append("More than one face")
+    if len(faces) > people:
+        flags.append("More than two faces" if people == 2 else "More than one face")
     # A nude photo of someone who may be a child has to reach a person, because we have to report it.
     return flags, min(nudity) >= NUDITY_REJECT and not young
 
@@ -149,7 +149,7 @@ class Store:
 def check(store, models, entry):
     """Returns whether it was flagged, or None when no person has to look."""
     try:
-        flags, reject = decide(*models.look(store.photo(entry["name"].split("/")[-1])))
+        flags, reject = decide(*models.look(store.photo(entry["name"].split("/")[-1])), people=2 if "duo" in entry["fields"] else 1)
     except urllib.error.HTTPError as error:
         if error.code in (403, 404):
             return None  # Taken back or decided a moment ago.

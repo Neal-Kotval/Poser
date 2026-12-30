@@ -81,8 +81,8 @@ def submission(uid="sam", username="sam", author=NAMED, **changes):
     return {**fields, **changes}
 
 
-def send(uid="sam", pose=POSE, photo=b"jpeg", **changes):
-    return commit(uid, put(f"submissions/{pose}", submission(**changes), now="createdAt"), put(f"photos/{pose}", {"jpeg": photo}))
+def send(uid="sam", pose=POSE, photo=b"jpeg", pair=None, **changes):
+    return commit(uid, put(f"submissions/{pose}", submission(**changes), now="createdAt"), put(f"photos/{pose}", {"jpeg": photo, **({"pair": pair} if pair is not None else {})}))
 
 
 def report(reason="inPhoto", number="ABCD2345", **more):
@@ -139,6 +139,15 @@ class SharingRules(unittest.TestCase):
         self.assertTrue(send(username=None, author=UNNAMED))
         self.assertFalse(commit("sam", put(f"photos/{POSE}", {"jpeg": b"swapped"})), "the photo can't change after it is checked")
 
+    def test_a_duo_pose_comes_with_both_bodies(self):
+        self.assertFalse(send(duo="tall"), "no bodies")
+        self.assertFalse(send(pair=b"[]"), "bodies on a solo pose")
+        self.assertFalse(send(duo="square", pair=b"[]"))
+        self.assertFalse(send(duo=None, pair=b"[]"))
+        self.assertFalse(send(duo="wide", pair=b"x" * 4001))
+        self.assertFalse(send(duo="wide", pair="[]"))
+        self.assertTrue(send(duo="wide", pair=b"[]"))
+
     def test_the_rules_have_to_be_agreed_to_first(self):
         self.assertTrue(commit("sam", drop("sharers/sam")))
         self.assertFalse(send())
@@ -187,6 +196,17 @@ class SharingRules(unittest.TestCase):
         self.assertTrue(commit(OWNER, put("users/sam", {"username": "samuel"})))
         self.assertFalse(commit("kim", *rename("kim")))
         self.assertTrue(commit("sam", *rename("samuel")))
+
+    def test_someone_can_see_why_their_pose_was_taken_down(self):
+        self.approve()
+        gone = put(f"submissions/{POSE}", {"status": "removed", "reason": "No"}, only=["status", "reason"])
+        self.assertFalse(commit("kim", gone))
+        self.assertTrue(commit("rev", drop(f"poses/{POSE}"), drop(f"photos/{POSE}"), gone))
+        self.assertTrue(read("sam", f"submissions/{POSE}"))
+        self.assertFalse(read("sam", f"photos/{POSE}"))
+        self.assertFalse(commit("sam", put(f"submissions/{POSE}", {"status": "live"}, only=["status"])))
+        self.assertFalse(commit("sam", put(f"photos/{POSE}", {"jpeg": b"again"})), "it can't come back without a new check")
+        self.assertTrue(commit("sam", drop(f"poses/{POSE}"), drop(f"photos/{POSE}"), drop(f"submissions/{POSE}")))
 
     def test_people_can_take_their_own_poses_back(self):
         self.approve()

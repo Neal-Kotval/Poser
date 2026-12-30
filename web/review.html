@@ -49,8 +49,13 @@
 
   const $ = id => document.getElementById(id), at = (name, id) => db.doc(store, name, id);
   const places = { cafe: "Café", street: "Street", grass: "Nature", water: "Water" };
+  const kind = data => `${places[data.place]}, ${data.duo ? "duo" : "solo"} pose`;
   const reasons = { inPhoto: "I’m in this photo", myPhoto: "It’s a photo I took", minor: "Someone looks under 18", sexual: "Nudity or something sexual", hate: "Hate, violence or bullying", other: "Something else" };
   const refusals = ["Someone behind you can be recognized", "Someone in it looks under 18", "It looks like someone else’s photo", "It doesn’t follow the community rules", "The pose is hard to see"];
+
+  const removals = ["It broke the community rules", "We got a request to take it down", "It looks like someone else’s photo", "Someone in it looks under 18"];
+  // Whoever shared it reads this, so it never says that someone in the photo reported it.
+  const removalFor = { inPhoto: 1, myPhoto: 2, minor: 3 };
 
   // Everything people wrote goes in as text, never as HTML.
   const make = (tag, text, props = {}) => Object.assign(document.createElement(tag), text == null ? {} : { textContent: text }, props);
@@ -82,20 +87,27 @@
   const add = id => db.runTransaction(store, async change => {
     const now = (await change.get(at("submissions", id))).data();
     if (now?.status !== "waiting") throw new Error("This one was already decided or taken back.");
-    change.set(at("poses", id), { author: now.author, username: now.username, place: now.place, hidden: false, createdAt: db.serverTimestamp() });
+    change.set(at("poses", id), { author: now.author, username: now.username, place: now.place, ...(now.duo ? { duo: now.duo } : {}), hidden: false, createdAt: db.serverTimestamp() });
     change.update(at("submissions", id), { status: "live", decidedBy: session.currentUser.uid, decidedAt: db.serverTimestamp() });
   });
 
-  const deleteAll = (batch, id) => ["poses", "photos", "submissions"].forEach(name => batch.delete(at(name, id)));
+  // The entry stays without its photo, so whoever shared it can see what happened and why.
+  const deletePhoto = (batch, id, reason) => {
+    ["poses", "photos"].forEach(name => batch.delete(at(name, id)));
+    batch.update(at("submissions", id), { status: "removed", reason, decidedBy: session.currentUser.uid, decidedAt: db.serverTimestamp() });
+  };
   const ban = (batch, uid) => batch.set(at("bans", uid), { by: session.currentUser.uid, at: db.serverTimestamp() });
   const close = (batch, id, decision) => batch.update(at("reports", id), { status: "closed", decision, closedBy: session.currentUser.uid, closedAt: db.serverTimestamp() });
 
-  function takeDown(sent, report) {
+  function takeDown(sent, report, about) {
+    const reason = make("select", null, { ariaLabel: "What to tell whoever shared it" });
+    removals.forEach(text => reason.append(make("option", text)));
+    reason.selectedIndex = removalFor[about] ?? 0;
     const work = async banning => {
       if (!confirm(banning ? "Delete this photo and any copies, and stop this person from sharing?" : "Delete this photo and any copies?")) return false;
       const copies = await db.getDocs(db.query(db.collection(store, "submissions"), db.where("fingerprint", "==", sent.fingerprint)));
       const batch = db.writeBatch(store);
-      copies.forEach(copy => deleteAll(batch, copy.id));
+      copies.forEach(copy => deletePhoto(batch, copy.id, reason.value));
       batch.set(at("removed", sent.fingerprint), { at: db.serverTimestamp() });
       if (banning) ban(batch, sent.uid);
       if (report) close(batch, report, banning ? "removed and banned" : "removed");
@@ -103,16 +115,16 @@
       return true;
     };
     const done = (button, gone) => { if (gone && !report) button.closest("article").remove(); };
-    return [["Delete photo", false], ["Delete and ban", true]].map(([title, banning]) => {
+    return [reason, ...[["Delete photo", false], ["Delete and ban", true]].map(([title, banning]) => {
       const button = action(title, "red", async () => done(button, await work(banning)));
       return button;
-    });
+    })];
   }
 
   async function poseCard(entry) {
     const data = entry.data(), card = make("article"), side = make("div"), row = make("div", null, { className: "actions" });
     const sent = (await db.getDoc(at("submissions", entry.id))).data();
-    side.append(make("p", places[data.place]), make("p", `${data.username ? "@" + data.username : "No name shown"}, added ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
+    side.append(make("p", kind(data)), make("p", `${data.username ? "@" + data.username : "No name shown"}, added ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
     if (data.hidden) side.append(make("p", "Hidden for now"));
     if (sent) row.append(...takeDown(sent));
     side.append(row);
@@ -156,7 +168,7 @@
   async function submissionCard(entry) {
     const id = entry.id, data = entry.data(), card = make("article"), side = make("div");
     const copy = (await db.getDoc(at("removed", data.fingerprint))).exists();
-    side.append(make("p", places[data.place]), make("p", `${data.username ? "@" + data.username : "No name shown"}, sent ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
+    side.append(make("p", kind(data)), make("p", `${data.username ? "@" + data.username : "No name shown"}, sent ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
     if (data.check) data.check.flags.forEach(flag => side.append(make("p", flag, { className: "flag" })));
     else side.append(make("p", "Not checked automatically yet", { className: "soft" }));
     if (copy) side.append(make("p", "The same photo was taken down before.", { className: "late" }));
@@ -171,7 +183,7 @@
       action("Delete and ban", "red", async () => {
         if (!confirm("Delete this photo and stop this person from sharing?")) return;
         const batch = db.writeBatch(store);
-        deleteAll(batch, id); ban(batch, data.uid);
+        deletePhoto(batch, id, removals[0]); ban(batch, data.uid);
         batch.set(at("removed", data.fingerprint), { at: db.serverTimestamp() });
         await batch.commit();
       }));
@@ -187,13 +199,13 @@
     side.append(make("p", `${reasons[data.reason]}${data.intimate ? " (nude or sexual)" : ""}`, { style: "font-weight:600" }),
       make("p", hours < 0 ? "More than 48 hours old" : `${hours} hours left to decide`, { className: hours < 24 || data.intimate ? "late" : "soft" }),
       make("p", `Report ${entry.id}, sent ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
-    if (sent) side.append(make("p", `Shared by ${sent.username ? "@" + sent.username : "someone without a name"}. ${sent.status === "hidden" ? "Hidden for now" : "Still in Poses"}`));
+    if (sent) side.append(make("p", `Shared by ${sent.username ? "@" + sent.username : "someone without a name"}. ${{ hidden: "Hidden for now", removed: "Already taken down" }[sent.status] ?? "Still in Poses"}`));
     if (data.name) side.append(make("p", `${data.name}${data.forSomeoneElse ? ", for someone else" : ""}`));
     if (data.email) side.append(make("a", data.email, { href: `mailto:${encodeURIComponent(data.email)}?subject=${encodeURIComponent("Poser report " + entry.id)}` }));
     if (data.details) side.append(make("p", data.details));
 
     const row = make("div", null, { className: "actions" });
-    if (sent) row.append(...takeDown(sent, entry.id));
+    if (sent) row.append(...takeDown(sent, entry.id, data.reason));
     row.append(action(sent?.status === "hidden" ? "Put it back" : "Close report", "", async () => {
       const batch = db.writeBatch(store);
       if (sent?.status === "hidden") {

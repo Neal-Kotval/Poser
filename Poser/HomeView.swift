@@ -93,12 +93,11 @@ struct HomeView: View {
             }
         }
 
-        // shortcut: a shared pose is always for one person, until the server says how many are in it.
         var isDuo: Bool {
             switch entry {
             case .reference(let asset): asset.isDuo
             case .imported(let item): item.isDuo
-            case .shared: false
+            case .shared(let pose): pose.duo != nil
             }
         }
 
@@ -106,11 +105,9 @@ struct HomeView: View {
             switch entry {
             case .reference(let asset): ReferenceCatalog.wide.contains(asset.assetName)
             case .imported(let item): item.isWide == true
-            case .shared: false
+            case .shared(let pose): pose.duo == .wide
             }
         }
-
-        var pair: [Body3D]? { if case .imported(let item) = entry { item.pair } else { nil } }
 
         var title: String {
             switch entry {
@@ -287,6 +284,9 @@ struct HomeView: View {
         !(0..<3600).contains(now.timeIntervalSince1970 - last)
     }
 
+    /// The shared pose a notice was about.
+    @State private var newsAbout: UUID?
+
     private var isOnboarding: Bool { intro != .complete && !Self.bypassIntro }
     private var placeID: String {
         get {
@@ -397,12 +397,15 @@ struct HomeView: View {
                 sharer = nil
             }
         }
-        .fullScreenCover(isPresented: $showingShared) { SharedPoses(symbol: "close") { showingShared = false } }
+        .fullScreenCover(isPresented: $showingShared, onDismiss: { newsAbout = nil }) { SharedPoses(symbol: "close", opened: newsAbout) { showingShared = false } }
         .onChange(of: scenePhase) { _, phase in if phase == .active { sharing.arrive() } }
         .onChange(of: sharing.decided) { _, pose in
             guard let pose else { return }
             sharing.decided = nil
-            notice = Notice(title: pose.status == .live ? "Your pose is in Poses" : "Your pose wasn’t added", actionTitle: "View") { showingShared = true }
+            notice = Notice(title: pose.status.news, actionTitle: "View") {
+                newsAbout = pose.id
+                showingShared = true
+            }
         }
         .alert("Couldn’t finish", isPresented: errorIsPresented) { Button("OK") { error = nil } } message: {
             Text(error ?? "")
@@ -739,17 +742,17 @@ struct HomeView: View {
 
     private var wallTiles: [PoseTile] {
         if isSaved { return savedTiles.filter { $0.isDuo == isDuo } }
-        if placeID == "all" { return ReferenceCatalog.feedItems.filter(\.isDuo).map { PoseTile(entry: .reference($0)) } }
+        let shared = sharing.poses.filter { ($0.duo != nil) == isDuo && (placeID == "all" || $0.place == placeID) }.map { PoseTile(entry: .shared($0)) }
+        if placeID == "all" { return shared + ReferenceCatalog.feedItems.filter(\.isDuo).map { PoseTile(entry: .reference($0)) } }
         let tags = Self.places.first(where: { $0.id == placeID }).flatMap { ReferenceCatalog.placeSettings[$0.title] } ?? ["cafe"]
-        if isDuo { return ReferenceCatalog.items.filter { $0.isDuo && tags.contains($0.setting ?? "") }.map { PoseTile(entry: .reference($0)) } }
+        if isDuo { return shared + ReferenceCatalog.items.filter { $0.isDuo && tags.contains($0.setting ?? "") }.map { PoseTile(entry: .reference($0)) } }
         let similar = suggested.split(separator: ",").compactMap { ReferenceCatalog.byPin[String($0)] }
             .filter { tags.contains($0.setting ?? "") }
         let featured = similar + (placeID == "cafe" ? Self.cafeAssets : []).filter { asset in !similar.contains { $0.id == asset.id } }
         let featuredIDs = Set(featured.map(\.id))
         let here = ReferenceCatalog.items.filter { !$0.isDuo && tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
         let rest = here.filter(\.isSharp) + here.filter { !$0.isSharp }
-        return sharing.poses.filter { $0.place == placeID }.map { PoseTile(entry: .shared($0)) }
-            + (featured + rest).map { PoseTile(entry: .reference($0)) }
+        return shared + (featured + rest).map { PoseTile(entry: .reference($0)) }
     }
 
     private var poseWall: some View {
@@ -879,6 +882,14 @@ struct HomeView: View {
         }
     }
 
+    private func choice(_ tile: PoseTile) -> PoseChoice? {
+        switch tile.entry {
+        case .shared(let pose): sharing.choice(for: pose)
+        case .imported(let item): tileImage(tile, full: true).map { PoseChoice(id: item.id, image: $0, pair: item.pair) }
+        case .reference(let asset): tileImage(tile, full: true).map { PoseChoice(id: asset.id, image: $0) }
+        }
+    }
+
     private func asset(_ tile: PoseTile) -> ReferenceAsset? {
         if case .reference(let asset) = tile.entry { asset } else { nil }
     }
@@ -897,15 +908,15 @@ struct HomeView: View {
                             }
                             return
                         }
-                        guard let full = tileImage(tile, full: true) else { return }
+                        guard let choice = choice(tile) else { return }
                         if isSaved { notice = nil }
                         addRecent(query)
                         searchFocused = false
                         if let asset = asset(tile), asset.sharedPhoto == nil, asset.people.count > 1 {
-                            choosePerson(in: full, from: asset.people)
+                            choosePerson(in: choice.image, from: asset.people)
                             return
                         }
-                        begin(Launch(pose: PoseChoice(id: tile.id, image: full, pair: tile.pair), source: tile.id))
+                        begin(Launch(pose: choice, source: tile.id))
                     } label: {
                         PopoutCard(image: image, asset: asset(tile))
                             .contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
@@ -1831,10 +1842,10 @@ struct HomeView: View {
 
     private func retainedReference(_ id: String?) -> PoseChoice? {
         guard let id, let uuid = UUID(uuidString: id) else { return nil }
+        if let pose = sharing.pose(uuid) { return sharing.choice(for: pose) }
         let item = (inspiration.items + inspiration.pending).first { $0.id == uuid }
         let image = ReferenceCatalog.asset(id: uuid).flatMap { $0.image ?? $0.preview }
             ?? item.flatMap { inspiration.image(for: $0) }
-            ?? sharing.pose(uuid).flatMap { sharing.image(for: $0.id) }
         return image.map { PoseChoice(id: uuid, image: $0, pair: item?.pair) }
     }
 

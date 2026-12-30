@@ -462,7 +462,7 @@ struct ShotReviewView: View {
         .onDisappear { if !deleted.isEmpty { store.finishDeletion() } }
         // Logging in from here can put this day's shots away.
         .sheet(item: $sharedTake, onDismiss: { if currentOuting == nil { onClose() } }) { take in
-            ShotSharePreview(photo: take.photo, url: take.url, exportURL: take.exportURL, pose: take.pose, reference: take.shot.referenceID, isDuo: take.shot.isDuo)
+            ShotSharePreview(photo: take.photo, url: take.url, exportURL: take.exportURL, pose: take.pose, reference: take.shot.referenceID, pair: take.shot.pair)
         }
         .fullScreenCover(isPresented: $showingReference) {
             if let shot = currentShot, let image = store.reference(for: shot) { PoseReferenceView(image: image) }
