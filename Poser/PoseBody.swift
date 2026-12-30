@@ -15,7 +15,7 @@ struct Body3D: Codable, Equatable {
     private(set) var head: CGPoint
     /// Meters toward the camera, measured from the hips.
     private(set) var depth: [PoseJoint: Float] = [:]
-    let headDepth: Float
+    private(set) var headDepth: Float
     /// From the right ear to the left one, in meters with Y up and Z toward the camera. Library poses don't have it.
     var ears: SIMD3<Float>?
     /// Two points a meter apart, which carry the scale along when the body is moved.
@@ -24,9 +24,10 @@ struct Body3D: Codable, Equatable {
     private(set) var hiddenLegs: Set<PoseJoint> = []
     private(set) var backShown: Float = 1
 
-    /// X, Y and depth of each joint and then the head, and how many photo heights a meter covers.
+    /// Joint and head coordinates, scale, then an optional right-to-left ear vector.
     init?(values: [Double]) {
-        guard values.count == Self.valueCount, values.allSatisfy(\.isFinite), values[39] > 0 else { return nil }
+        guard values.count == Self.valueCount || values.count == Self.valueCount + 3,
+              values.allSatisfy(\.isFinite), values[39] > 0 else { return nil }
         for (index, joint) in Self.joints.enumerated() {
             points[joint] = CGPoint(x: values[index * 3], y: values[index * 3 + 1])
             depth[joint] = Float(values[index * 3 + 2])
@@ -34,9 +35,17 @@ struct Body3D: Codable, Equatable {
         head = CGPoint(x: values[36], y: values[37])
         headDepth = Float(values[38])
         rulerBottom = CGPoint(x: 0, y: values[39])
+        if values.count > Self.valueCount { ears = SIMD3(Float(values[40]), Float(values[41]), Float(values[42])) }
     }
 
     var pointsPerMeter: CGFloat { hypot(rulerBottom.x - rulerTop.x, rulerBottom.y - rulerTop.y) }
+
+    var libraryValues: [Double] {
+        var values = Self.joints.flatMap { [Double(points[$0]!.x), Double(points[$0]!.y), Double(depth[$0]!)] }
+        values += [Double(head.x), Double(head.y), Double(headDepth), Double(pointsPerMeter)]
+        if let ears { values += [Double(ears.x), Double(ears.y), Double(ears.z)] }
+        return values.map { ($0 * 10_000).rounded() / 10_000 }
+    }
 
     /// `map` has to keep the body's proportions once it is on screen.
     func moved(by map: (CGPoint) -> CGPoint) -> Body3D {
@@ -45,6 +54,23 @@ struct Body3D: Codable, Equatable {
         copy.head = map(head)
         copy.rulerTop = map(rulerTop)
         copy.rulerBottom = map(rulerBottom)
+        return copy
+    }
+
+    /// The same pose after they turned this much to their right, their head turned this much to their left, and the camera
+    /// went up this many degrees around them.
+    func turned(by turn: Double, head headTurn: Double, tipped tip: Double, aspect: CGFloat) -> Body3D {
+        guard turn != 0 || headTurn != 0 || tip != 0, let left = points[.leftHip], let right = points[.rightHip] else { return self }
+        let scale = pointsPerMeter, hips = CGPoint(x: (left.x + right.x) / 2, y: (left.y + right.y) / 2)
+        let rotation = simd_quatf(angle: Float(tip) * .pi / 180, axis: SIMD3(1, 0, 0)) * simd_quatf(angle: Float(-turn) * .pi / 180, axis: SIMD3(0, 1, 0))
+        func placed(_ point: CGPoint, _ depth: Float) -> (CGPoint, Float) {
+            let spot = rotation.act(SIMD3(Float((point.x - hips.x) * aspect / scale), Float((hips.y - point.y) / scale), depth))
+            return (CGPoint(x: hips.x + CGFloat(spot.x) * scale / aspect, y: hips.y - CGFloat(spot.y) * scale), spot.z)
+        }
+        var copy = self
+        for (joint, point) in points { (copy.points[joint], copy.depth[joint]) = placed(point, depth[joint] ?? 0) }
+        (copy.head, copy.headDepth) = placed(head, headDepth)
+        copy.ears = ears.map(simd_quatf(angle: Float(headTurn) * .pi / 180, axis: SIMD3(0, 1, 0)).act)
         return copy
     }
 
@@ -283,6 +309,19 @@ extension BodyShape {
     enum HandSpot { case aboveHead, face, crossed, together, knee, lap, hip, side }
     enum Posture { case sitting, standing }
     enum LegSpot { case crossed, leftUp, rightUp, leftForward, rightForward }
+
+    /// A foot directly below a named joint gives the person a stopping point.
+    func footAnchor(_ ankle: PoseJoint) -> PoseJoint? {
+        guard ankle == .leftAnkle || ankle == .rightAnkle, legSpot == nil,
+              let posture, abs(tipDegrees) < 15 else { return nil }
+        let hip: PoseJoint = ankle == .leftAnkle ? .leftHip : .rightHip
+        let knee: PoseJoint = ankle == .leftAnkle ? .leftKnee : .rightKnee
+        guard shown.isSuperset(of: [hip, knee, ankle]) else { return nil }
+        let down = SIMD3<Float>(0, -1, 0)
+        guard Self.degrees(line(knee, ankle), down) < 15 else { return nil }
+        if posture == .sitting { return knee }
+        return Self.degrees(line(hip, knee), down) < 15 ? hip : nil
+    }
 
     /// Where a hand rests. Nil when it is nowhere in particular.
     func handSpot(isLeft: Bool) -> HandSpot? {

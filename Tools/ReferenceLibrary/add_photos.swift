@@ -70,8 +70,7 @@ struct AddPhotos {
             try context.writeHEIFRepresentation(of: cutout, to: library.appendingPathComponent("stickers/\(item.name).heic"),
                                                 format: .RGBA8, colorSpace: space, options: [quality: 0.9])
             frames[item.name] = [frame.minX / source.width, frame.minY / source.height, frame.width / source.width, frame.height / source.height, frame.height]
-            let joints = Body3D.joints.flatMap { [Double(body.points[$0]!.x), Double(body.points[$0]!.y), Double(body.depth[$0]!)] }
-            bodies[item.name] = (joints + [body.head.x, body.head.y, Double(body.headDepth), body.pointsPerMeter]).map { ($0 * 10_000).rounded() / 10_000 }
+            bodies[item.name] = body.libraryValues
             let request = VNClassifyImageRequest()
             try VNImageRequestHandler(data: preview).perform([request])
             labels[item.name] = Dictionary(uniqueKeysWithValues: (request.results ?? []).filter { $0.confidence > 0.01 }.map {

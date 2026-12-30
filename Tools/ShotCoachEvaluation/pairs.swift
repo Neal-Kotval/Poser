@@ -39,7 +39,7 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
             doubt = Dictionary(uniqueKeysWithValues: Body3D.joints.filter { reading.joints[$0] == nil }.map { ($0, CoachTolerances().unseenDegrees) })
         }
     }
-    struct Photo { let exact: BodyShape, first: Look, again: Look }
+    struct Photo { let name: String, exact: BodyShape, first: Look, again: Look }
     func look(_ url: URL) -> Photo? {
         guard let image = load(url), let body = bodies[url.deletingPathExtension().lastPathComponent].flatMap(Body3D.init(values:)),
               let first = liveReading(image), let other = retake(image),
@@ -47,7 +47,7 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         let aspect = image.size.width / image.size.height
         // Vision may have followed someone else in the photo.
         if let live = first.body, live.miss(body.points, aspect: aspect) >= 0.3 { return nil }
-        return Photo(exact: BodyShape(body, aspect: aspect, hands: first.hands ?? [:]), first: Look(first, image), again: Look(again, other))
+        return Photo(name: url.lastPathComponent, exact: BodyShape(body, aspect: aspect, hands: first.hands ?? [:]), first: Look(first, image), again: Look(again, other))
     }
     var found: [Photo] = []
     await withTaskGroup(of: Photo?.self) { group in
@@ -58,6 +58,8 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         for await photo in group { if let photo { found.append(photo) } }
     }
 
+    // Equal scores must pick the same four neighbors regardless of which worker finished first.
+    found.sort { $0.name < $1.name }
     func share(_ values: [Bool]) -> String {
         values.isEmpty ? "none" : "\(Int((100 * Double(values.filter { $0 }.count) / Double(values.count)).rounded()))% of \(values.count)"
     }
@@ -73,7 +75,8 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         }),
         ("3D, big model", { photo, live in live.close.flatMap { PoseMatcher.compare(references: [photo.exact], live: $0) } })
     ]
-    /// Whether the coach would ask for a change. Flat poses only have a score.
+    /// Whether the coach would ask for a change. Flat poses only have a score. Two photos show the same pose when it wouldn't
+    /// for their exact bodies. A score of 85 isn't enough, because one limb can still be 40 degrees off.
     func hasTip(_ match: PoseMatch, name: String) -> Bool {
         let limits = CoachTolerances(), limb = name == "3D" ? limits.limbDegrees : limits.closeLimbDegrees
         if name == "flat" { return match.score < limits.poseScore }
@@ -81,12 +84,28 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
             || match.fixes.contains { $0.handGap > 1 || $0.degrees > ($0.joint == nil ? limits.leanDegrees : limb) }
     }
     print("\(found.count) photos, \(pairs.count) pairs")
+    if bigModel != nil {
+        let limit = CoachTolerances().closeHeadDegrees
+        let retakes = found.compactMap { photo -> Bool? in
+            guard let target = photo.exact.headYawDegrees, let yaw = photo.again.close?.headYawDegrees else { return nil }
+            return abs(LiveCoach.angleDifference(target, yaw)) > limit
+        }
+        let turns = pairs.compactMap { index, other, exact -> Bool? in
+            guard abs(exact.turnDegrees) <= CoachTolerances().yawDegrees,
+                  let target = found[index].exact.headYawDegrees, let truth = found[other].exact.headYawDegrees,
+                  abs(LiveCoach.angleDifference(target, truth)) > 2 * limit,
+                  let yaw = found[other].first.close?.headYawDegrees else { return nil }
+            return abs(LiveCoach.angleDifference(target, yaw)) > limit
+        }
+        print("Big model head yaw over limit on retakes: \(share(retakes)), detected on large head turns: \(share(turns))")
+    }
     for (name, compare) in matchers where bigModel != nil || name != "3D, big model" {
         let same = found.map { compare($0, $0.again) }
         let given = pairs.compactMap { index, other, exact in compare(found[index], found[other].first).map { (exact: exact, tip: $0) } }
         // The worst limb of each tip, and whether the exact body says that doing what it asks for helps.
         let named = given.compactMap { pair -> Bool? in
-            guard let fix = pair.tip.fixes.filter({ $0.joint != nil }).max(by: { $0.degrees < $1.degrees }), fix.degrees > CoachTolerances().limbDegrees,
+            let limit = name == "3D" ? CoachTolerances().limbDegrees : CoachTolerances().closeLimbDegrees
+            guard let fix = pair.tip.fixes.filter({ $0.joint != nil }).max(by: { $0.degrees < $1.degrees }), fix.degrees > limit,
                   let gain = pair.exact.fixes.first(where: { $0.joint == fix.joint })?.gains[fix.best] else { return nil }
             return gain > 0
         }
@@ -94,7 +113,7 @@ func comparePairs(_ photos: [URL], bodies: [String: [Double]]) async {
         \(name)
             read: \(share(same.map { $0 != nil }))
             pose tip on a retake: \(share(same.compactMap { $0 }.map { hasTip($0, name: name) }))
-            pose tip on another photo of the same pose: \(share(given.filter { $0.exact.score >= 85 }.map { hasTip($0.tip, name: name) }))
+            pose tip on another photo of the same pose: \(share(given.filter { !hasTip($0.exact, name: "exact") }.map { hasTip($0.tip, name: name) }))
             clearly different pose called fine: \(share(given.filter { $0.exact.score < 60 }.map { !hasTip($0.tip, name: name) }))
             following a limb tip helps: \(share(named))
         """)

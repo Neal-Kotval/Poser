@@ -217,7 +217,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                 guard !Task.isCancelled else { return }
                 self.detailCheck = nil
                 self.lastHandLook = Date()
-                self.coach?.handIsEmpty = isEmpty ?? false
+                if let isEmpty { self.coach?.handIsEmpty = isEmpty }
             }
             return
         }
@@ -257,6 +257,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         instruction = .lostSubject
         frame = AutoFrame()
         forgetDetails()
+        closeLooker.resetSubject()
         self.coach = newCoach(for: coach.spec)
     }
 
@@ -651,6 +652,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guard let current = targetLock.withLock({ target }) else { return }
         if analyzedTargetID != current.id {
             analyzer = LiveFrameAnalyzer()
+            closeLooker.resetSubject()
             analyzedTargetID = current.id
         }
         targetLock.withLock {
@@ -673,6 +675,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer),
               let read = analyzer.analyze(sampleBuffer, target: current.box, isZoomed: isZoomed) else { return }
+        if analyzer.didSwitch { closeLooker.resetSubject() }
         let reading = closeLooker.refine(read, in: CIImage(cvPixelBuffer: pixels).oriented(.right))
         #if DEBUG && !targetEnvironment(simulator)
         loadMeter.read()

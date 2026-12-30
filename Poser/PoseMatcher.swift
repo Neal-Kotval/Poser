@@ -31,7 +31,9 @@ struct PoseFix {
     /// How far the hand itself is from its place, where 1 is the most that still counts as there. Zero when only the wrist is known.
     var handGap = 0.0
     var isThere: Bool { spot != nil && isNear }
-    var best: Move { gains.max { $0.value < $1.value }?.key ?? .raise }
+    var best: Move {
+        Move.allCases.max { gains[$0, default: -.infinity] < gains[$1, default: -.infinity] } ?? .raise
+    }
 }
 
 enum PoseMatcher {
@@ -229,14 +231,14 @@ enum PoseMatcher {
             goals += [(.outward, out), (.inward, -out), (.forward, facing.front), (.back, -facing.front)]
         }
         var result = goals.compactMap { move, goal in
-            turned(live.line(root, end), toward: goal).map { turn in
+            turned(bends ? upper + lower : upper, toward: goal).map { turn in
                 (move, live.moving([bend: start + turn.act(upper), end: start + turn.act(upper + lower)]))
             }
         }
         if bends {
             // A straight limb can only fold one way: hands come forward and feet go back.
             let fold = live.facing.map { $0.front * (bend == .leftKnee || bend == .rightKnee ? -1 : 1) } ?? .zero
-            let folded = simd_normalize(-upper + fold * simd_length(upper) * 1.5)
+            let folded = degrees(upper, lower) > 15 ? -upper : -upper + fold * simd_length(upper) * 1.5
             for (move, goal) in [(PoseFix.Move.straighten, upper), (.bend, folded)] {
                 if let turn = turned(lower, toward: goal) { result.append((move, live.moving([end: start + upper + turn.act(lower)]))) }
             }

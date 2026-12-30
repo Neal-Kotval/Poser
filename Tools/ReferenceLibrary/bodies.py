@@ -156,7 +156,9 @@ def body(estimator, library, name, frame):
     for spots in [[joint] for joint in JOINTS] + [EARS]:
         x, y = flat[spots].mean(0)
         values += [round(float(x / width), 4), round(float(y / height), 4), round(float(hips - solid[spots, 2].mean()), 3)]
-    return values + [round(float(result["focal_length"] / (result["pred_cam_t"][2] + hips) / height), 4)]
+    values.append(round(float(result["focal_length"] / (result["pred_cam_t"][2] + hips) / height), 4))
+    ears = (solid[EARS[0]] - solid[EARS[1]]) * [1, -1, -1]
+    return values + [round(float(component), 4) for component in ears]
 
 
 def main():

@@ -1,17 +1,17 @@
 # Live coaching
 
-How the camera decides what to say, what was measured, and what to do next. Last updated December 29, 2026, when the big body model started judging live poses.
+How the camera decides what to say, what was measured, and what to do next. Last updated December 29, 2026. See [the latest checks](#checking-a-match) for changes since turn tracking.
 
 ## Pick up here
 
 Branch `nathanbai50/live-guidance`, worktree folder `rainbowfish`. `Poser.xcodeproj/project.pbxproj` has a local signing change there that should stay out of commits.
 
-State: 263 unit tests pass (2 need a phone and are skipped), the phone build works and is installed, but nobody has used it on a phone yet.
+The latest changes have only run on a Mac and in the simulator. The build on Nathan's phone is from before the big model's reading followed turns, so install a new one first.
 
 Next, in order:
 
 1. Use it on a phone for 5 to 10 minutes with someone in frame. Test builds show the big model's speed and the heat level in the bottom left corner. Heat should stay under 2, and "take the shot" shouldn't feel late: the second look adds about a second.
-2. Copy the recording ([how](#record-a-real-shoot)), then check looks per second, heat, and tips that were wrong. If it feels too picky, raise `closeLimbDegrees`.
+2. Copy the recording ([how](#record-a-real-shoot)), then check looks per second, heat, and tips that were wrong. If it feels too picky, look at which tips were wrong before raising `closeLimbDegrees`: at 30° correct poses gain almost nothing ([why](#is-it-too-picky)).
 3. If it still gets hot, run 10 minutes with `-PoserCameraOnly` to see how much of that is the camera. Then train a small model on the big one's output. That is also the plan if older iPhones can't run the big one. Check the licences of the training photos first.
 4. Remove rules that only made up for the small model, one at a time, and replay the recordings after each. Candidates: `PoseMatcher.unreadable` with its "compare" tip, `doubt`, and the second reference reading. They still matter on phones without room for the big model, so decide first whether those get live pose tips.
 5. Before release the two big models (510 MB) have to become a download, and the SAM License text has to ship with the app. The "Big model" label only shows in debug builds.
@@ -28,7 +28,7 @@ Where things are:
 | What someone holds, smile and gaze | `PhotoDetails` in `ShotCoach.swift` |
 | Recording and replaying a shoot | `ShootRecorder` in `LiveCoach.swift`, `LoadMeter` in `Camera.swift` |
 
-Checks, each about a minute or less on a Mac: the unit tests, `Tools/ShotCoachEvaluation/run.sh 80`, `run.sh pairs 200` and `run.sh replay <recording>`. Results move by a photo or two between runs. Real recordings and the scripts behind the tables below are on Nathan's Mac in `~/Datasets/poser-shoots`, outside git because they show real people's bodies.
+Checks, each about a minute or less on a Mac: the unit tests, `Tools/ShotCoachEvaluation/run.sh 80`, `run.sh pairs 200` and `run.sh replay <recording>`. Results move by a photo or two between runs. Real recordings, the shoot simulator and the scripts behind the tables below are on Nathan's Mac in `~/Datasets/poser-shoots`, outside git because they show real people's bodies.
 
 The big body model isn't in git. In a new worktree, copy `BodyFeatures.mlmodelc` and `BodyJoints.mlmodelc` into `Poser/BodyModels` from another one, or make them again ([steps](../Poser/BodyModels/README.md)). Without them the app still builds, but imported photos get a rougher pose and the live camera judges poses with the small model alone.
 
@@ -36,7 +36,7 @@ The big body model isn't in git. In a new worktree, copy `BodyFeatures.mlmodelc`
 
 1. **The photo is read once.** `AnalysisService.analyze` fills `ShotSpec.body` with the exact pose from SAM 3D Body. Library poses are made ahead of time in `bodies.json`, and imports are read on the phone. It also fills `ShotSpec.quickBody`: the same photo read by InstantHMR, the small model the live camera uses.
 2. **The camera is read up to ten times a second.** About once a second `LiveFrameAnalyzer` takes a full look: Apple Vision finds the person, their outline and the light, then InstantHMR reads their 3D body. In between, `LiveFrameAnalyzer.follow` runs only InstantHMR, on a crop around their last body. If the result jumps, it takes a full look right away. A hot phone drops to about three readings a second.
-3. **The big model checks the pose when needed.** The small one misreads a visible limb by over 30° in a third of photos. So `CloseLooker` also runs SAM 3D Body on the live camera, and `HeldBody` keeps its reading until InstantHMR says they moved: a limb or the head turned over 30° for 3 frames in a row, or 5 seconds went by. It runs at most a third of the time, so a slow or hot phone looks less often. This reading (`LiveReading.closeBody`) judges the pose. InstantHMR still follows the person and frames the shot.
+3. **The big model checks the pose when needed.** The small one misreads a visible limb by over 30° in a third of photos. So `CloseLooker` also runs SAM 3D Body on the live camera, and `HeldBody` keeps its reading until InstantHMR says they moved: a limb, the head or the whole body turned over 30° for 3 frames in a row, or 5 seconds went by. Until then the held reading follows along when they, their head or the camera's height clearly turned, by over 15°. It runs at most a third of the time, so a slow or hot phone looks less often. This reading (`LiveReading.closeBody`) judges the pose. InstantHMR still follows the person and frames the shot.
 4. **The two are compared.** `PoseMatcher.compare(references:live:doubt:)` works out how far they should turn and how much higher or lower the phone should be. It takes both out, then lists each limb that still differs (`PoseFix`).
 5. **One tip is chosen.** `LiveCoach.evaluate` lists everything that is off, each divided by its own limit in `CoachTolerances`, so 1 is the most that still counts as matching. It shows the most urgent one:
 
@@ -176,7 +176,7 @@ On 76 library photos on a Mac, false tips on a retake of the same photo fell fro
 - **Smooth lightly.** Readings of someone standing still move only 1° to 2°, while the model's fixed error is about 9°. Heavy smoothing doesn't fix that and only adds delay.
 - **A joint that wobbles is probably misread.** Joints that moved under 1° between readings were over 30° off 0.3% of the time. Above 8° it was about half. Each degree of wobble adds 1.5° of room, and joints Vision didn't find get 15°.
 - **Try the words before saying them.** For each limb, the matcher makes a small move in every direction on the 3D body and asks for the one that helps most.
-- **Stick with a tip.** It stays until the problem is at 60% of its limit, and only something 1.6 times as urgent can interrupt. It goes away half a second early, because people keep moving.
+- **Stick with a tip.** It stays until the problem is at 60% of its limit, or 80% with the big model, which is steadier. Only something 1.6 times as urgent can interrupt, and not in the first 1.5 seconds, because someone has to read the tip and say it. It goes away half a second early, because people keep moving.
 - **Give up when it isn't helping.** After 8 seconds without progress a tip steps aside until things get worse or it is fixed once. "Step back" becomes "zoom out" if there is room, after 4 seconds instead of 8 when the size is over about 36% off.
 - **Light tips take turns.** "Ask them to face the light" shows for 6 seconds. If the face is still dark, "Tap their face, then drag up to brighten" shows for 6 more, unless someone already changed the brightness.
 - **Size comes from the torso.** An outline changes with the pose and gets cut off at the edges.
@@ -252,9 +252,9 @@ Measured December 29, 2026 on an iPhone 18 Pro. Looking once a second worked but
 
 | | Small model | Big model |
 | --- | --- | --- |
-| Pose tip on a retake of the same photo | 10% | 2% |
-| Clearly different pose called fine | 4% | 0% |
-| Pose tip on another photo of about the same pose | 28% | 40% |
+| Pose tip on a retake of the same photo | 8% | 2% |
+| Clearly different pose called fine | 6% | 0% |
+| Pose tip on another photo of the same pose | 18% | 10% |
 
 When to look again, played back on two recorded shoots (219 s with someone in frame). The error is against the big model's next look:
 
@@ -265,13 +265,72 @@ When to look again, played back on two recorded shoots (219 s with someone in fr
 | Every 2 s | 0.46 | 25% |
 | Every 3 s | 0.32 | 24% |
 
-Adding the small model's movement to the held reading was worse than just holding it (29 to 34% instead of 20%).
+Adding all of the small model's movement to the held reading was worse than just holding it (29 to 34% instead of 20%). Following only clear turns is much better, see below.
+
+### Following turns
+
+A held reading is fine for someone sitting still, which is all the recordings had. Someone who follows a tip is another matter: in simulated shoots people told to turn a little went on turning, up to 130° past it, because the next look came over a second later. Looking more often didn't fix that. The small model sees a turn at once, so `HeldBody` turns the held body along.
+
+How far off the reading is after someone moved, as median and worst tenth, against the big model's next look:
+
+| | Held | Follows |
+| --- | --- | --- |
+| Turned over 20°, 525 pairs of video frames | 46°, 175° | 10°, 28° |
+| Didn't turn, 981 pairs | 2°, 7° | 2°, 9° |
+| Camera height changed over 15°, 195 pairs | 26°, 53° | 11°, 24° |
+| Head turned over 20°, 39 pairs from real shoots | 31°, 148° | 10°, 25° |
+
+The head follows its own turn, because people turn their body and keep looking at the camera. Limbs don't follow: that put a limb over 25° off in 22 to 33% of pairs where nobody moved, against 1% with only the turn.
+
+375 simulated shoots with the big model, before and after. The person can see the figure:
+
+| | Before | Now |
+| --- | --- | --- |
+| Reaches "take the shot" | 83% | 94% |
+| Time to get there, median and slowest tenth | 18 s, 36 s | 13 s, 25 s |
+| Worst limb in the photo, median | 21° | 20° |
+| Tips on screen under a second | 8% | 6% |
+
+Someone who only hears the tips gets there in 41% of shoots (28% before). The small model alone says 91%, but its photos have a limb 45° off (median), so it mostly passes poses that are wrong. In older simulated shoots the person lined limbs up with the camera and not with their own body, which made strict limits look worse than they are. Don't compare those numbers with these.
+
+On the real recordings, tips under a second went from 23 to 18 of 125, and none of the wrong poses matched on more frames than before.
+
+### Is it too picky
+
+It looked like it: 40% of photos of "the same pose" got a tip. But that counted every pair with a score of 85 or more, and a fifth of those really have a limb over 25° off. Counting only pairs where the exact bodies need no tip gives the 10% above. Raising the limit to 30° took limb tips on retakes from 1.0% to 0.8%, and let through half of the poses that are really 25 to 35° off, up from 12%. By eye, about half of those clearly look different.
 
 In the same recordings someone was sitting with their legs out of the picture. The small model alone said "sit down" for 49 seconds, with the big one it was about 1 second.
 
+## Checking a match
+
+The baseline here includes the uncommitted turn tracking and the stricter definition of the same pose in the pair test.
+
+1. The first large-model reading used to blend with the quick estimate. A second reading 50° off could then look close enough. A fresh numbered look now replaces the old pose. Movement can end a tip early, but only an observed match can start confirmation. The coach says “Stay still for a moment” while it checks. Changing subjects discards the reading and pending results from the previous subject. A tap only counts as a change when the next full look finds someone else, so tapping their face to brighten it keeps the reading. If the first reading takes over 5 seconds, the quick model can judge alone. Readings expire completely after 10 seconds of failed refreshes.
+2. The library kept the middle of the ears but lost the direction between them. A close look then had no head angle to compare. The 835 library entries and four individual subjects in group photos now include the vector from the right ear to the left, measured with the Core ML version of SAM 3D Body. The original 40 numbers are unchanged. Older entries still load. When ear direction is missing, the coach can use face yaw or the quick model.
+3. A live 3D body could silence a correction from a flat reference. The coach now uses the kind of comparison that actually succeeded. For a bent limb it tries bending in the existing plane. A cropped wrist or ankle no longer decides the direction of the entire limb. When a foot belongs directly under a hip or knee, the coach can name that destination.
+4. For an object, hand height is measured from the shoulder, allowing a quarter torso length or 0.3 when only the wrists are confirmed. An inconclusive object check leaves the answer unknown. The camera can retry and the whole-frame check can still ask about it later.
+
+**Recorded shoots.** In one deliberately wrong small-model recording (16.18), “take the shot” fell from 70 to 46 of 279 frames. In the other (15.36) it stayed at 201 of 305, so that wrong pose isn't solved for the small model alone. That recording is from before the app looked for hidden hands, so it can't show whether that check would catch it now. An earlier version of this section said 0, from a rule that only applied when that field was missing. The rule is gone. These are correlated frames from two shoots of the same reference and say little about other photos. On the two wrong-pose recordings with both models, replaying the large readings through `HeldBody` gave zero approvals before and after across 1,760 frames.
+
+**Photo pairs.** With `run.sh pairs 200`, 197 usable photos gave 788 pairs. Head yaw exceeded 25° on 0 of 195 readable retakes. All 162 pairs with similar body direction and head turns over 50° exceeded the threshold. This checks the angle signal against the same model family. It does not measure understanding of spoken directions or independently labeled accuracy.
+
+**375 simulated shoots per mode.** Run the local simulator with `tracked rate 10 auto big settle=3` and `SWIFT_DETERMINISTIC_HASHING=1`. Errors describe completed shoots only. The simulator assumes someone following a named destination knows how to get there.
+
+| Measure | With turn tracking | With confirmation changes |
+| --- | --- | --- |
+| Finished with the figure visible | 94% | 94% |
+| Median time with the figure | 13 s | 13 s |
+| Worst limb error with the figure, 90th percentile | 33° | 32° |
+| Finished with spoken tips alone | 41% | 40% |
+| Worst limb error with spoken tips, median and 90th percentile | 26°, 52° | 24°, 36° |
+| Tips shorter than a second with the figure | 6% | 8% |
+| Time showing “take the shot” during a 12 s perfect hold | 95% | 82% |
+
+The wait costs time at the start and adds an extra message. Check that tradeoff on a phone, especially in a short shoot. The fraction of perfect poses that never matched stayed at 3%.
+
 ## Not tested yet
 
-- The big model only when needed, on a phone: how warm it gets, and whether tips feel slower.
+- The big model only when needed, on a phone: how warm it gets, whether tips feel slower, and whether people stop turning in time.
 - Hand placement and hidden hands on a phone, only on frames from a screen recording.
 - The closer look at a hand and the looking away check on a phone, only on a Mac with frames and recordings from the phone.
 - How long the photo itself takes on a phone since the print stopped waiting for it. The recorder saves it.
@@ -303,5 +362,8 @@ What comes first is under [Pick up here](#pick-up-here).
 - **Flipping the photo and averaging, or extra crops, for InstantHMR.** No gain.
 - **Hiding limbs the small model is unsure of.** The strictest rules caught about 27% of bad legs. Adding Vision's joints caught 74% but hid 10% of good ones. Nothing worked for arms.
 - **Heavier smoothing.** InstantHMR's error is mostly a fixed bias of about 9°, so it only adds delay.
+- **Looking again after smaller moves.** At 12° and 20° instead of 30°, simulated shoots gained at most two points and needed up to 30% more looks.
+- **Waiting longer before a new tip shows.** Five readings instead of three took tips under a second from 21 to 8 on the recordings, but shoots took 2 s longer because old tips stayed up too.
+- **Skipping tips that seem to be fixing themselves.** Looking a full second ahead let a wrong pose match for 10 frames.
 - **The big model every second, or on a timer.** See [the big model on the live camera](#the-big-model-on-the-live-camera).
 - **Apple's image classifier for a held cup.** It scored a hand holding a green bottle like an empty one.

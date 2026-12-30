@@ -74,7 +74,7 @@ struct People {
                 try context.writeJPEGRepresentation(of: single, to: alone.appendingPathComponent("\(name).jpg"), colorSpace: space, options: [quality: 0.85])
                 kept.append(Person(id: index == 0 ? entry.id : id(for: name), name: name,
                                    frame: [frame.minX / source.width, frame.minY / source.height, frame.width / source.width,
-                                           frame.height / source.height, frame.height], body: values(body)))
+                                           frame.height / source.height, frame.height], body: body.libraryValues))
             }
             photos[entry.pinID] = kept
             print("\(entry.pinID): \(kept.count) people")
@@ -87,12 +87,6 @@ struct People {
     struct Failure: Error {
         let reason: String
         init(_ reason: String) { self.reason = reason }
-    }
-
-    /// The order `Body3D` reads them in.
-    static func values(_ body: Body3D) -> [Double] {
-        let joints = Body3D.joints.flatMap { [Double(body.points[$0]!.x), Double(body.points[$0]!.y), Double(body.depth[$0]!)] }
-        return (joints + [body.head.x, body.head.y, Double(body.headDepth), body.pointsPerMeter]).map { ($0 * 10_000).rounded() / 10_000 }
     }
 
     /// Always the same for the same person, so saved poses survive another run.
