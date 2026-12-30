@@ -10,7 +10,7 @@ Written December 29, 2026 for whoever works on this next, person or agent. How i
 
 | What | Where |
 | --- | --- |
-| 19 of our own photos, first in most places. Nathan confirmed everyone in them is fine with them being public. | `Poser/PinterestLibrary` (`own-*`), `Tools/ReferenceLibrary/add_photos.swift` |
+| 69 of our own photos, first in most places. Nathan confirmed everyone in them is fine with them being public. | `Poser/PinterestLibrary` (`own-*`), `Tools/ReferenceLibrary/add_photos.swift` |
 | Report page and review page | `web/`, `firebase.json` |
 | Automatic check and email ping | `Tools/Review/`, `.github/workflows/review.yml`, `robots` in `firestore.rules` |
 | Apple's age question | `AgeAnswer` in `Poser/Sharing.swift`, `ShareRules` in `Poser/SharingView.swift`, `Poser/Poser.entitlements` |

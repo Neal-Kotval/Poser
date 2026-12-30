@@ -61,7 +61,7 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 | `Poser/ShotCoach.swift` | Tips after the shot, including the finishing tip (no screen shows them since the redesign) |
 | `Poser/SceneMatcher.swift`, `Poser/ReferenceSearch.swift` | Match a scanned place to references |
 | `Poser/ShotAnalysis.swift`, `Poser/ShotSpec*.swift`, `Poser/ShotGeometry.swift` | Measure pose, light, distance, height, and tilt in a photo |
-| `Poser/PinterestLibrary/` | 816 references from Pinterest, 19 of our own photos, and their labels |
+| `Poser/PinterestLibrary/` | 816 references from Pinterest, 69 of our own photos, and their labels |
 | `web/`, `firestore.rules` | Review and report pages for shared poses, and who can do what |
 | `Tools/Review/` | Automatic check of shared poses and the email ping, run by GitHub |
 | `Tools/`, `ReferenceCollection/` | Collection and evaluation tools, and where the references came from |
