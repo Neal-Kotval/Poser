@@ -10,9 +10,9 @@ Photos and coaching stay on the phone, except poses someone chooses to share. Sa
 
 - **Picking this up?** [Where it stands, what was decided and what goes wrong](docs/sharing-handoff.md).
 - **Set it up:** the rules, index and pages are live at https://poser-d7d98.web.app/review and https://poser-d7d98.web.app/report. After changing them, run `firebase deploy --only firestore,hosting --project poser-d7d98`. To let someone review, add a document to `reviewers` named after their account ID, which the review page shows after they log in.
-- **Automatic check and chat ping:** GitHub runs `Tools/Review/check.py` every 15 minutes. Free models look for nudity, weapons, hate symbols, faces that may be under 18 and more than one face. It turns a photo away only when two models are sure it shows nudity. Everything else waits for a person, with what it found at the top of the review page. It then posts to our Discord or Slack.
+- **Automatic check and email ping:** GitHub runs `Tools/Review/check.py` every 15 minutes. Free models look for nudity, weapons, hate symbols, faces that may be under 18 and more than one face. It turns a photo away only when two models are sure it shows nudity. Everything else waits for a person, with what it found at the top of the review page. It then emails us through Gmail.
   1. Make a normal email account in the Firebase console for the robot, and add a document to `robots` named after its account ID.
-  2. Add three secrets to the GitHub repository: `ROBOT_EMAIL`, `ROBOT_PASSWORD` and `CHAT_WEBHOOK`.
+  2. Add secrets to the GitHub repository: `ROBOT_EMAIL`, `ROBOT_PASSWORD`, `MAIL_USER` (the Gmail address), `MAIL_PASSWORD` (its 16-character Google App Password), and optionally `MAIL_TO` (comma-separated emails to notify; defaults to `MAIL_USER`).
   3. GitHub stops scheduled jobs after 60 days without a commit. Turn it back on in the Actions tab.
 - **Age check:** people are asked to share their age range with Apple's Declared Age Range before their first pose. Only Release builds ask, because the permission in `Poser/Poser.entitlements` has to be turned on for the app's ID in the Apple Developer account.
 - **Deploy the rules before a build that has sharing in it,** or deleting an account will fail.
@@ -63,7 +63,7 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 | `Poser/ShotAnalysis.swift`, `Poser/ShotSpec*.swift`, `Poser/ShotGeometry.swift` | Measure pose, light, distance, height, and tilt in a photo |
 | `Poser/PinterestLibrary/` | 816 references from Pinterest, 19 of our own photos, and their labels |
 | `web/`, `firestore.rules` | Review and report pages for shared poses, and who can do what |
-| `Tools/Review/` | Automatic check of shared poses and the chat ping, run by GitHub |
+| `Tools/Review/` | Automatic check of shared poses and the email ping, run by GitHub |
 | `Tools/`, `ReferenceCollection/` | Collection and evaluation tools, and where the references came from |
 
 ## More docs

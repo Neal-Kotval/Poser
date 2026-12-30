@@ -1,4 +1,4 @@
-# Looks at newly shared photos and pings our chat. Setup is in README.md under "Shared poses".
+# Looks at newly shared photos and emails us. Setup is in README.md under "Shared poses".
 name: Review shared poses
 on:
   schedule:
@@ -14,7 +14,9 @@ jobs:
     env:
       ROBOT_EMAIL: ${{ secrets.ROBOT_EMAIL }}
       ROBOT_PASSWORD: ${{ secrets.ROBOT_PASSWORD }}
-      CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}
+      MAIL_USER: ${{ secrets.MAIL_USER }}
+      MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}
     steps:
       - uses: actions/checkout@v4
         with:

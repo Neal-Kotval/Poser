@@ -1,16 +1,18 @@
-"""Looks at shared photos before we do, and pings our group chat when something needs a person.
+"""Looks at shared photos before we do, and emails us when something needs a person.
 
 GitHub runs it every 15 minutes, see .github/workflows/review.yml. It logs in as an ordinary account listed in `robots`,
 which can flag a photo or turn it away but never add one. It prints counts only, because the logs are public.
 
     python check.py --waiting    says whether there are photos to look at, without needing the models
-    python check.py              checks them, saves what it found and pings the chat
+    python check.py              checks them, saves what it found and sends an email
 """
 import argparse
 import base64
+from email.message import EmailMessage
 import io
 import json
 import os
+import smtplib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,7 +55,7 @@ def decide(nudity, danger, faces):
 
 
 def message(new, flagged, waiting, reports, hours):
-    """What to say in the chat. `hours` is how long is left for the oldest report."""
+    """What to say in the email. `hours` is how long is left for the oldest report."""
     lines = []
     if new:
         lines.append(f"{new} new {'pose' if new == 1 else 'poses'} to look at" + (f", {flagged} flagged" if flagged else "")
@@ -166,15 +168,26 @@ def check(store, models, entry):
     return None if reject else bool(flags)
 
 
-def ping(webhook, text):
-    fetch(webhook, {"content" if "discord" in urllib.parse.urlparse(webhook).netloc else "text": text})
+def ping(sender, password, recipients, text):
+    mail = EmailMessage()
+    mail["From"] = sender
+    mail["To"] = ", ".join(recipients)
+    mail["Subject"] = f"Poser review: {text.splitlines()[0]}"
+    mail.set_content(text)
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+        server.login(sender, password.replace(" ", ""))
+        server.send_message(mail)
 
 
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--waiting", action="store_true")
     only_count = options.parse_args().waiting
-    email, password, webhook = (os.environ.get(name) for name in ("ROBOT_EMAIL", "ROBOT_PASSWORD", "CHAT_WEBHOOK"))
+    email, password = os.environ.get("ROBOT_EMAIL"), os.environ.get("ROBOT_PASSWORD")
+    mail_user, mail_password = os.environ.get("MAIL_USER"), os.environ.get("MAIL_PASSWORD")
+    mail_to = [address.strip() for address in os.environ.get("MAIL_TO", "").split(",") if address.strip()]
+    if not mail_to and mail_user:
+        mail_to = [mail_user]
     if not email or not password:
         print("waiting=0" if only_count else "Not set up yet")
         return
@@ -196,9 +209,9 @@ def main():
         if is_due(ages[-1], int(entry["fields"].get("pinged", {}).get("integerValue", 0))):
             due.append((entry["name"], 2 if ages[-1] >= 24 else 1))
     print(f"{len(unchecked)} checked, {sum(new)} flagged, {len(unchecked) - len(new)} settled, {len(reports)} open reports")
-    if webhook and (new or due):
+    if mail_user and mail_password and (new or due):
         left = len(waiting) - (len(unchecked) - len(new))
-        ping(webhook, message(len(new), sum(new), left, len(reports), int(48 - max(ages, default=0))))
+        ping(mail_user, mail_password, mail_to, message(len(new), sum(new), left, len(reports), int(48 - max(ages, default=0))))
         for name, times in due:
             store.update(name, {"pinged": {"integerValue": str(times)}})
 

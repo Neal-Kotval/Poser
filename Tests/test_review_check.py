@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Tools" / "Review"))
 import check
@@ -31,6 +32,19 @@ class ReviewCheck(unittest.TestCase):
         self.assertEqual(check.message(3, 1, 5, 1, 22),
                          "3 new poses to look at, 1 flagged (5 waiting in total)\n1 open report, 22 hours left to decide\nhttps://poser-d7d98.web.app/review")
         self.assertIn("more than 48 hours old", check.message(0, 0, 0, 2, -3))
+
+    def test_ping_sends_gmail_with_first_line_as_subject(self):
+        with mock.patch("smtplib.SMTP_SSL") as smtp:
+            check.ping("support@gmail.com", "abcd efgh ijkl mnop", ["a@example.com", "b@example.com"],
+                       "2 new poses to look at\nhttps://poser-d7d98.web.app/review")
+        smtp.assert_called_once_with("smtp.gmail.com", 465, timeout=30)
+        server = smtp.return_value.__enter__.return_value
+        server.login.assert_called_once_with("support@gmail.com", "abcdefghijklmnop")
+        mail = server.send_message.call_args.args[0]
+        self.assertEqual(mail["From"], "support@gmail.com")
+        self.assertEqual(mail["To"], "a@example.com, b@example.com")
+        self.assertEqual(mail["Subject"], "Poser review: 2 new poses to look at")
+        self.assertEqual(mail.get_content().strip(), "2 new poses to look at\nhttps://poser-d7d98.web.app/review")
 
 
 if __name__ == "__main__":
