@@ -19,7 +19,7 @@ Written December 29, 2026 for whoever works on this next, person or agent. How i
 ## Waiting on Nathan
 
 1. **Support Gmail:** create the shared Gmail, turn on 2-Step Verification and generate an App Password for `MAIL_USER` / `MAIL_PASSWORD`.
-2. **His phone:** building to it is fine again. Check first that the build includes the coaching work on `nathanbai50/live-guidance`, or it replaces the newer coach on his phone.
+2. **His phone:** building to it is fine again. The coaching work is on `main` now, so build from there or later.
 
 ## Left to do before sharing goes on
 
