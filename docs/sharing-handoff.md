@@ -19,7 +19,7 @@ Written December 29, 2026 for whoever works on this next, person or agent. How i
 ## Waiting on Nathan
 
 1. **Discord or Slack?** Both work as they are. GroupMe needs a small change to `ping` in `Tools/Review/check.py`.
-2. **His phone:** he is using it for coaching model work, so don't build to it until he says so.
+2. **His phone:** building to it is fine again. Check first that the build includes the coaching work on `nathanbai50/live-guidance`, or it replaces the newer coach on his phone.
 
 ## Left to do before sharing goes on
 
