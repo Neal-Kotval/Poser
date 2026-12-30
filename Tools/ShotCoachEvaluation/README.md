@@ -9,7 +9,11 @@ the photo".
 Run `Tools/ShotCoachEvaluation/run.sh [photo count] [photo folder]` on a Mac with Xcode. It uses the
 app's own source files, real Apple Vision and the bundled body model, and defaults to 40 bundled references.
 
-Run `Tools/ShotCoachEvaluation/run.sh pairs [photo count]` to check the pose comparison on its own. It compares
+The 816 Pinterest photos the coach was measured on left the app on December 30, 2026. They are on Nathan's Mac in
+`~/Datasets/poser-pinterest`, with their bodies and cutouts. Pass `~/Datasets/poser-pinterest/images` as the photo
+folder to test on them. Never put them back in this repository.
+
+Run `Tools/ShotCoachEvaluation/run.sh pairs [photo count] [photo folder]` to check the pose comparison on its own. It compares
 each library photo with a retake of itself and with the four closest poses, and scores the tips against the exact
 bodies in `bodies.json`. The older matcher that only uses Vision's joints is shown next to it. Results are in
 [Live coaching](../../docs/live-coaching.md#measured).

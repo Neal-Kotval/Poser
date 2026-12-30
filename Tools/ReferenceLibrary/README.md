@@ -1,6 +1,6 @@
 # Building the offline reference library
 
-This development tool searches the web, downloads permitted candidates, prepares review files, and exports an approved-image staging catalog. The tracked discovery collection contains **1,000 solo-targeted Pin candidates**, all awaiting image/content/rights review. The app ships with 816 development-only references from that collection (see the [collection notes](../../ReferenceCollection/pinterest/README.md)). Exporting a catalog here does not change what the app bundles.
+This development tool searches the web, downloads permitted candidates, prepares review files, and exports an approved-image staging catalog. The tracked discovery collection contains **1,000 solo-targeted Pin candidates**, all awaiting image/content/rights review. The app no longer bundles any of them (see the [collection notes](../../ReferenceCollection/pinterest/README.md)). Exporting a catalog here does not change what the app bundles.
 
 ## Pinterest-assisted discovery
 

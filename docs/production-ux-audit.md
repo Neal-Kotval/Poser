@@ -17,7 +17,7 @@ One P0, four P1s, five P2s and one P3. The score covers native UI quality. It do
 
 ## P0 · Before distribution
 
-**1. Replace the development library.** All 816 records in Poser/PinterestLibrary/catalog.json have unverified rights. README.md:70 explicitly excludes them from distribution. The Release build copies the directory, including 23 references excluded from suggestions. Replacing just the visible feed leaves those assets in the package. Replace or clear every asset for distribution, regenerate previews, stickers, body and scene data, and update the hardcoded selections in HomeView.swift:171 and ReferenceSearch.swift:24. Check the built bundle, all six first choices, welcome collage, search examples and previously saved IDs. Block packaging if development-only entries remain.
+**1. Replace the development library.** Done December 30, 2026: the Pinterest photos are out. What this said before: All 816 records in Poser/PinterestLibrary/catalog.json have unverified rights. README.md:70 explicitly excludes them from distribution. The Release build copies the directory, including 23 references excluded from suggestions. Replacing just the visible feed leaves those assets in the package. Replace or clear every asset for distribution, regenerate previews, stickers, body and scene data, and update the hardcoded selections in HomeView.swift:171 and ReferenceSearch.swift:24. Check the built bundle, all six first choices, welcome collage, search examples and previously saved IDs. Block packaging if development-only entries remain.
 
 ## P1 · Fix before release
 

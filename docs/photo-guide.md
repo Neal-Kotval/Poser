@@ -1,12 +1,12 @@
 # Photos we need
 
-What to shoot or pick by hand for Poser's starting library, so the Pinterest photos can come out. Updated December 30, 2026, after 208 Dupe photos went in. The targets are a proposal, not a decision.
+What to shoot or pick by hand for Poser's starting library. Updated December 30, 2026, after the Pinterest photos came out. The targets are a proposal, not a decision.
 
 ## The short version
 
 Find photos that look like a friend took them on a good day. One person, doing something, in a place you can name. Someone should see it and think "I could do that right now".
 
-Without Pinterest we have 277: 208 from Dupe and 69 of our own. Every place goal is met, and scans work about as well as they do with Pinterest. **We can release without finding more.** The 13 in [What to look for](#what-to-look-for) are nice to have.
+We have 277: 208 from Dupe and 69 of our own. Every place goal is met, and scans work about as well as they did with Pinterest. **We can release without finding more.** The 13 in [What to look for](#what-to-look-for) are nice to have.
 
 ## Every photo needs
 
@@ -24,7 +24,7 @@ Without Pinterest we have 277: 208 from Dupe and 69 of our own. Every place goal
 
 **Color and editing:** warm or slightly faded, soft contrast, a bit of grain. Shadows can stay dark. Nothing too bright, sharp or polished.
 
-Each place has its own look. **Aim for** links to photos in our library that nail it. The nature ones are still from Pinterest, because that is the look we're missing. Use those for ideas only: they can't ship, and the links go away when they do. The photos shown below are our own, with what to copy and what to do better.
+Each place has its own look. **Aim for** links to photos in our library that nail it. The nature ones have the right poses, but we still want warmer light. The photos shown below are our own, with what to copy and what to do better.
 
 ### Café: warm and moody
 
@@ -54,7 +54,7 @@ Baggy jeans, caps, a bag over the shoulder. Worn walls, steps, crosswalks and st
 
 Low sun, tall grass, trees and open fields. White shirts, denim, loose layers. Dreamy, like the end of a long summer day.
 
-**Aim for:** [against a tree in low sun](../Poser/PinterestLibrary/images/pin-1127729562975529073.jpg), [small in a golden field](../Poser/PinterestLibrary/images/pin-682154674857170046.jpg), [under a willow, hands in hair](../Poser/PinterestLibrary/images/pin-1078330704518225881.jpg), [reading in the flowers](../Poser/PinterestLibrary/images/pin-1107322627161694594.jpg).
+**Aim for:** [walking through a meadow](../Poser/PinterestLibrary/images/dupe-c7aad297-83bf-447a-bab4-4face9decdc8.jpg), [crouching in tall grass](../Poser/PinterestLibrary/images/dupe-1894f50d-9603-4071-bb3f-4491485a2e6c.jpg), [reading in the sun](../Poser/PinterestLibrary/images/dupe-cf3bcb9d-773d-4b05-b2d6-cb6a27c4de92.jpg), [looking down beside a vineyard](../Poser/PinterestLibrary/images/dupe-35890330-2d58-4646-8c74-24a88e7a11f2.jpg). Now picture them an hour before sunset.
 
 **From our own photos:**
 
@@ -126,8 +126,6 @@ Looking at the camera is fine sometimes. It just shouldn't be most of them.
 - Under a street light or shop sign, face still visible
 
 ## Where we are now
-
-These counts leave Pinterest out.
 
 | Place in the app | Dupe | Ours | Total | Goal |
 | --- | ---: | ---: | ---: | ---: |

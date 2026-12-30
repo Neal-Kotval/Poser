@@ -1,10 +1,10 @@
 #!/bin/sh
 # Usage: run.sh [photo count] [photo folder]
-#        run.sh pairs [photo count]
+#        run.sh pairs [photo count] [photo folder]
 #        run.sh replay <recording or folder>
 set -e
 mode=
-if [ "$1" = pairs ]; then mode=pairs; set -- "${2:-400}"; fi
+if [ "$1" = pairs ]; then mode=pairs; set -- "${2:-400}" "$3"; fi
 if [ "$1" = replay ]; then mode=replay; set -- 0 "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; fi
 cd "$(dirname "$0")/../.."
 out="$(mktemp -d)"

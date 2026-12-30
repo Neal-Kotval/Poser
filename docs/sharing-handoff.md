@@ -40,7 +40,7 @@ Good to have later: a push notification when a pose is decided (today it's a not
 - One "I'm in this photo" report from the app hides the photo right away. A web report can't, because it only describes the photo.
 - The name shows when you hold a card, never under it. No likes, comments or followers.
 - No lawyer. This is four college students, so only suggest things that are free or a few dollars and that four people can keep up with.
-- The Pinterest photos stay for now, but they still block any release.
+- The Pinterest photos came out of the app on December 30, 2026.
 
 ## What was tested, and what wasn't
 

@@ -109,6 +109,6 @@ The release validator still targets 1,000 approved references with setting/pose 
 
 Browser fixture tests use local HTML, not Pinterest accounts. They verify card extraction, hidden-link exclusion, detail links, login/challenge detection, and progress preservation. Pipeline tests cover query coverage, stable IDs, duplicate merging, review escaping, local-only image import, rejection of incomplete approvals, path validation, and compatibility with catalog validation.
 
-Live end-to-end collection requires your manual Pinterest sign-in and permitted access. It has not been validated against 500–1,000 live Pins. The 816 images bundled for development came through a separate download pass and have not completed this review.
+Live end-to-end collection requires your manual Pinterest sign-in and permitted access. It has not been validated against 500–1,000 live Pins. The 816 images once bundled for development came through a separate download pass and have not completed this review.
 
 Exporting an approved JSON/image bundle does not wire it into the app. Before release, replace `Poser/PinterestLibrary` with approved photos and regenerate its [scene labels](README.md#scene-labels).

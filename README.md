@@ -61,7 +61,7 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 | `Poser/ShotCoach.swift` | Tips after the shot, including the finishing tip (no screen shows them since the redesign) |
 | `Poser/SceneMatcher.swift`, `Poser/ReferenceSearch.swift` | Match a scanned place to references |
 | `Poser/ShotAnalysis.swift`, `Poser/ShotSpec*.swift`, `Poser/ShotGeometry.swift` | Measure pose, light, distance, height, and tilt in a photo |
-| `Poser/PinterestLibrary/` | 816 references from Pinterest, 208 from Dupe Photos, 69 of our own photos, and their labels |
+| `Poser/PinterestLibrary/` | 208 photos from Dupe Photos, 69 of our own, and their labels. Only the folder name is left from Pinterest |
 | `web/`, `firestore.rules` | Review and report pages for shared poses, and who can do what |
 | `Tools/Review/` | Automatic check of shared poses and the email ping, run by GitHub |
 | `Tools/`, `ReferenceCollection/` | Collection and evaluation tools, and where the references came from |
@@ -83,6 +83,6 @@ Next:
 
 1. Test live coaching ([what to check](docs/live-coaching.md#pick-up-here)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
 2. [Finish turning on shared poses](docs/sharing-handoff.md#left-to-do-before-sharing-goes-on).
-3. Prepare for release: replace the bundled photos, add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
+3. Prepare for release: add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
 
-**The bundled Pinterest photos are for development only.** Their creators and reuse rights are unverified, so they must be replaced before the app is distributed.
+**The bundled photos are ours or from Dupe Photos,** used with written permission ([details](ReferenceCollection/dupe/README.md)). The Pinterest photos came out on December 30, 2026, but are still in this repository's history.

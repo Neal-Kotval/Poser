@@ -151,7 +151,6 @@ enum ReferenceCatalog {
         let id: UUID
         let pinID: String
         let title: String
-        let pinURL: URL?
         let sourceURL: URL?
         let credit: String?
         let license: String?
@@ -170,9 +169,9 @@ enum ReferenceCatalog {
                 id: entry.id,
                 title: entry.title,
                 assetName: entry.pinID,
-                credit: entry.credit ?? (entry.pinURL == nil ? "Poser" : "Creator unverified"),
-                license: entry.license ?? (entry.pinURL == nil ? "Our own photo" : "Rights unverified"),
-                source: entry.sourceURL ?? entry.pinURL,
+                credit: entry.credit ?? "Poser",
+                license: entry.license ?? "Our own photo",
+                source: entry.sourceURL,
                 setting: entry.setting,
                 pose: entry.pose,
                 holdsDrink: entry.holdsDrink ?? false
