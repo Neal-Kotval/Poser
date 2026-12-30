@@ -503,6 +503,9 @@ struct ImportInspection {
         let id: Int
         let box: CGRect
         let topHalf: Bool
+        var body: Body3D? = nil
+        /// How big they are in the photo, sitting or standing.
+        var size: CGFloat { body?.pointsPerMeter ?? box.height / 1.7 }
     }
 
     let photo: UIImage
@@ -535,7 +538,7 @@ struct ImportInspection {
             guard let pixels = normalized.cgImage else { throw InspirationStoreError.imageEncodingFailed }
             let handler = VNImageRequestHandler(cgImage: pixels)
             let (detected, sceneLabels) = try posed(in: pixels, using: handler)
-            var people = detected.enumerated().map { Person(id: $0.offset, box: $0.element.box, topHalf: $0.element.topHalf) }
+            var people = detected.enumerated().map { Person(id: $0.offset, box: $0.element.box, topHalf: $0.element.topHalf, body: $0.element.body) }
             var selections: [Int: UIImage] = [:]
             var stickers: [Int: Sticker] = [:]
             if includeStickers, !people.isEmpty {
@@ -543,7 +546,7 @@ struct ImportInspection {
                 let photo = CIImage(cgImage: pixels)
                 let masks = PersonMasks.make(for: detected.map(\.body), size: photo.extent.size, using: handler, context: context)
                 people = withoutStrays(people, cutOut: Set(masks.keys)).map { person in
-                    Person(id: person.id, box: masks[person.id]?.box ?? person.box, topHalf: person.topHalf)
+                    Person(id: person.id, box: masks[person.id]?.box ?? person.box, topHalf: person.topHalf, body: person.body)
                 }
                 for person in people {
                     guard let mask = masks[person.id]?.image else { continue }
@@ -627,6 +630,59 @@ struct ImportInspection {
             }
             return !covered && person.box.height >= tallest * 0.5
         }
+    }
+
+    /// Two bodies to copy together, from left to right. Nil when one couldn't be read, or both ended up on the same person.
+    func pair(of ids: Set<Int>) -> [Body3D]? {
+        let bodies = people.filter { ids.contains($0.id) }.compactMap(\.body).sorted { $0.middle.x < $1.middle.x }
+        guard bodies.count == 2, !bodies[0].isSamePerson(as: bodies[1], aspect: photo.size.width / photo.size.height) else { return nil }
+        return bodies
+    }
+
+    /// Two of the people here as one sticker, and the photo without everyone else.
+    func together(_ ids: [Int]) async -> (photo: UIImage, sticker: Sticker?)? {
+        await Self.keep([people.indices.filter { ids.contains(people[$0].id) }], of: people.map(\.body), in: photo).first
+    }
+
+    /// Two people about as big as each other posed together. Someone much smaller is a passerby.
+    var suggested: Set<Int> {
+        let biggest = people.sorted { $0.size > $1.size }.prefix(2)
+        guard let first = biggest.first, let second = biggest.last else { return [] }
+        let both: Set = [first.id, second.id]
+        if second.size > first.size * 0.6, pair(of: both) != nil { return both }
+        return people.max { $0.box.width * $0.box.height < $1.box.width * $1.box.height }.map { [$0.id] } ?? []
+    }
+
+    /// The photo with only these people left in it, and one sticker of all of them. `bodies` is everyone, so people who touch come apart in the right place.
+    static func keep(_ groups: [[Int]], of bodies: [Body3D?], in image: UIImage) async -> [(photo: UIImage, sticker: Sticker?)] {
+        await Task.detached(priority: .userInitiated) {
+            guard let pixels = image.resized(maxDimension: 1400).cgImage else { return [] }
+            let photo = CIImage(cgImage: pixels), bounds = photo.extent, context = CIContext()
+            let masks = PersonMasks.make(for: bodies, size: bounds.size, using: VNImageRequestHandler(cgImage: pixels), context: context)
+            func place(_ box: CGRect) -> CGRect {
+                CGRect(x: box.minX * bounds.width, y: (1 - box.maxY) * bounds.height, width: box.width * bounds.width, height: box.height * bounds.height)
+            }
+            return groups.compactMap { group in
+                let found = group.compactMap { masks[$0] }
+                // Someone who can't be cut out keeps the part of the photo they are in.
+                let missing = group.filter { masks[$0] == nil }.compactMap { bodies[$0]?.box(aspect: bounds.width / bounds.height) }
+                let shapes = found.map(\.image) + missing.map { CIImage(color: .white).cropped(to: place($0)).composited(over: CIImage(color: .black).cropped(to: bounds)) }
+                guard let first = shapes.first else { return nil }
+                var mask = shapes.dropFirst().reduce(first) { $1.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]) }
+                if group.count > 1 {
+                    // Two masks never quite meet, and the sticker would get a white line where the people touch.
+                    let gap = [kCIInputRadiusKey: 5]
+                    mask = mask.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: gap)
+                        .applyingFilter("CIMorphologyMinimum", parameters: gap).cropped(to: bounds)
+                }
+                let gray = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18)).cropped(to: bounds)
+                let alone = photo.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: gray, kCIInputMaskImageKey: mask])
+                guard let kept = context.createCGImage(alone, from: bounds) else { return nil }
+                let box = found.dropFirst().reduce(found.first?.box) { $0?.union($1.box) }
+                let cut = missing.isEmpty ? box.flatMap { StickerCutout.cut(place($0), from: photo, mask: mask, context: context) } : nil
+                return (UIImage(cgImage: kept), cut.map { Sticker(image: UIImage(cgImage: $0.image), frame: $0.frame, source: bounds.size) })
+            }
+        }.value
     }
 
     func image(for person: Person) -> UIImage {

@@ -382,6 +382,10 @@ struct ShotReviewView: View {
     @State private var pulled: PulledSticker?
     @State private var paging = false
     @State private var lift: Lift?
+    /// Who gets peeled out of a duo shot, until it is pulled off and saved.
+    @State private var side: Int?
+    @State private var middle: CGFloat = 0
+    @State private var splitFailed = false
     @State private var plain = false
     @State private var tiles: [UUID: CGRect] = [:]
     @State private var dragged: Set<UUID> = []
@@ -454,10 +458,11 @@ struct ShotReviewView: View {
         .onAppear(perform: start)
         .onChange(of: currentPose?.best.id) { _, cover in if let cover { onShow(cover) } }
         .onChange(of: active) { lift = nil }
+        .onChange(of: lift == nil) { _, isOff in if isOff { splitFailed = false } else { side = currentShot?.peeled } }
         .onDisappear { if !deleted.isEmpty { store.finishDeletion() } }
         // Logging in from here can put this day's shots away.
         .sheet(item: $sharedTake, onDismiss: { if currentOuting == nil { onClose() } }) { take in
-            ShotSharePreview(photo: take.photo, url: take.url, exportURL: take.exportURL, pose: take.pose, reference: take.shot.referenceID)
+            ShotSharePreview(photo: take.photo, url: take.url, exportURL: take.exportURL, pose: take.pose, reference: take.shot.referenceID, isDuo: take.shot.isDuo)
         }
         .fullScreenCover(isPresented: $showingReference) {
             if let shot = currentShot, let image = store.reference(for: shot) { PoseReferenceView(image: image) }
@@ -517,6 +522,21 @@ struct ShotReviewView: View {
                             .id(title)
                             .transition(reduceMotion || shot.isBest != true || lift != nil ? .opacity : .asymmetric(insertion: .scale(scale: 1.25).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.08))))
                             .accessibilityHidden(title == " ")
+                        if shot.isDuo, lift == .ready {
+                            Text(splitFailed ? "Couldn’t cut out just one of them." : side == nil ? "Tap one of them to peel just them." : "Tap the photo to peel both.")
+                                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.top, -6)
+                                .transition(.opacity)
+                                .accessibilityActions {
+                                    if side == nil, !splitFailed {
+                                        Button("Peel the one on the left") { peel(0) }
+                                        Button("Peel the one on the right") { peel(1) }
+                                    } else if side != nil {
+                                        Button("Peel both") { peel(nil) }
+                                    }
+                                }
+                        }
                         takeStrip(active: shot.id)
                         HStack(spacing: 12) {
                             ReviewCircle("Delete take", symbol: "trash", size: 54) { delete([shot.id]) }
@@ -552,7 +572,7 @@ struct ShotReviewView: View {
 
     private func share(_ shot: CompletedShot) {
         guard let photo = store.photo(for: shot) else { return }
-        sharedTake = SharedTake(shot: shot, photo: photo, url: store.photoURL(for: shot), exportURL: store.exportURL(for: shot),
+        sharedTake = SharedTake(shot: shot, photo: photo, url: store.stickerURL(for: shot), exportURL: store.exportURL(for: shot),
                                pose: store.reference(for: shot))
     }
 
@@ -562,11 +582,14 @@ struct ShotReviewView: View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 10) {
                 ForEach(dayShots) { take in
-                    TakePage(shot: take, isSticker: lift == .ready && take.id == shot.id)
+                    TakePage(shot: take, url: store.stickerURL(for: aimed(take)), isSticker: lift == .ready && take.id == shot.id) { middle = $0 }
                         .containerRelativeFrame([.horizontal, .vertical])
                         .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                         .contentShape(Rectangle())
-                        .onTapGesture { withAnimation(.poserFade) { plain.toggle() } }
+                        .onTapGesture { tap in
+                            if take.isDuo, lift == .ready, !splitFailed { peel(side == nil ? (tap.x < middle ? 0 : 1) : nil) }
+                            else { withAnimation(.poserFade) { plain.toggle() } }
+                        }
                         .onLongPressGesture { if lift == nil { toggleLift() } }
                 }
             }
@@ -585,13 +608,19 @@ struct ShotReviewView: View {
         .onScrollPhaseChange { _, phase in withAnimation(.easeOut(duration: 0.12)) { paging = phase != .idle } }
         .overlay(alignment: .topLeading) {
             if lift != nil, lift != .failed, !paging, flight == nil, pulled == nil {
-                PeelCorner(shot: shot, url: store.photoURL(for: shot), size: screen, photoHeight: photoHeight(screen.height), top: top) { ready in
-                    withAnimation(.poserFade) { lift = ready ? .ready : .failed }
+                PeelCorner(shot: aimed(shot), url: store.stickerURL(for: aimed(shot)), size: screen, photoHeight: photoHeight(screen.height), top: top) { ready in
+                    if !ready, side != nil {
+                        splitFailed = true
+                        side = nil
+                    } else {
+                        withAnimation(.poserFade) { lift = ready ? .ready : .failed }
+                    }
                 } onPulled: { sticker in
+                    if shot.peeled != side { perform { try store.peel(side, of: shot) } }
                     withoutSlide { pulled = sticker }
                     lift = nil
                 }
-                .id(shot.id)
+                .id(store.stickerURL(for: aimed(shot)))
             }
         }
         .overlay(alignment: .top) {
@@ -616,6 +645,19 @@ struct ShotReviewView: View {
             .padding(.top, top + 9)
             .opacity(plain ? 0 : 1)
             .allowsHitTesting(!plain)
+        }
+    }
+
+    private func aimed(_ shot: CompletedShot) -> CompletedShot {
+        var shot = shot
+        if lift != nil, shot.id == active { shot.peeled = side }
+        return shot
+    }
+
+    private func peel(_ side: Int?) {
+        withAnimation(.poserFade) {
+            self.side = side
+            lift = .preparing
         }
     }
 
@@ -878,7 +920,7 @@ struct ShotReviewView: View {
             phaseError = "The photo for this pose is missing, so it can’t be shot again."
             return
         }
-        onShoot(PoseChoice(id: shot.poseID, image: photo))
+        onShoot(PoseChoice(id: shot.poseID, image: photo, pair: shot.pair))
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -937,7 +979,10 @@ private struct TakeFlightPhoto: View, Animatable {
 
 private struct TakePage: View {
     let shot: CompletedShot
+    let url: URL
     let isSticker: Bool
+    /// Between the two people in a duo shot.
+    let onMiddle: (CGFloat) -> Void
     @EnvironmentObject private var store: ShootStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sticker: Sticker?
@@ -954,6 +999,7 @@ private struct TakePage: View {
                         .frame(width: place.width, height: place.height)
                         .position(x: place.midX, y: place.midY)
                         .transition(reduceMotion ? .opacity : .scale(scale: 1.02).combined(with: .opacity))
+                        .onAppear { onMiddle(place.midX) }
                 }
             }
         }
@@ -963,7 +1009,7 @@ private struct TakePage: View {
                 withAnimation(.easeOut(duration: 0.18)) { sticker = nil }
                 return
             }
-            let made = await StickerRenderer.cutout(at: store.photoURL(for: shot))
+            let made = await StickerRenderer.cutout(at: url)
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.32, dampingFraction: 0.76)) { sticker = made }
         }
@@ -1408,7 +1454,7 @@ private struct StickerSheetPreview: View {
             var images: [UUID: UIImage] = [:]
             for shot in shots {
                 guard !Task.isCancelled else { return }
-                images[shot.id] = await StickerRenderer.cutout(at: store.photoURL(for: shot))?.image ?? store.photoThumbnail(for: shot)
+                images[shot.id] = await StickerRenderer.cutout(at: store.stickerURL(for: shot))?.image ?? store.photoThumbnail(for: shot)
             }
             // The page is drawn in one go, so every edge has to be ready first.
             for shot in shots {

@@ -80,6 +80,8 @@ extension ButtonStyle where Self == PoserPressStyle {
 struct PigeonView: View {
     enum Clip: String {
         case land, idle, snap, look, peck, wave, nap, wake
+        /// Only the two in a duo pose have this one.
+        case cheer
         /// Landing without its own path, for when the view itself is moving.
         case fly
 
@@ -90,7 +92,7 @@ struct PigeonView: View {
             case .land, .idle, .snap, .fly: "tourist"
             case .look: "back"
             case .peck: "peck"
-            case .wave: "pose"
+            case .wave, .cheer: "pose"
             case .nap, .wake: "nap"
             }
         }
@@ -100,10 +102,14 @@ struct PigeonView: View {
             switch self {
             case .nap, .wake: 0.876
             case .peck: 0.772
+            case .cheer: 1.03
             default: 1
             }
         }
     }
+
+    /// The two people in a duo pose, by where they stand. They pose for the photo, so neither has a camera, and they only `land`, `fly` and `cheer`.
+    enum Partner: String { case blue, pink }
 
     fileprivate struct Reel: Decodable {
         let box: [CGFloat]
@@ -124,6 +130,7 @@ struct PigeonView: View {
     var repeats = true
     /// Changing it starts the clips over.
     var turn = 0
+    var partner: Partner?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var shown: Shown?
@@ -141,15 +148,18 @@ struct PigeonView: View {
         self.init(clips, height: height, repeats: repeats)
     }
 
-    init(_ clips: [Clip], height: CGFloat, repeats: Bool = true, turn: Int = 0) {
+    init(_ clips: [Clip], height: CGFloat, repeats: Bool = true, turn: Int = 0, partner: Partner? = nil) {
+        self.partner = partner
         self.clips = clips
         self.height = height
         self.repeats = repeats
         self.turn = turn
     }
 
+    private func name(_ clip: Clip) -> String { (partner.map { "\($0.rawValue)-" } ?? "") + clip.reel }
+
     var body: some View {
-        let aspect = Self.reels[clips[0].reel]?.box[4] ?? 0.75
+        let aspect = Self.reels[name(clips[0])]?.box[4] ?? 0.75
         Color.clear
             .frame(width: height * aspect, height: height)
             .overlay(alignment: .topLeading) {
@@ -159,7 +169,7 @@ struct PigeonView: View {
                         .offset(x: ((shown.box[0] + shown.move[0]) * shown.size + (aspect - shown.width * shown.size) / 2) * height,
                                 y: ((shown.box[1] + shown.move[1] - 1) * shown.size + 1) * height)
                 } else if reduceMotion || clips[0] != .land {
-                    Image(clips[0].still).resizable().frame(width: height * aspect, height: height)
+                    Image(partner.map { "pigeon-\($0.rawValue)-wing" } ?? clips[0].still).resizable().frame(width: height * aspect, height: height)
                 }
             }
             .stickerShadow()
@@ -178,7 +188,7 @@ struct PigeonView: View {
         while !Task.isCancelled {
             guard played < clips.count || repeats else { return }
             guard let clip = clips.indices.contains(played) ? clips[played] : clips.last,
-                  let reel = Self.reels[clip.reel], !reel.frames.isEmpty else { return }
+                  let reel = Self.reels[name(clip)], !reel.frames.isEmpty else { return }
             await play(clip, reel)
             guard !Task.isCancelled else { return }
             played += 1
@@ -195,7 +205,7 @@ struct PigeonView: View {
             guard tick < reel.frames.count else { return }
             let index = tick
             if reel.frames[index] != last || moves != nil,
-               let image = await Self.load(clip, reel.frames[index]), !Task.isCancelled {
+               let image = await Self.load(name(clip), reel.frames[index]), !Task.isCancelled {
                 last = reel.frames[index]
                 shown = Shown(image: image, box: reel.box, move: moves?[index] ?? [0, 0],
                               size: clip.crouch / clips[0].crouch, width: reel.box[4])
@@ -204,9 +214,41 @@ struct PigeonView: View {
         }
     }
 
-    @concurrent private static func load(_ clip: Clip, _ frame: Int) async -> UIImage? {
-        guard let url = Bundle.main.url(forResource: "\(frame)", withExtension: "heic", subdirectory: "Pigeon/\(clip.reel)") else { return nil }
+    @concurrent private static func load(_ reel: String, _ frame: Int) async -> UIImage? {
+        guard let url = Bundle.main.url(forResource: "\(frame)", withExtension: "heic", subdirectory: "Pigeon/\(reel)") else { return nil }
         return await UIImage(contentsOfFile: url.path)?.byPreparingForDisplay()
+    }
+}
+
+/// Two pigeons standing in for the two people, blue on the left and pink on the right.
+struct PigeonPair: View {
+    enum Look: String { case stand = "", peck = "-peck", wave = "-wave" }
+
+    let look: Look
+    let height: CGFloat
+    /// The pink one flies in once.
+    var lands = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: height * (look == .peck ? 0.04 : 0.01)) {
+            still(.blue)
+            Group {
+                // Its film is wider than the bird, so it borrows the still's place.
+                if lands, !reduceMotion {
+                    still(.pink).hidden().overlay { PigeonView([.land], height: height, repeats: false, partner: .pink).fixedSize() }
+                } else {
+                    still(.pink)
+                }
+            }
+            .scaleEffect(x: -1)
+        }
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+
+    private func still(_ partner: PigeonView.Partner) -> some View {
+        Image("pigeon-\(partner.rawValue)\(look.rawValue)").resizable().interpolation(.high).scaledToFit().frame(height: height).stickerShadow()
     }
 }
 
@@ -424,7 +466,14 @@ struct HandoverView: View {
                 if moves, area != .zero {
                     person(corner: CGRect(x: screen.size.width - 16 - 84, y: insets.top + 9, width: 84, height: 126), travel: height)
                 }
-                if perched { pigeon(travel: height) }
+                if perched {
+                    if pose.isDuo {
+                        pigeon(.blue, onRight: false, travel: height)
+                        pigeon(.pink, onRight: true, travel: height)
+                    } else {
+                        pigeon(onRight: perchesRight, travel: height)
+                    }
+                }
             }
             .frame(width: screen.size.width, height: height, alignment: .topLeading)
             .ignoresSafeArea()
@@ -444,7 +493,7 @@ struct HandoverView: View {
             try? await Task.sleep(for: .milliseconds(320))
             guard !Task.isCancelled, phase == .open else { return }
             onOpen()
-            guard perched, !reduceMotion else { return }
+            guard perched, !reduceMotion, !pose.isDuo else { return }
             // The moment its camera goes off: 1.6 seconds of landing, then 0.86 into the snap.
             try? await Task.sleep(for: .milliseconds(2140))
             if !Task.isCancelled, phase == .open { flashes += 1 }
@@ -524,16 +573,18 @@ struct HandoverView: View {
         }
     }
 
-    private func pigeon(travel: CGFloat) -> some View {
-        let height = min(area.height * 0.18, 150), side: CGFloat = perchesRight ? 1 : -1
+    /// Whoever shoots, or one of the two who pose.
+    private func pigeon(_ partner: PigeonView.Partner? = nil, onRight: Bool, travel: CGFloat) -> some View {
+        let height = min(area.height * 0.18, 150), side: CGFloat = onRight ? 1 : -1
+        let stay: [PigeonView.Clip] = partner == nil ? [.land, .snap, .idle, .idle, .snap, .idle, .idle, .snap, .idle] : [.land, .cheer]
         // It turns around to fly off the way it came.
-        return PigeonView(flown ? [.fly] : [.land, .snap, .idle, .idle, .snap, .idle, .idle, .snap, .idle], height: height, turn: flown ? 1 : 0)
-            .scaleEffect(x: perchesRight != flown ? -1 : 1)
+        return PigeonView(flown ? [.fly] : stay, height: height, turn: flown ? 1 : 0, partner: partner)
+            .scaleEffect(x: onRight != flown ? -1 : 1)
             .offset(x: flight * side * height * 2.2, y: flight * -height * 2.4)
             .opacity(reduceMotion && phase != .open ? 0 : 1)
             .animation(.poserFade, value: phase)
             .padding(.horizontal, 24)
-            .frame(width: area.width, height: area.height, alignment: perchesRight ? .bottomTrailing : .bottomLeading)
+            .frame(width: area.width, height: area.height, alignment: onRight ? .bottomTrailing : .bottomLeading)
             .offset(y: phase == .closed && !reduceMotion ? travel : 0)
             .animation(.poserRise, value: phase == .closed)
             .allowsHitTesting(false)
@@ -572,20 +623,20 @@ private struct LeftBehind: View {
     @ObservedObject var camera: CameraModel
     let area: CGSize
     let shown: Bool
-    @State private var body3D: Body3D?
+    @State private var bodies: [Body3D] = []
 
-    private var start: (scale: CGFloat, offset: CGSize) {
-        guard let guide = camera.guide, let body3D, camera.finderSize.height > 0, pose.image.size.height > 0 else { return (1, .zero) }
+    private func start(_ side: Int) -> (scale: CGFloat, offset: CGSize) {
+        guard camera.guides.indices.contains(side), bodies.indices.contains(side), camera.finderSize.height > 0, pose.image.size.height > 0 else { return (1, .zero) }
         let photo = pose.image.size.width / pose.image.size.height
-        let there = guide.moved { FrameMapping.viewPoint($0, frameAspect: camera.aspect, viewSize: camera.finderSize) }
-        return there.fit(onto: body3D.moved { FrameMapping.viewPoint($0, frameAspect: photo, viewSize: area) })
+        let there = camera.guides[side].moved { FrameMapping.viewPoint($0, frameAspect: camera.aspect, viewSize: camera.finderSize) }
+        return there.fit(onto: bodies[side].moved { FrameMapping.viewPoint($0, frameAspect: photo, viewSize: area) })
     }
 
     var body: some View {
         ZStack {
-            if let guide = camera.guide, camera.finderSize != .zero {
-                let start = start
-                PoseFigure(target: guide, live: [:], aspect: camera.aspect, correction: nil, framing: .hold)
+            ForEach(Array((camera.finderSize == .zero ? [] : camera.guides).enumerated()), id: \.offset) { side, guide in
+                let start = start(side)
+                PoseFigure(target: guide, live: [:], aspect: camera.aspect, corrections: [], framing: .hold, isPink: side == 1)
                     .frame(width: camera.finderSize.width, height: camera.finderSize.height)
                     .scaleEffect(shown ? 1 : start.scale, anchor: .topLeading)
                     .offset(shown ? .zero : start.offset)
@@ -594,7 +645,10 @@ private struct LeftBehind: View {
                     .animation(.easeOut(duration: 0.16), value: shown)
             }
         }
-        .task { body3D = await PoseReadings.read(pose).value?.shotSpec.body }
+        .task {
+            let read = await PoseReadings.read(pose).value
+            bodies = [read?.shotSpec.body, read?.partner?.body].compactMap { $0 }
+        }
     }
 }
 

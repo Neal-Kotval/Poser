@@ -3,6 +3,7 @@ import UIKit
 
 // Finds the library photos with more than one person to copy, the same way the app checks a photo someone adds.
 // Each person gets their own cutout and pose, listed in Poser/PinterestLibrary/people.json, so the app can ask who to copy.
+// A photo with exactly two is a duo pose: the app shows it under Duo with one cutout of both, and never asks.
 // Run it after stickers.swift and bodies.py, because it replaces the cutout of the biggest person. Build the app in Xcode first,
 // since <symbols> is the GeneratedAssetSymbols.swift it leaves in DerivedData:
 //
@@ -40,6 +41,8 @@ struct People {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
         var photos: [String: [Person]] = [:]
+        let framesFile = library.appendingPathComponent("stickers.json")
+        var frames = try JSONDecoder().decode([String: [Double]].self, from: Data(contentsOf: framesFile))
         func inspect(_ entry: Entry, cut: Bool) async throws -> ImportInspection {
             guard let image = UIImage(contentsOfFile: library.appendingPathComponent("images/\(entry.pinID).jpg").path) else { throw Failure(entry.pinID) }
             return try await ImportInspection.inspect(image, includeStickers: cut)
@@ -57,14 +60,24 @@ struct People {
                 .sorted { $0.box.width * $0.box.height > $1.box.width * $1.box.height }
             guard let photo = found.photo.cgImage.map(CIImage.init(cgImage:)) else { continue }
             var kept: [Person] = []
+            let isPair = people.count == 2
+            if isPair {
+                guard let both = await found.together(people.map(\.id))?.sticker, let cutout = both.image.cgImage.map(CIImage.init(cgImage:)) else { throw Failure(entry.pinID) }
+                let source = both.source, frame = both.frame
+                try context.writeHEIFRepresentation(of: cutout, to: library.appendingPathComponent("stickers/\(entry.pinID).heic"),
+                                                    format: .RGBA8, colorSpace: space, options: [quality: 0.9])
+                frames[entry.pinID] = [frame.minX / source.width, frame.minY / source.height, frame.width / source.width, frame.height / source.height, frame.height]
+            }
             for (index, person) in people.enumerated() {
-                let name = index == 0 ? entry.pinID : "\(entry.pinID)-\(index + 1)"
+                let name = isPair ? "\(entry.pinID)-\(index + 1)" : index == 0 ? entry.pinID : "\(entry.pinID)-\(index + 1)"
                 guard let sticker = found.stickers[person.id], let cutout = sticker.image.cgImage.map(CIImage.init(cgImage:)),
                       let body = BodyReader.read(photo, person: person.box, cutout: .init(image: cutout, frame: sticker.frame.applying(
                           CGAffineTransform(scaleX: 1 / sticker.source.width, y: 1 / sticker.source.height)))) else { throw Failure(name) }
                 let source = sticker.source, frame = sticker.frame
-                try context.writeHEIFRepresentation(of: cutout, to: library.appendingPathComponent("stickers/\(name).heic"),
-                                                    format: .RGBA8, colorSpace: space, options: [quality: 0.9])
+                if !isPair {
+                    try context.writeHEIFRepresentation(of: cutout, to: library.appendingPathComponent("stickers/\(name).heic"),
+                                                        format: .RGBA8, colorSpace: space, options: [quality: 0.9])
+                }
                 // Without the white edge, which would count as part of the person.
                 let shape = cutout.transformed(by: CGAffineTransform(translationX: frame.minX, y: source.height - frame.maxY))
                     .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: max(frame.width, frame.height) * 0.016])
@@ -72,7 +85,7 @@ struct People {
                 let single = photo.applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: gray, kCIInputMaskImageKey: shape])
                     .cropped(to: photo.extent)
                 try context.writeJPEGRepresentation(of: single, to: alone.appendingPathComponent("\(name).jpg"), colorSpace: space, options: [quality: 0.85])
-                kept.append(Person(id: index == 0 ? entry.id : id(for: name), name: name,
+                kept.append(Person(id: index == 0 && !isPair ? entry.id : id(for: name), name: name,
                                    frame: [frame.minX / source.width, frame.minY / source.height, frame.width / source.width,
                                            frame.height / source.height, frame.height], body: body.libraryValues))
             }
@@ -82,6 +95,7 @@ struct People {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         try encoder.encode(photos).write(to: library.appendingPathComponent("people.json"))
+        try encoder.encode(frames).write(to: framesFile)
     }
 
     struct Failure: Error {

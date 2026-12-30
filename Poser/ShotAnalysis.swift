@@ -38,6 +38,8 @@ struct PhotoAnalysis {
     /// Head and torso joints in photo coordinates. Their spacing shows subject size even when
     /// the body runs past the edge, where an outline stops growing.
     let torsoJoints: [PoseJoint: CGPoint]
+    /// The one on the right, when two people pose together. Everything else is about the one on the left.
+    var partner: ShotSpec? = nil
 }
 
 /// Where a face points, in degrees. Seen straight on, both are zero.
@@ -441,7 +443,7 @@ enum AnalysisService {
                quick.miss(body, aspect: uprightAspect) < 0.3 {
                 estimate.spec.quickBody = quick
             }
-            estimate.spec.hands = body.map { HandReader.hands(of: $0, aspect: uprightAspect, using: handler) }
+            estimate.spec.hands = body.map { HandReader.hands(of: [$0], aspect: uprightAspect, using: handler)[0] }
             estimate.spec.seenJoints = pose.flatMap { seen in body.map { Set($0.matched(Pose2DReader.points(seen), aspect: uprightAspect).keys) } }
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)

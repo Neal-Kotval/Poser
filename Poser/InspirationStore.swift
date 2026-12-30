@@ -10,6 +10,11 @@ struct InspirationItem: Codable, Identifiable, Equatable {
     var needsReview: Bool? = nil
     var subjectIsolated: Bool? = nil
     var sceneLabels: [String: Double]? = nil
+    /// Two people copied together, from left to right.
+    var pair: [Body3D]? = nil
+    /// Together they are wider than they are tall.
+    var isWide: Bool? = nil
+    var isDuo: Bool { pair != nil }
 }
 
 enum InspirationSource: Equatable {
@@ -94,7 +99,7 @@ final class InspirationStore: ObservableObject {
     @discardableResult
     func add(_ image: UIImage, source: InspirationSource, originalData: Data? = nil,
              needsReview: Bool = false, replacing: InspirationItem? = nil,
-             subjectIsolated: Bool = false, sceneLabels: [String: Double]? = nil) throws -> InspirationItem {
+             subjectIsolated: Bool = false, sceneLabels: [String: Double]? = nil, pair: [Body3D]? = nil) throws -> InspirationItem {
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: nil)
         let id = UUID()
         let filename = "\(id.uuidString).jpg"
@@ -109,7 +114,8 @@ final class InspirationStore: ObservableObject {
             source: source.label,
             createdAt: Date(),
             filename: filename, needsReview: needsReview, subjectIsolated: subjectIsolated ? true : nil,
-            sceneLabels: sceneLabels ?? replacing?.sceneLabels
+            sceneLabels: sceneLabels ?? replacing?.sceneLabels, pair: pair,
+            isWide: pair.map { Body3D.isWide($0, aspect: image.size.width / max(image.size.height, 1)) }
         )
         let updated = [item] + library.filter { $0.id != replacing?.id }
         do {

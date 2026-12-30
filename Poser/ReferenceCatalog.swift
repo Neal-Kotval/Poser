@@ -56,6 +56,10 @@ enum BundledPeople {
         return (try? JSONDecoder().decode([String: [Person]].self, from: data)) ?? [:]
     }()
     static let named = Dictionary(uniqueKeysWithValues: photos.values.joined().map { ($0.name, $0) })
+    /// The photos copied by two people, from left to right. The sticker with the photo's own name has both.
+    static let pairs = photos.filter { $0.value.count == 2 }.compactMapValues { people -> [Person]? in
+        people.allSatisfy { $0.body.count >= Body3D.valueCount } ? people.sorted { $0.body[36] < $1.body[36] } : nil
+    }
 }
 
 struct ReferenceAsset: Identifiable {
@@ -80,9 +84,22 @@ struct ReferenceAsset: Identifiable {
 
     private var photoName: String { sharedPhoto ?? assetName }
 
-    /// Everyone to pick from in this photo, or no one when it is only about one person.
+    /// The two people who copy it together, from left to right.
+    var pair: [Body3D]? {
+        guard let bodies = BundledPeople.pairs[assetName]?.compactMap({ Body3D(values: $0.body) }), bodies.count == 2 else { return nil }
+        return bodies
+    }
+    var isDuo: Bool { BundledPeople.pairs[assetName] != nil }
+
+    /// Everyone to pick from in this photo, or no one when it is only about one person or a pair.
     var people: [ReferenceAsset] {
-        (BundledPeople.photos[photoName] ?? []).compactMap { ReferenceCatalog.asset(id: $0.id) }
+        isDuo ? [] : (BundledPeople.photos[photoName] ?? []).compactMap { ReferenceCatalog.asset(id: $0.id) }
+    }
+
+    /// Each of the pair with the other one blanked out.
+    var pairAlone: [UIImage]? {
+        let images = (BundledPeople.pairs[assetName] ?? []).compactMap { loadImage(in: "alone", named: $0.name) }
+        return images.count == 2 ? images : nil
     }
 
     /// The photo with everyone else blanked out, so reading it can't mix up two people.
@@ -176,6 +193,7 @@ enum ReferenceCatalog {
                 pose: entry.pose,
                 holdsDrink: entry.holdsDrink ?? false
             )
+            if BundledPeople.pairs[entry.pinID] != nil { return [photo] }
             return [photo] + (BundledPeople.photos[entry.pinID] ?? []).filter { $0.name != entry.pinID }.map { person in
                 ReferenceAsset(id: person.id, title: entry.title, assetName: person.name, sharedPhoto: entry.pinID, credit: photo.credit,
                                license: photo.license, source: photo.source, setting: entry.setting, pose: entry.pose)
@@ -186,6 +204,12 @@ enum ReferenceCatalog {
     /// The poses worth suggesting. Photos where the person is too small to cut out are hard to copy, too.
     /// A photo of two people is in here once.
     static let items = everything.filter { BundledStickers.frames[$0.assetName] != nil && $0.sharedPhoto == nil }
+    static let hasDuo = items.contains(where: \.isDuo)
+    /// Pairs that are wider than they are tall.
+    static let wide = Set(items.filter { asset in
+        guard let pair = asset.pair, let size = asset.preview?.size, size.height > 0 else { return false }
+        return Body3D.isWide(pair, aspect: size.width / size.height)
+    }.map(\.assetName))
 
     private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: everything.map { ($0.id, $0) })
     static let byPin = Dictionary(uniqueKeysWithValues: everything.map { ($0.pin, $0) })
@@ -205,7 +229,7 @@ enum ReferenceCatalog {
         let targets = liked.compactMap(\.bodyShape)
         let likedIDs = Set(liked.map(\.id))
         guard !targets.isEmpty else { return [] }
-        let scored = items.filter { $0.isSharp && !likedIDs.contains($0.id) }.compactMap { asset -> (asset: ReferenceAsset, score: Int)? in
+        let scored = items.filter { $0.isSharp && !$0.isDuo && !likedIDs.contains($0.id) }.compactMap { asset -> (asset: ReferenceAsset, score: Int)? in
             guard let shape = asset.bodyShape else { return nil }
             // Someone cut off at the chest can match the arms of a full pose, but it is not the same shot.
             let best = targets.filter { $0.showsLegs == shape.showsLegs && $0.isPortrait == shape.isPortrait }.compactMap { PoseMatcher.compare(references: [$0], live: shape)?.score }.max() ?? 0

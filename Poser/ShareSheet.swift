@@ -19,6 +19,7 @@ struct SideBySide: View {
     let pose: Half
     let shot: Half
     let paper: PagePaper
+    var isDuo = false
 
     static let side: CGFloat = 360
     private static let card = CGSize(width: 160, height: 216)
@@ -26,11 +27,11 @@ struct SideBySide: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             half(pose, "The pose")
-            half(shot, "My shot")
+            half(shot, isDuo ? "Our shot" : "My shot")
         }
         .padding(.top, 54)
         .frame(width: Self.side, height: Self.side, alignment: .top)
-        .overlay(alignment: .bottomTrailing) { PoserLogo(height: 27).padding(18) }
+        .overlay(alignment: .bottomTrailing) { PoserLogo(height: 27, isDuo: isDuo).padding(18) }
         .foregroundStyle(Color.poserInk)
         .background { PaperSheet(paper: paper) }
         .clipped()
@@ -72,6 +73,7 @@ struct ShotSharePreview: View {
     /// The photo that was copied. Without it there is nothing to put next to the shot.
     let pose: UIImage?
     var reference: UUID?
+    var isDuo = false
     @EnvironmentObject private var sharing: SharingStore
     @EnvironmentObject private var accounts: AccountStore
     @EnvironmentObject private var profile: UserProfileStore
@@ -141,7 +143,7 @@ struct ShotSharePreview: View {
         if let pose {
             let person: Sticker? = if let asset = reference.flatMap(ReferenceCatalog.asset(id:)) { asset.sticker }
                 else { await StickerRenderer.cutout(from: pose) }
-            let image = await SideBySide(pose: .init(photo: pose, sticker: person), shot: .init(photo: photo, sticker: cutout), paper: profile.paper).picture(in: scheme)
+            let image = await SideBySide(pose: .init(photo: pose, sticker: person), shot: .init(photo: photo, sticker: cutout), paper: profile.paper, isDuo: isDuo).picture(in: scheme)
             guard !Task.isCancelled else { return }
             if let image, let data = image.jpegData(compressionQuality: 0.92) { ready[.sideBySide] = Ready(image: image, data: data) }
         }

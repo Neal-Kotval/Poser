@@ -36,6 +36,28 @@ enum HomeFeedPaging {
     }
 }
 
+enum PoseWall {
+    /// Which tiles share a row: up to four in two columns, or a wide one alone. Tiles left without a neighbor go after the wide one.
+    static func rows(_ wide: [Bool]) -> [[Int]] {
+        var rows: [[Int]] = [], waiting: [Int] = []
+        for index in wide.indices {
+            if wide[index] {
+                let paired = waiting.count / 2 * 2
+                if paired > 0 { rows.append(Array(waiting.prefix(paired))) }
+                waiting.removeFirst(paired)
+                rows.append([index])
+            } else {
+                waiting.append(index)
+                if waiting.count == 4 {
+                    rows.append(waiting)
+                    waiting = []
+                }
+            }
+        }
+        return waiting.isEmpty ? rows : rows + [waiting]
+    }
+}
+
 struct HomeView: View {
     private enum Destination: String {
         case poses, shots
@@ -70,6 +92,25 @@ struct HomeView: View {
             case .shared(let pose): pose.id
             }
         }
+
+        // shortcut: a shared pose is always for one person, until the server says how many are in it.
+        var isDuo: Bool {
+            switch entry {
+            case .reference(let asset): asset.isDuo
+            case .imported(let item): item.isDuo
+            case .shared: false
+            }
+        }
+
+        var isWide: Bool {
+            switch entry {
+            case .reference(let asset): ReferenceCatalog.wide.contains(asset.assetName)
+            case .imported(let item): item.isWide == true
+            case .shared: false
+            }
+        }
+
+        var pair: [Body3D]? { if case .imported(let item) = entry { item.pair } else { nil } }
 
         var title: String {
             switch entry {
@@ -125,6 +166,8 @@ struct HomeView: View {
     /// When the camera was last open with a pose, in seconds since 1970.
     @AppStorage("poser.lastShoot") private var lastShoot = 0.0
     @AppStorage("poser.places") private var pickedPlaces = ""
+    @AppStorage(SoloDuoSwitch.key) private var choseDuo = false
+    @AppStorage("poser.metPink") private var metPink = false
     @AppStorage("poser.suggested") private var suggested = ""
     @AppStorage("poser.recentSearches") private var recentData = Data()
     @SceneStorage("poser.tab") private var destination: Destination = .poses
@@ -143,6 +186,7 @@ struct HomeView: View {
     @Namespace private var cameraTransition
     @Namespace private var searchMorph
     @FocusState private var searchFocused: Bool
+    @State private var pinkLands = false
     @State private var visibleCards: Set<UUID> = []
     @State private var launch: Launch?
     @State private var permission: Launch?
@@ -247,11 +291,13 @@ struct HomeView: View {
     private var placeID: String {
         get {
             let id = openPlace == "stairs" ? "street" : openPlace
-            return id.isEmpty ? favoritePlaces.first ?? "cafe" : id
+            return id.isEmpty || id == "all" && !isDuo ? favoritePlaces.first ?? "cafe" : id
         }
         nonmutating set { openPlace = newValue }
     }
     private var isSaved: Bool { placeID == "saved" }
+    private var offersDuo: Bool { SoloDuoSwitch.isOffered(with: inspiration.items) }
+    private var isDuo: Bool { offersDuo && choseDuo }
     private var recent: [String] { (try? JSONDecoder().decode([String].self, from: recentData)) ?? [] }
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(minimum: 0), spacing: 14, alignment: .top), count: textSize.isAccessibilitySize ? 1 : 2)
@@ -385,7 +431,7 @@ struct HomeView: View {
             try? await Task.sleep(for: .seconds(2))
             for item in inspiration.items.prefix(3) {
                 guard !Task.isCancelled, let image = inspiration.poseImage(for: item) else { continue }
-                _ = await PoseReadings.read(PoseChoice(id: item.id, image: image)).value
+                _ = await PoseReadings.read(PoseChoice(id: item.id, image: image, pair: item.pair)).value
             }
             for item in inspiration.items {
                 guard !Task.isCancelled, let image = inspiration.image(for: item) else { continue }
@@ -542,13 +588,24 @@ struct HomeView: View {
 
     private var posesHeader: some View {
         HStack(spacing: 0) {
-            Text(selecting ? "\(selection.count) selected" : "Poses")
-                .font(.poser(34, .bold))
-                .tracking(-0.7)
-                .lineLimit(1).minimumScaleFactor(0.4)
-                .accessibilityAddTraits(.isHeader)
-                .zIndex(1)
-            if let art = Self.places.first(where: { $0.id == placeID })?.art {
+            if offersDuo, !selecting {
+                SoloDuoSwitch(isDuo: isDuo, onChange: show(duo:)).zIndex(1)
+            } else {
+                Text(selecting ? "\(selection.count) selected" : "Poses")
+                    .font(.poser(34, .bold))
+                    .tracking(-0.7)
+                    .lineLimit(1).minimumScaleFactor(0.4)
+                    .accessibilityAddTraits(.isHeader)
+                    .zIndex(1)
+            }
+            if isDuo {
+                // On Saved, "Select" needs the room, and so do big letters.
+                if !isSaved, !textSize.isAccessibilitySize {
+                    PigeonPair(look: .stand, height: 52, lands: pinkLands)
+                        .transition(headerSwap)
+                        .padding(.leading, 12)
+                }
+            } else if let art = Self.places.first(where: { $0.id == placeID })?.art {
                 Image(art)
                     .resizable()
                     .scaledToFit()
@@ -589,15 +646,7 @@ struct HomeView: View {
             .buttonStyle(.poser)
             .accessibilityLabel("Search poses")
             .padding(.trailing, 6)
-            Button {
-                // Left on if another screen covered the picker as it closed, which would make this tap do nothing.
-                let stuck = choosingPhotos
-                choosingPhotos = false
-                Task {
-                    if stuck { try? await Task.sleep(for: .milliseconds(50)) }
-                    choosingPhotos = true
-                }
-            } label: {
+            Button(action: addPhotos) {
                 circle("plus")
             }
             .buttonStyle(.poser)
@@ -605,6 +654,24 @@ struct HomeView: View {
             .photosPicker(isPresented: $choosingPhotos, selection: $pickedPhotos, maxSelectionCount: 10,
                           selectionBehavior: .ordered, matching: .images)
         }
+    }
+
+    private func addPhotos() {
+        // Left on if another screen covered the picker as it closed, which would make this tap do nothing.
+        let stuck = choosingPhotos
+        choosingPhotos = false
+        Task {
+            if stuck { try? await Task.sleep(for: .milliseconds(50)) }
+            choosingPhotos = true
+        }
+    }
+
+    private func show(duo: Bool) {
+        poseAnchor = nil
+        dropLink()
+        pinkLands = duo && !metPink
+        if duo { metPink = true }
+        withAnimation(reduceMotion ? .poserFade : .poserRise) { choseDuo = duo }
     }
 
     private var placeRail: some View {
@@ -660,22 +727,26 @@ struct HomeView: View {
 
     private var railPlaces: [(id: String, title: String, art: String?)] {
         let favorites = favoritePlaces.compactMap { id in Self.places.first { $0.id == id } }
-        return Self.places.filter { $0.id == "saved" } + favorites
+        return Self.places.filter { $0.id == "saved" } + (placeID == "all" ? [("all", "All", nil)] : []) + favorites
             + Self.places.filter { $0.id != "saved" && !favoritePlaces.contains($0.id) }
     }
 
+    private var savedTiles: [PoseTile] {
+        inspiration.items.map { PoseTile(entry: .imported($0)) }
+            + sharing.poses.filter { bookmarks.isLiked($0.id.uuidString) }.map { PoseTile(entry: .shared($0)) }
+            + ReferenceCatalog.everything.filter { bookmarks.isLiked($0.assetName) }.map { PoseTile(entry: .reference($0)) }
+    }
+
     private var wallTiles: [PoseTile] {
-        if isSaved {
-            return inspiration.items.map { PoseTile(entry: .imported($0)) }
-                + sharing.poses.filter { bookmarks.isLiked($0.id.uuidString) }.map { PoseTile(entry: .shared($0)) }
-                + ReferenceCatalog.everything.filter { bookmarks.isLiked($0.assetName) }.map { PoseTile(entry: .reference($0)) }
-        }
+        if isSaved { return savedTiles.filter { $0.isDuo == isDuo } }
+        if placeID == "all" { return ReferenceCatalog.feedItems.filter(\.isDuo).map { PoseTile(entry: .reference($0)) } }
         let tags = Self.places.first(where: { $0.id == placeID }).flatMap { ReferenceCatalog.placeSettings[$0.title] } ?? ["cafe"]
+        if isDuo { return ReferenceCatalog.items.filter { $0.isDuo && tags.contains($0.setting ?? "") }.map { PoseTile(entry: .reference($0)) } }
         let similar = suggested.split(separator: ",").compactMap { ReferenceCatalog.byPin[String($0)] }
             .filter { tags.contains($0.setting ?? "") }
         let featured = similar + (placeID == "cafe" ? Self.cafeAssets : []).filter { asset in !similar.contains { $0.id == asset.id } }
         let featuredIDs = Set(featured.map(\.id))
-        let here = ReferenceCatalog.items.filter { tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
+        let here = ReferenceCatalog.items.filter { !$0.isDuo && tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
         let rest = here.filter(\.isSharp) + here.filter { !$0.isSharp }
         return sharing.poses.filter { $0.place == placeID }.map { PoseTile(entry: .shared($0)) }
             + (featured + rest).map { PoseTile(entry: .reference($0)) }
@@ -683,9 +754,11 @@ struct HomeView: View {
 
     private var poseWall: some View {
         ScrollView {
-            if wallTiles.isEmpty {
+            if wallTiles.isEmpty, !isSaved {
+                emptyPlace
+            } else if wallTiles.isEmpty {
                 VStack(spacing: 9) {
-                    Text("No saved poses yet").font(.poser(22, .semibold))
+                    Text(isDuo ? "No saved duo poses yet" : "No saved poses yet").font(.poser(22, .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text("Tap the bookmark on a pose to save it,\nor add one of your photos.")
                         .font(.poser(17)).foregroundStyle(Color.poserSecondary)
@@ -700,9 +773,10 @@ struct HomeView: View {
             } else {
                 wall(wallTiles, saved: isSaved)
             }
+            if isSaved, offersDuo, !selecting { otherSaved }
         }
         .scrollPosition(id: $poseAnchor, anchor: .top)
-        .id(placeID)
+        .id("\(placeID)\(isDuo)")
         .overlay(alignment: .top) {
             if importBusy, !showingReview {
                 ProgressView("Reading photos…")
@@ -716,23 +790,61 @@ struct HomeView: View {
         }
     }
 
+    /// So nobody thinks the poses they saved for the other side are gone.
+    @ViewBuilder private var otherSaved: some View {
+        let count = savedTiles.count { $0.isDuo != isDuo }
+        if count > 0 {
+            TextAction("\(count) saved \(isDuo ? "solo" : "duo") \(count == 1 ? "pose" : "poses")", wide: true) { show(duo: !isDuo) }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+        }
+    }
+
+    private var emptyPlace: some View {
+        let place = ["cafe": "at a café", "street": "on the street", "grass": "in nature", "water": "by the water"][placeID]
+        return VStack(spacing: 9) {
+            PigeonPair(look: .peck, height: 112).padding(.bottom, 19)
+            Text("No duo poses \(place.map { "\($0) " } ?? "")yet").font(.poser(22, .semibold)).tracking(-0.4)
+                .accessibilityAddTraits(.isHeader)
+            Text(ReferenceCatalog.hasDuo ? "Add a photo of two people,\nor look at the other places." : "Add a photo of two people\nto copy it together.")
+                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+            FilledAction("Add a photo", action: addPhotos).padding(.top, 15)
+            if ReferenceCatalog.hasDuo {
+                TextAction("See all duo poses", wide: true) {
+                    poseAnchor = nil
+                    withAnimation(reduceMotion ? .poserFade : .poserRise) { placeID = "all" }
+                }
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.top, 96)
+        .padding(.bottom, 24)
+    }
+
     private func wall(_ tiles: [PoseTile], saved: Bool = false, top: CGFloat = 65) -> some View {
         let singleColumn = textSize.isAccessibilitySize
-        let step = singleColumn ? 1 : 4
-        let starts = Array(stride(from: 0, to: tiles.count, by: step))
+        let rows = singleColumn ? tiles.indices.map { [$0] } : PoseWall.rows(tiles.map(\.isWide))
+        /// A pair is about as wide as two cards, and this keeps it as tall as one.
+        let wideHeight: CGFloat = 99
         let heights: [CGFloat] = saved ? [226, 262, 230, 194] : [230, 190, 212, 250]
         let gap: CGFloat = saved ? 52 : 67
         return LazyVStack(spacing: gap) {
-            ForEach(starts, id: \.self) { start in
+            ForEach(rows, id: \.self) { row in
                 Group {
-                    if singleColumn {
-                        poseCard(tiles[start], height: 210, saved: saved)
+                    if row.count == 1, tiles[row[0]].isWide {
+                        poseCard(tiles[row[0]], height: wideHeight, saved: saved)
+                    } else if singleColumn {
+                        poseCard(tiles[row[0]], height: 210, saved: saved)
                     } else {
                         HStack(alignment: .top, spacing: 14) {
                             ForEach(0..<2, id: \.self) { column in
                                 VStack(spacing: gap) {
                                     ForEach([column, column + 2], id: \.self) { slot in
-                                        if start + slot < tiles.count { poseCard(tiles[start + slot], height: heights[slot], saved: saved) }
+                                        // Two above a wide one end at the same height.
+                                        let even = row.count == 2 && row != rows.last
+                                        if slot < row.count { poseCard(tiles[row[slot]], height: even ? 212 : heights[slot], saved: saved) }
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -740,8 +852,8 @@ struct HomeView: View {
                         }
                     }
                 }
-                .id(tiles[start].id.uuidString)
-                .onAppear { warm(tiles.dropFirst(start + step).prefix(4)) }
+                .id(tiles[row[0]].id.uuidString)
+                .onAppear { warm(tiles.dropFirst(row[row.count - 1] + 1).prefix(4)) }
             }
         }
         .scrollTargetLayout()
@@ -793,7 +905,7 @@ struct HomeView: View {
                             choosePerson(in: full, from: asset.people)
                             return
                         }
-                        begin(Launch(pose: PoseChoice(id: tile.id, image: full), source: tile.id))
+                        begin(Launch(pose: PoseChoice(id: tile.id, image: full, pair: tile.pair), source: tile.id))
                     } label: {
                         PopoutCard(image: image, asset: asset(tile))
                             .contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
@@ -1002,7 +1114,7 @@ struct HomeView: View {
                     .foregroundStyle(Color.poserSecondary)
                     .matchedGeometryEffect(id: reduceMotion ? "searchIcon-field" : "searchIcon", in: searchMorph, properties: .position)
                     .accessibilityHidden(true)
-                TextField("Search poses", text: $query)
+                TextField(isDuo ? "Search duo poses" : "Search poses", text: $query)
                     .font(.poser(17))
                     .focused($searchFocused)
                     .submitLabel(.search)
@@ -1038,7 +1150,13 @@ struct HomeView: View {
 
     private var searchContent: some View {
         let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let results = browsing ? [] : ReferenceSearch.search(query, imported: inspiration.items, shared: sharing.poses, sharedLabels: sharing.labels)
+        let results = browsing ? [] : ReferenceSearch.search(query, imported: inspiration.items, shared: sharing.poses, sharedLabels: sharing.labels).map { match -> PoseTile in
+            switch match {
+            case .reference(let asset): PoseTile(entry: .reference(asset))
+            case .imported(let item): PoseTile(entry: .imported(item))
+            case .shared(let pose): PoseTile(entry: .shared(pose))
+            }
+        }.filter { $0.isDuo == isDuo }
         return ZStack(alignment: .top) {
             if browsing {
                 ScrollView { searchBrowse }
@@ -1046,7 +1164,7 @@ struct HomeView: View {
             } else if results.isEmpty {
                 ScrollView {
                     VStack(spacing: 8) {
-                        Text("No poses found").font(.poser(22, .semibold))
+                        Text(isDuo ? "No duo poses found" : "No poses found").font(.poser(22, .semibold))
                             .accessibilityAddTraits(.isHeader)
                         Text("Try a place, pose, or mood, like café, sitting, or sunset.").font(.poser(17)).foregroundStyle(Color.poserSecondary)
                     }
@@ -1058,13 +1176,7 @@ struct HomeView: View {
                 ScrollView {
                     // Typing on only fades when the poses really change.
                     ZStack(alignment: .top) {
-                        wall(results.map { match in
-                            switch match {
-                            case .reference(let asset): PoseTile(entry: .reference(asset))
-                            case .imported(let item): PoseTile(entry: .imported(item))
-                            case .shared(let pose): PoseTile(entry: .shared(pose))
-                            }
-                        }, top: 48)
+                        wall(results, top: 48)
                             .id(results.map(\.id))
                             .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
                     }
@@ -1719,11 +1831,11 @@ struct HomeView: View {
 
     private func retainedReference(_ id: String?) -> PoseChoice? {
         guard let id, let uuid = UUID(uuidString: id) else { return nil }
+        let item = (inspiration.items + inspiration.pending).first { $0.id == uuid }
         let image = ReferenceCatalog.asset(id: uuid).flatMap { $0.image ?? $0.preview }
-            ?? (inspiration.items + inspiration.pending).first(where: { $0.id == uuid })
-                .flatMap { inspiration.image(for: $0) }
+            ?? item.flatMap { inspiration.image(for: $0) }
             ?? sharing.pose(uuid).flatMap { sharing.image(for: $0.id) }
-        return image.map { PoseChoice(id: uuid, image: $0) }
+        return image.map { PoseChoice(id: uuid, image: $0, pair: item?.pair) }
     }
 
     private func begin(_ next: Launch) {
@@ -1900,7 +2012,7 @@ struct HomeView: View {
                     let photo = inspection?.photo ?? image
                     Task { _ = await StickerRenderer.sticker(from: photo) }
                     Task {
-                        guard await !hasModel(item.id, photo) else { return }
+                        guard await !hasModel(PoseChoice(id: item.id, image: photo)) else { return }
                         try? inspiration.setNeedsReview(true, for: item)
                     }
                 }
@@ -1924,6 +2036,7 @@ struct HomeView: View {
         if !quick, !imported.isEmpty {
             let ids = Set(imported)
             let added = inspiration.items.filter { ids.contains($0.id) }.count
+            if added > 0 { choseDuo = false }
             notice = added == 0 ? nil : Notice(title: added == 1 ? "1 pose added" : "\(added) poses added",
                                                actionTitle: "Undo") { try inspiration.remove(ids: ids) }
         }
@@ -1979,11 +2092,13 @@ struct HomeView: View {
         }
     }
 
-    private func hasModel(_ id: UUID, _ image: UIImage) async -> Bool {
-        await PoseReadings.read(PoseChoice(id: id, image: image)).value?.shotSpec.body != nil
+    private func hasModel(_ pose: PoseChoice) async -> Bool {
+        let read = await PoseReadings.read(pose).value
+        return read?.shotSpec.body != nil && (!pose.isDuo || read?.partner?.body != nil)
     }
 
-    private func finishPhoto(_ review: Review, person: ImportInspection.Person) async {
+    private func finishPhoto(_ review: Review, people: [ImportInspection.Person]) async {
+        guard let person = people.first else { return }
         guard let original = review.item else {
             afterReview = Launch(pose: PoseChoice(id: review.library[person.id].id, image: review.photo))
             closeReview()
@@ -1993,23 +2108,36 @@ struct HomeView: View {
         importBusy = true
         defer { importBusy = false }
         do {
-            let image = result.image(for: person)
-            var item = original
-            if result.people.count > 1 {
+            let pair = people.count == 2 ? result.pair(of: Set(people.map(\.id))) : nil
+            var image = result.image(for: person), item = original
+            if let pair {
+                let kept = await result.together(people.map(\.id))
+                // Whoever else is in the photo would only get in the way later.
+                let isCrowded = result.people.count > 2 && kept != nil
+                image = isCrowded ? kept?.photo ?? result.photo : result.photo
+                item = try inspiration.add(image, source: .photoLibrary, originalData: inspiration.originalData(for: original),
+                                           needsReview: true, replacing: original, subjectIsolated: isCrowded, pair: pair)
+                if let sticker = kept?.sticker {
+                    let photo = image
+                    await Task.detached(priority: .userInitiated) { ImportedStickers.save(sticker, for: photo) }.value
+                }
+            } else if result.people.count > 1 {
                 item = try inspiration.add(image, source: .photoLibrary, originalData: inspiration.originalData(for: original),
                                            needsReview: true, replacing: original, subjectIsolated: true)
             }
-            let found = await hasModel(item.id, image)
+            let choice = PoseChoice(id: item.id, image: image, pair: pair)
+            let found = await hasModel(choice)
             // Closed while it was being read, so it stays with the photos that need a look.
             guard self.review?.id == review.id else { return }
             guard found else {
                 self.review = Review(item: item, inspect: result, photo: image, quick: review.quick, noModel: true)
                 return
             }
-            guard let saved = try inspiration.setNeedsReview(false, for: item) else { return }
+            guard try inspiration.setNeedsReview(false, for: item) != nil else { return }
+            choseDuo = pair != nil
             Task { _ = await StickerRenderer.sticker(from: image) }
             if review.quick {
-                afterReview = Launch(pose: PoseChoice(id: saved.id, image: image))
+                afterReview = Launch(pose: choice)
                 closeReview()
             } else { openNextReview() }
         } catch { self.error = error.message(or: "This pose couldn’t be saved. Try again.") }
@@ -2037,7 +2165,7 @@ struct HomeView: View {
         Group {
             if let review {
                 PhotoImportScreen(review: review, importBusy: importBusy, replacement: $replacementPhotos,
-                                  onClose: closeReview, onAccept: { person in Task { await finishPhoto(review, person: person) } },
+                                  onClose: closeReview, onAccept: { people in Task { await finishPhoto(review, people: people) } },
                                   onScan: { scanPhoto(review) }, onSkip: {
                     do {
                         if let item = review.item { try inspiration.remove(item) }
@@ -2065,18 +2193,44 @@ struct HomeView: View {
         let importBusy: Bool
         @Binding var replacement: [PhotosPickerItem]
         let onClose: () -> Void
-        let onAccept: (ImportInspection.Person) -> Void
+        let onAccept: ([ImportInspection.Person]) -> Void
         let onScan: () -> Void
         let onSkip: () -> Void
 
-        @State private var selected: Int?
+        /// Who they tapped. Nil until then, so the suggestion shows.
+        @State private var picked: Set<Int>?
+        @State private var together: Sticker?
         @State private var textHeight: CGFloat = 27
         @State private var buttonsHeight: CGFloat = 108
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var people: [ImportInspection.Person] { review.noModel ? [] : review.inspect?.people ?? [] }
-        private var person: ImportInspection.Person? {
-            people.first { $0.id == selected } ?? people.max { $0.box.width * $0.box.height < $1.box.width * $1.box.height }
+        /// A library photo already knows who can be copied together.
+        private var allowsPairs: Bool { review.item != nil && people.count > 1 }
+        private var chosen: [ImportInspection.Person] {
+            let biggest = people.max { $0.box.width * $0.box.height < $1.box.width * $1.box.height }.map { Set([$0.id]) } ?? []
+            let ids = picked ?? (allowsPairs ? review.inspect?.suggested ?? [] : biggest)
+            return people.filter { ids.contains($0.id) }
+        }
+        /// The only one who is picked.
+        private var person: ImportInspection.Person? { chosen.count == 1 ? chosen.first : nil }
+        private var isPair: Bool { chosen.count == 2 }
+        /// Someone whose cutout failed can only be copied together with the other one.
+        private var canSplit: Bool { chosen.allSatisfy { review.inspect?.stickers[$0.id] != nil } }
+
+        private func canJoin(_ id: Int) -> Bool {
+            allowsPairs && chosen.contains { $0.id != id && review.inspect?.pair(of: [$0.id, id]) != nil }
+        }
+
+        private func tap(_ id: Int) {
+            guard !importBusy, people.count > 1 else { return }
+            if chosen.contains(where: { $0.id == id }) {
+                if isPair, canSplit { picked = [id] }
+            } else if let other = chosen.last(where: { review.inspect?.pair(of: [$0.id, id]) != nil }), allowsPairs {
+                picked = [other.id, id]
+            } else {
+                picked = [id]
+            }
         }
 
         var body: some View {
@@ -2131,7 +2285,7 @@ struct HomeView: View {
                     .font(.poser(22, .semibold))
                     .accessibilityAddTraits(.isHeader)
                 // Keeps its line while switching between people, so nothing moves.
-                if let detail = detail ?? (people.contains(where: \.topHalf) ? " " : nil) {
+                if let detail = detail ?? (allowsPairs || people.contains(where: \.topHalf) ? " " : nil) {
                     Text(detail)
                         .font(.poser(17))
                         .foregroundStyle(Color.poserSecondary)
@@ -2143,8 +2297,8 @@ struct HomeView: View {
 
         private var buttons: some View {
             VStack(spacing: 10) {
-                if let person {
-                    BusyAction(title: review.quick ? "Use this pose" : "Save this pose", busy: importBusy, ready: true) { onAccept(person) }
+                if !chosen.isEmpty {
+                    BusyAction(title: review.quick ? "Use this pose" : "Save this pose", busy: importBusy, ready: true) { onAccept(chosen) }
                     if review.item == nil {
                         EmptyView()
                     } else if review.quick {
@@ -2185,7 +2339,8 @@ struct HomeView: View {
             if review.inspect == nil { return "Couldn’t check this photo" }
             if review.noModel { return "Couldn’t make a 3D model" }
             if people.isEmpty { return "Couldn’t spot a pose" }
-            if people.count > 1 { return "Tap the person to copy" }
+            if isPair { return people.count == 2 ? "Got both of them" : "Copying these two" }
+            if people.count > 1 { return allowsPairs && picked != nil ? "Just this one" : "Tap the person to copy" }
             return person?.topHalf == true ? "Only the top half is showing" : "Got the pose"
         }
 
@@ -2195,6 +2350,9 @@ struct HomeView: View {
             }
             if review.noModel { return "This pose is a tricky one. A clearer photo with more of their body should work." }
             if people.isEmpty { return "Poser couldn’t find anyone to copy. Try a photo that shows more of the person." }
+            if isPair, people.count > 2 { return "Tap anyone to change who you copy." }
+            if isPair { return canSplit ? "Tap one to copy just them." : nil }
+            if people.contains(where: { canJoin($0.id) }) { return people.count == 2 ? "Tap the other one to copy both." : "Tap someone else to copy both." }
             if person?.topHalf == true {
                 return people.count > 1 ? "Only their head and arms are showing." : "You can still copy the head and arms."
             }
@@ -2220,9 +2378,9 @@ struct HomeView: View {
                     .accessibilityLabel(review.item == nil ? "Photo" : "Imported photo")
                 if !people.isEmpty { Color.black.opacity(0.5) }
                 ForEach(people) { found in
-                    let chosen = found.id == person?.id
+                    let chosen = chosen.contains { $0.id == found.id }
                     let width = found.box.width * frame.width, height = found.box.height * frame.height
-                    figure(found, chosen: chosen, frame: frame)
+                    figure(found, chosen: chosen && !(isPair && together != nil), frame: frame)
                         .frame(width: width, height: height)
                         .accessibilityHidden(true)
                         // The picture inside can be as big as the whole photo, and VoiceOver would outline all of it.
@@ -2231,11 +2389,27 @@ struct HomeView: View {
                                 .accessibilityElement()
                                 .accessibilityLabel("Person \(found.id + 1)")
                                 .accessibilityAddTraits(people.count == 1 ? [] : chosen ? [.isButton, .isSelected] : .isButton)
-                                .accessibilityAction { selected = found.id }
+                                .accessibilityAction { tap(found.id) }
                         }
                         .position(x: found.box.midX * frame.width, y: found.box.midY * frame.height)
                         .zIndex(chosen ? 1 : 0)
                 }
+                if isPair, let together {
+                    let scale = frame.width / together.source.width, place = together.frame
+                    StickerArt(image: together.image, width: place.width * scale)
+                        .frame(width: place.width * scale, height: place.height * scale)
+                        .stickerShadow()
+                        .position(x: place.midX * scale, y: place.midY * scale)
+                        .transition(.opacity)
+                        .accessibilityHidden(true)
+                        .zIndex(2)
+                }
+            }
+            // Two cutouts next to each other would have a white line where they touch.
+            .task(id: chosen.map(\.id)) {
+                together = nil
+                guard isPair, let made = await review.inspect?.together(chosen.map(\.id))?.sticker, !Task.isCancelled else { return }
+                together = made
             }
             .frame(width: frame.width, height: frame.height)
             .contentShape(Rectangle())
@@ -2243,11 +2417,11 @@ struct HomeView: View {
                 let point = CGPoint(x: place.x / frame.width, y: place.y / frame.height)
                 // Boxes of people who touch overlap, so the tap goes to whoever it is most in the middle of.
                 func miss(_ box: CGRect) -> CGFloat { hypot((point.x - box.midX) / box.width, (point.y - box.midY) / box.height) }
-                guard !importBusy, let near = people.min(by: { miss($0.box) < miss($1.box) }), miss(near.box) < 0.8 else { return }
-                selected = near.id
+                guard let near = people.min(by: { miss($0.box) < miss($1.box) }), miss(near.box) < 0.8 else { return }
+                tap(near.id)
             }
-            .animation(reduceMotion ? .poserFade : .poserSlap, value: person?.id)
-            .sensoryFeedback(.selection, trigger: selected)
+            .animation(reduceMotion ? .poserFade : .poserSlap, value: chosen.map(\.id))
+            .sensoryFeedback(.selection, trigger: picked)
             .offset(x: frame.minX, y: frame.minY)
         }
 

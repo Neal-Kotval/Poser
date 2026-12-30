@@ -27,7 +27,7 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 
 ## Capabilities and Constraints
 
-- Bundled catalog of 208 solo reference photos from Dupe Photos and 69 of our own (`ReferenceCatalog`) with setting and pose tags, local text search, and scene matching.
+- Bundled catalog of 208 solo and 33 duo reference photos from Dupe Photos and 69 of our own (`ReferenceCatalog`) with setting and pose tags, local text search, and scene matching.
 - Photo library import (up to 10 photos with review sheet) into a local inspiration library (`InspirationStore`) with edit/bulk-delete support.
 - Live camera with a 3D pose figure, one short instruction at a time, and arrows for the limb to fix ([how it works](docs/live-coaching.md)). Tips after the shot and an optional finishing tip (iOS 27 with Apple Intelligence) are built but not shown on any screen since the redesign.
 - Must support Dynamic Type, Reduce Motion, Reduce Transparency fallbacks, and 44pt minimum touch targets. The redesign follows the system look, with a light and dark choice in Settings. The camera is always dark.
@@ -42,7 +42,7 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 ## Evidence on Hand
 
 - `DESIGN.md`: how the app looks. `Poser/Design.swift`: tokens and components.
-- `Poser/PinterestLibrary/`: 277 bundled reference photos + `catalog.json`.
+- `Poser/PinterestLibrary/`: 310 bundled reference photos + `catalog.json`.
 - `Poser/HomeView.swift`, `Poser/Camera.swift`, `Poser/ProfileView.swift`: full working SwiftUI implementation.
 - Accounts are optional and use Firebase. Email, password and usernames work; Apple and Google aren't set up yet. No live social backend or real engagement metrics exist.
 

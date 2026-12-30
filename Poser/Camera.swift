@@ -16,13 +16,23 @@ enum PoseReadings {
         if let known = tasks.first(where: { $0.id == pose.id }) { return known.task }
         let task = Task {
             let asset = ReferenceCatalog.asset(id: pose.id)
-            let result = try? await AnalysisService.analyze(asset?.alone ?? pose.image, body: asset?.body)
+            let result = if let pair = pose.pair { await read(pair, alone: asset?.pairAlone, in: pose.image) }
+                else { try? await AnalysisService.analyze(asset?.alone ?? pose.image, body: asset?.body) }
             if result == nil { tasks.removeAll { $0.id == pose.id } }
             return result
         }
         tasks.append((pose.id, task))
         if tasks.count > 24 { tasks.removeFirst() }
         return task
+    }
+
+    /// Each of them with the other one blanked out, so what Vision finds can't be about the wrong person.
+    private static func read(_ pair: [Body3D], alone known: [UIImage]?, in photo: UIImage) async -> PhotoAnalysis? {
+        let alone = if let known { known } else { await ImportInspection.keep([[0], [1]], of: pair, in: photo).map(\.photo) }
+        guard alone.count == 2, var left = try? await AnalysisService.analyze(alone[0], body: pair[0]),
+              let right = try? await AnalysisService.analyze(alone[1], body: pair[1]) else { return nil }
+        left.partner = right.shotSpec.withSubjectBox(right.subjectBox)
+        return left
     }
 
     private static var details: [(id: UUID, task: Task<PhotoDetails?, Never>)] = []
@@ -53,13 +63,15 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private var device: AVCaptureDevice?
     private let motion = CMMotionManager()
     private let targetLock = NSLock()
-    private var target: (id: UUID, box: CGRect)?
+    private var target: (id: UUID, boxes: [CGRect])?
     /// Where someone touched the picture, for the next frame. Guarded by `targetLock`.
     private var tapped: CGPoint?
     private var analyzer = LiveFrameAnalyzer()
     private let closeLooker = CloseLooker()
     private var analyzedTargetID: UUID?
     private var coach: LiveCoach?
+    /// The people in the photo.
+    private var specs: [ShotSpec] = []
     /// Real shoots to replay on a Mac. Only debug builds on a phone keep them.
     #if DEBUG && !targetEnvironment(simulator)
     private let recorder: ShootRecorder? = ShootRecorder()
@@ -143,13 +155,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     @Published var instruction: CoachInstruction = .checkSetup
     /// Where their joints are, while a tip's arrow needs them.
     @Published var live: [PoseJoint: CGPoint] = [:]
-    @Published var guide: Body3D?
+    /// One figure for each person to copy, from left to right.
+    @Published var guides: [Body3D] = []
+    /// Which of two people already match, from left to right. Empty for one person.
+    @Published private(set) var matchedSides: [Bool] = []
     @Published var aspect: CGFloat = 0.75
     @Published var finderSize = CGSize.zero {
         didSet {
             guard let coach, finderSize != oldValue else { return }
             coach.visibleRegion = visibleRegion
-            guide = coach.guideBody
+            guides = coach.guideBodies.compactMap { $0 }
         }
     }
     private var visibleRegion: CGRect { FrameMapping.visibleRegion(frameAspect: aspect, viewSize: finderSize) }
@@ -162,8 +177,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         isReadingPose = false
         instruction = .checkSetup
         live = [:]
-        guide = nil
+        guides = []
+        matchedSides = []
         coach = nil
+        specs = []
         frame = AutoFrame()
         isZoomChosen = false
         pose = analysis?.poseSkeleton
@@ -175,17 +192,21 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
         guard let analysis else { return }
         let spec = analysis.shotSpec.withSubjectBox(analysis.subjectBox)
-        let coach = newCoach(for: spec)
-        guide = coach.guideBody
+        specs = [spec] + (analysis.partner.map { [$0] } ?? [])
+        guard specs.count == 1 || specs.allSatisfy({ $0.body != nil }) else { return }
+        let coach = newCoach()
+        guides = coach.guideBodies.compactMap { $0 }
         guard coach.canJudgePose else { return }
         self.coach = coach
-        instruction = .start(for: spec)
-        targetLock.withLock { target = (UUID(), coach.targetBox ?? LiveSubjectSelector.anywhere) }
+        instruction = specs.count > 1 ? .lineUp : .start(for: spec)
+        matchedSides = specs.count > 1 ? [false, false] : []
+        targetLock.withLock { target = (UUID(), coach.targetBoxes) }
     }
 
     /// Read ahead of time, so only the live frame is left to check once the pose matches.
     @MainActor func readDetails(of pose: PoseChoice) {
-        guard let id = targetLock.withLock({ target?.id }) else { return }
+        // shortcut: what they hold and where they look is only checked for one person, until the coach takes details for each.
+        guard !pose.isDuo, let id = targetLock.withLock({ target?.id }) else { return }
         Task { @MainActor in
             // Opening the camera is busy enough already, unless there is nothing to work out.
             if ReferenceCatalog.asset(id: pose.id).flatMap({ PhotoDetails.bundled[$0.assetName] }) == nil { try? await Task.sleep(for: .seconds(1.5)) }
@@ -238,36 +259,39 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
     }
 
-    private func newCoach(for spec: ShotSpec) -> LiveCoach {
-        let coach = LiveCoach(spec: spec, referencePose: pose, liveAspect: aspect)
+    private func newCoach() -> LiveCoach {
+        let coach = LiveCoach(people: specs, referencePose: pose, liveAspect: aspect)
         coach.visibleRegion = visibleRegion
         coach.details = referenceDetails
         coach.framesItself = true
-        coach.looksAtHands = PhotoDetails.hasModel
+        coach.looksAtHands = specs.count == 1 && PhotoDetails.hasModel
         coach.canEnlarge = !isZoomChosen
         coach.frame = frame
-        recorder?.write(.coach(spec: spec, pose: pose, aspect: aspect))
+        // shortcut: a recording has room for one person, so duo shoots can't be replayed yet.
+        if specs.count == 1 { recorder?.write(.coach(spec: specs[0], pose: pose, aspect: aspect)) }
         return coach
     }
 
     private func loseSubject() {
-        guard let coach, !live.isEmpty || instruction.kind != .findSubject else { return }
+        guard coach != nil, !live.isEmpty || instruction.kind != .findSubject else { return }
         live = [:]
         if followed != nil { follow(Self.center) }
         instruction = .lostSubject
         frame = AutoFrame()
         forgetDetails()
         closeLooker.resetSubject()
-        self.coach = newCoach(for: coach.spec)
+        matchedSides = matchedSides.map { _ in false }
+        self.coach = newCoach()
     }
 
-    private func receive(_ reading: LiveReading) {
+    private func receive(_ readings: [LiveReading]) {
         guard let coach else { return }
         // One missed frame isn't an empty scene. The expiry below notices when they are really gone.
-        guard reading.subjectBox != nil, reading.body != nil || reading.pose != nil else { return }
-        var reading = reading
+        let seen = readings.filter { $0.subjectBox != nil && ($0.body != nil || $0.pose != nil) }
+        guard !seen.isEmpty else { return }
+        var readings = readings
         // Someone who set the brightness by hand knows how the light looks.
-        if followed == nil { reading.light = nil }
+        if followed == nil { for index in readings.indices { readings[index].light = nil } }
         coach.zoom = zoom
         coach.canZoomOut = zoom > minZoom + 0.05
         coach.canZoomIn = zoom < 3
@@ -276,16 +300,21 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let roll = gravity.map { atan2($0.x, -$0.y) * 180 / .pi } ?? 0
         let pitch = gravity.map { asin(max(-1, min(1, $0.z))) * 180 / .pi }
         let now = Date()
-        let next = coach.update(reading: reading, pitchDegrees: pitch, rollDegrees: roll, now: now)
-        if let look = coach.matchedLook { closeLooker.lookAgain(after: look) }
+        let next = coach.update(readings: readings, pitchDegrees: pitch, rollDegrees: roll, now: now)
+        for (person, look) in coach.matchedLooks.enumerated() { if let look { closeLooker.lookAgain(after: look, person: person) } }
         let region = coach.visibleRegion
         if frame != coach.frame { frame = coach.frame }
-        if let ratio = reading.frameAspect, ratio != aspect {
+        if let ratio = seen[0].frameAspect, ratio != aspect {
             aspect = ratio
             coach.visibleRegion = visibleRegion
-            guide = coach.guideBody
+            guides = coach.guideBodies.compactMap { $0 }
         }
-        var shown = next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next
+        let isDuo = specs.count > 1, sides = isDuo ? coach.sides.map(\.isMatched) : []
+        if sides != matchedSides { matchedSides = sides }
+        // Readings follow people around, so who is on which side now goes by where they are.
+        let across = seen.sorted { ($0.body?.middle.x ?? $0.subjectBox!.midX) < ($1.body?.middle.x ?? $1.subjectBox!.midX) }
+        let reading = next.who == .right ? across[across.count - 1] : across[0]
+        var shown = !isDuo && next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next
         subject = reading.subjectBox
         subjectBody = reading.body
         let canCheck = referenceDetails != nil && ![.serious, .critical].contains(ProcessInfo.processInfo.thermalState)
@@ -294,11 +323,11 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             targetLock.withLock { wantsFrame = true }
         }
         if shown.kind == .hold, let detail = detailTips.current() { shown = .detail(detail) }
-        recorder?.write(.frame(.init(time: now, reading: reading, pitch: pitch, roll: roll, zoom: zoom, canZoomOut: coach.canZoomOut,
+        if !isDuo { recorder?.write(.frame(.init(time: now, reading: reading, pitch: pitch, roll: roll, zoom: zoom, canZoomOut: coach.canZoomOut,
                                      canZoomIn: coach.canZoomIn, canBrighten: coach.canBrighten, canEnlarge: coach.canEnlarge,
                                      region: region, details: coach.details, tip: next.shootText, shown: shown.shootText,
-                                     looksAtHands: coach.looksAtHands, handIsEmpty: coach.handIsEmpty)))
-        if shown.correction != nil || shown.kind == .panLeft || shown.kind == .panRight {
+                                     looksAtHands: coach.looksAtHands, handIsEmpty: coach.handIsEmpty))) }
+        if !shown.corrections.isEmpty || shown.kind == .panLeft || shown.kind == .panRight {
             let seen = (reading.body?.visible ?? reading.joints).mapValues(frame.shown)
             var joints = seen
             for (joint, point) in seen {
@@ -311,9 +340,10 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         } else if !live.isEmpty {
             live = [:]
         }
-        if let box = reading.subjectBox {
-            let face = reading.body?.head ?? reading.joints[.nose]
-                ?? CGPoint(x: box.midX, y: box.minY + box.height * (reading.isFaceOnly ? 0.5 : 0.15))
+        // Between two people is the background, so the focus stays on the one on the left.
+        if let box = across[0].subjectBox {
+            let face = across[0].body?.head ?? across[0].joints[.nose]
+                ?? CGPoint(x: box.midX, y: box.minY + box.height * (across[0].isFaceOnly ? 0.5 : 0.15))
             if let followed, hypot(face.x - followed.x, face.y - followed.y) > 0.08, Date().timeIntervalSince(lastFollow) > 0.3 { follow(face) }
         }
         if shown != instruction { instruction = shown }
@@ -329,15 +359,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guard isDemo, coach != nil, let pixels = image.cgImage else { return }
         let orientation = CGImagePropertyOrientation(image.imageOrientation)
         let size = image.size
-        let target = coach?.targetBox ?? LiveSubjectSelector.anywhere
-        let reading = await Task.detached(priority: .userInitiated) {
+        let targets = coach?.targetBoxes ?? [LiveSubjectSelector.anywhere]
+        let readings = await Task.detached(priority: .userInitiated) {
             let handler = VNImageRequestHandler(cgImage: pixels, orientation: orientation)
-            return LiveFrameAnalyzer.reading(using: handler, image: CIImage(cgImage: pixels).oriented(orientation), frameSize: size,
+            return LiveFrameAnalyzer.readings(using: handler, image: CIImage(cgImage: pixels).oriented(orientation), frameSize: size,
                                              focalPixels: LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM),
-                                             subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, target: target)
+                                             subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targets: targets,
+                                              previousBoxes: targets.map { _ in nil }).people
         }.value
         guard !Task.isCancelled, isReady else { return }
-        receive(reading)
+        receive(readings)
     }
 
     @MainActor func start() {
@@ -674,16 +705,16 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             return camera.isVirtualDevice || camera.videoZoomFactor > 1
         }
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer),
-              let read = analyzer.analyze(sampleBuffer, target: current.box, isZoomed: isZoomed) else { return }
+              let read = analyzer.analyze(sampleBuffer, targets: current.boxes, isZoomed: isZoomed) else { return }
         if analyzer.didSwitch { closeLooker.resetSubject() }
-        let reading = closeLooker.refine(read, in: CIImage(cvPixelBuffer: pixels).oriented(.right))
+        let readings = closeLooker.refine(read, in: CIImage(cvPixelBuffer: pixels).oriented(.right))
         #if DEBUG && !targetEnvironment(simulator)
         loadMeter.read()
         #endif
         DispatchQueue.main.async {
             guard self.isReady, self.targetLock.withLock({ self.target?.id }) == current.id,
                   Date().timeIntervalSince(self.lastSwing) >= 0.3 else { return }
-            self.receive(reading)
+            self.receive(readings)
         }
     }
 }
@@ -774,6 +805,7 @@ struct ShootView: View {
     @EnvironmentObject private var sharing: SharingStore
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("poser.autoSave") private var autoSave = false
@@ -781,6 +813,8 @@ struct ShootView: View {
     @StateObject private var camera: CameraModel
 
     @State private var pose: PoseChoice?
+    /// Starts on what is being shot, so "Swap pose" offers more of the same.
+    @State private var isDuo: Bool
     @State private var scene: UIImage?
     @State private var matches: [SceneMatch] = []
     @State private var isScanning = false
@@ -815,6 +849,7 @@ struct ShootView: View {
         _camera = StateObject(wrappedValue: camera ?? CameraModel())
         _introducing = State(initialValue: waiting)
         _pose = State(initialValue: pose)
+        _isDuo = State(initialValue: pose?.isDuo ?? UserDefaults.standard.bool(forKey: SoloDuoSwitch.key))
         _scene = State(initialValue: scanImage)
         _isScanning = State(initialValue: scanImage != nil)
         self.onBrowse = onBrowse
@@ -840,6 +875,8 @@ struct ShootView: View {
     private struct PoseOption: Identifiable {
         let id: UUID
         let title: String
+        let isDuo: Bool
+        var pair: [Body3D]? = nil
         let preview: () -> UIImage?
         let fullImage: () -> UIImage?
     }
@@ -855,6 +892,7 @@ struct ShootView: View {
     /// Leaving now would lose a photo that isn't saved yet.
     private var isBusy: Bool { camera.isCapturing || camera.photosDeveloping > 0 }
     private var matched: Bool { camera.instruction.kind.isMatch }
+    private func isMatched(_ side: Int) -> Bool { camera.matchedSides.indices.contains(side) && camera.matchedSides[side] }
     private var sample: UIImage? { UIImage(named: "InspirationPortrait") }
     private var latestTake: CompletedShot? {
         pile.first { take in shoots.shots.contains { $0.id == take.id } }
@@ -878,7 +916,7 @@ struct ShootView: View {
         .preferredColorScheme(.dark)
         .environment(\.colorScheme, .dark)
         .task(id: pose?.id) {
-            nextPose = swapOptions.dropFirst().first
+            nextPose = swapOptions.first { $0.id != pose?.id }
             let ready = camera.preparation
             camera.preparation = nil
             if let ready, ready.id == pose?.id {
@@ -1017,11 +1055,16 @@ struct ShootView: View {
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
                         }
-                        if pose != nil, !saveFailed, let guide = camera.guide {
-                            PoseFigure(target: guide, live: camera.live, aspect: camera.aspect,
-                                       correction: camera.instruction.correction, framing: camera.instruction.kind)
-                                .opacity(matched ? 0 : 1)
-                                .animation(.easeOut(duration: 0.16), value: matched)
+                        if pose != nil, !saveFailed {
+                            let fixing = camera.instruction.who == .right ? 1 : 0
+                            ForEach(Array(camera.guides.enumerated()), id: \.offset) { side, guide in
+                                let done = matched || isMatched(side)
+                                PoseFigure(target: guide, live: camera.live, aspect: camera.aspect,
+                                           corrections: side == fixing ? camera.instruction.corrections : [],
+                                           framing: side == fixing ? camera.instruction.kind : .hold, isPink: side == 1)
+                                    .opacity(done ? 0 : 1)
+                                    .animation(.easeOut(duration: 0.16), value: done)
+                            }
                                 // The handover draws its own until then.
                                 .opacity(waiting && !reduceMotion ? 0 : 1)
                         }
@@ -1142,6 +1185,9 @@ struct ShootView: View {
                 Text(instruction)
                     .font(.poser(22, .semibold)).tracking(-0.4)
                     .multilineTextAlignment(.center)
+                    // A third line would make the picture smaller for a moment.
+                    .lineLimit(camera.instruction.also.isEmpty || typeSize.isAccessibilitySize ? nil : 2)
+                    .minimumScaleFactor(camera.instruction.also.isEmpty ? 1 : 0.8)
             }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 27)
@@ -1187,7 +1233,9 @@ struct ShootView: View {
         if camera.instruction.kind == .hold, matchedPoseID == pose?.id { return "Saved. Take a few more" }
         if savedBanner { return "Saved in Shots" }
         if showsReading { return "Getting your pose ready" }
-        if introducing, camera.guide != nil, camera.instruction.kind == .findSubject { return "Line \(camera.isMirror ? "yourself" : "them") up with the blue figure" }
+        if introducing, !camera.guides.isEmpty, camera.instruction.kind == .findSubject {
+            return camera.guides.count > 1 ? CoachInstruction.lineUp.shootText : "Line \(camera.isMirror ? "yourself" : "them") up with the blue figure"
+        }
         return camera.isMirror ? camera.instruction.mirrorText : camera.instruction.shootText
     }
 
@@ -1239,13 +1287,24 @@ struct ShootView: View {
                 Circle().fill(.white).padding(11)
                     .scaleEffect(camera.isCapturing && !reduceMotion ? 0.84 : 1)
                     .animation(.poserPress, value: camera.isCapturing)
-                Circle().strokeBorder(matched ? Color.poserBlue : .white, lineWidth: matched ? 6 : 5)
-                if matched {
+                let isDuo = pose?.isDuo == true, isFilled = matched || isDuo && camera.matchedSides.contains(true)
+                if isDuo, isFilled {
+                    ForEach(0..<2) { side in
+                        // Each person has their own half, on the side they stand.
+                        Circle().inset(by: 3).trim(from: 0.01, to: 0.49)
+                            .stroke(!(matched || isMatched(side)) ? .white : side == 0 ? Color.poserBlue : .poserPink, lineWidth: 6)
+                            .rotationEffect(.degrees(side == 0 ? 90 : -90))
+                    }
+                } else {
+                    Circle().strokeBorder(matched ? Color.poserBlue : .white, lineWidth: matched ? 6 : 5)
+                }
+                if isFilled {
                     Circle().stroke(.white, lineWidth: 2.5).padding(-1.25)
                         .transition(reduceMotion ? .opacity : .scale(scale: 1.25).combined(with: .opacity))
                 }
             }
             .animation(.poserSlap, value: matched)
+            .animation(.poserSlap, value: camera.matchedSides)
             .frame(width: 88, height: 88)
         }
         .buttonStyle(.poser(depth: 0.93))
@@ -1303,11 +1362,21 @@ struct ShootView: View {
 
     private var swapSheet: some View {
         VStack(spacing: 14) {
-            Text("Swap pose")
-                .font(.poser(20, .semibold))
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, 34)
+            if offersDuo {
+                soloDuo
+                    .padding(.horizontal, 24)
+                    .padding(.top, 24)
+            } else {
+                Text("Swap pose")
+                    .font(.poser(20, .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 34)
+            }
             ScrollView {
+                if swapOptions.isEmpty {
+                    PigeonPair(look: .peck, height: 112).padding(.top, 70)
+                    message("No duo poses yet", "Add a photo of two people in Poses.").frame(maxWidth: .infinity)
+                }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 28) {
                     ForEach(swapOptions) { option in
                         poseButton(option)
@@ -1325,8 +1394,24 @@ struct ShootView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var offersDuo: Bool { SoloDuoSwitch.isOffered(with: inspiration.items) }
+
+    private var soloDuo: some View {
+        SoloDuoSwitch(isDuo: isDuo, size: 28) { duo in
+            UserDefaults.standard.set(duo, forKey: SoloDuoSwitch.key)
+            withAnimation(.poserFade) { isDuo = duo }
+            nextPose = swapOptions.first { $0.id != pose?.id }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var fitting: [PoseOption] {
+        ReferenceCatalog.withEveryone(matches.map(\.id)).lazy.compactMap(option(for:)).filter { !offersDuo || $0.isDuo == isDuo }.prefix(24).map { $0 }
+    }
+
     private func results(_ image: UIImage, top: CGFloat) -> some View {
-        VStack(spacing: 0) {
+        let fitting = isScanning ? [] : fitting
+        return VStack(spacing: 0) {
             GeometryReader { frame in
                 fill(image, size: frame.size)
                     .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
@@ -1337,21 +1422,23 @@ struct ShootView: View {
             }
             if isScanning {
                 message("Looking around", "Finding poses that fit this place.").frame(minHeight: 144, alignment: .top)
-            } else if matches.isEmpty {
-                PigeonView(.peck, height: 128)
-                    .padding(.top, -74).accessibilityHidden(true)
-                message("Nothing fits this place yet", "Try another angle, or\npick any pose you like.")
+            } else if fitting.isEmpty {
+                if isDuo { PigeonPair(look: .peck, height: 112).padding(.top, -66) }
+                else { PigeonView(.peck, height: 128).padding(.top, -74).accessibilityHidden(true) }
+                if offersDuo, !matches.isEmpty { soloDuo.padding(.horizontal, 20).padding(.top, 14) }
+                message(isDuo ? "No duo poses fit this place yet" : "Nothing fits this place yet", "Try another angle, or\npick any pose you like.")
                     .frame(minHeight: 162, alignment: .top)
                 buttons("Scan again", action: scanAgain)
             } else {
-                Color.clear.frame(height: 358)
+                Color.clear.frame(height: offersDuo ? 418 : 358)
+                    .overlay(alignment: .top) { if offersDuo { soloDuo.padding(.horizontal, 20).padding(.top, 12) } }
             }
         }
         .overlay(alignment: .bottom) {
-            if !isScanning, !matches.isEmpty {
+            if !fitting.isEmpty {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .bottom, spacing: 14) {
-                        ForEach(Array(ReferenceCatalog.withEveryone(matches.map(\.id)).compactMap(option(for:)).enumerated()), id: \.element.id) { index, option in
+                        ForEach(Array(fitting.enumerated()), id: \.element.id) { index, option in
                             photoButton(option)
                                 .offset(y: matchesShown || reduceMotion ? 0 : 380)
                                 .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: matchesShown)
@@ -1434,17 +1521,17 @@ struct ShootView: View {
 
     private func option(for id: UUID) -> PoseOption? {
         if let asset = ReferenceCatalog.asset(id: id) {
-            return PoseOption(id: id, title: asset.pose?.capitalized ?? "Reference pose",
+            return PoseOption(id: id, title: asset.pose?.capitalized ?? "Reference pose", isDuo: asset.isDuo,
                               preview: { asset.preview }, fullImage: { asset.image ?? asset.preview })
         }
         guard let item = inspiration.items.first(where: { $0.id == id }) else { return nil }
-        return PoseOption(id: id, title: item.title, preview: { inspiration.image(for: item) },
+        return PoseOption(id: id, title: item.title, isDuo: item.isDuo, pair: item.pair, preview: { inspiration.image(for: item) },
                           fullImage: { inspiration.poseImage(for: item) })
     }
 
     private var swapOptions: [PoseOption] {
         guard let pose else { return [] }
-        let current = PoseOption(id: pose.id, title: option(for: pose.id)?.title ?? "Current pose",
+        let current = PoseOption(id: pose.id, title: option(for: pose.id)?.title ?? "Current pose", isDuo: pose.isDuo, pair: pose.pair,
                                  preview: { pose.image }, fullImage: { pose.image })
         let catalog = ReferenceCatalog.feedItems
         let place = ReferenceCatalog.asset(id: pose.id)?.setting
@@ -1452,13 +1539,14 @@ struct ShootView: View {
         let saved = catalog.filter { likes.isLiked($0.assetName) }
         let ids = matches.map(\.id) + matching.map(\.id) + inspiration.items.map(\.id) + saved.map(\.id) + catalog.map(\.id)
         var visited: Set<UUID> = [pose.id]
-        return [current] + ReferenceCatalog.withEveryone([pose.id] + ids).compactMap { visited.insert($0).inserted ? option(for: $0) : nil }
+        return ([current] + ReferenceCatalog.withEveryone([pose.id] + ids).compactMap { visited.insert($0).inserted ? option(for: $0) : nil })
+            .filter { !offersDuo || $0.isDuo == isDuo }
     }
 
     private func photoButton(_ option: PoseOption) -> some View {
         Button {
             guard let image = option.fullImage() else { return }
-            select(PoseChoice(id: option.id, image: image))
+            select(PoseChoice(id: option.id, image: image, pair: option.pair))
         } label: {
             if let preview = option.preview() {
                 ReferencePhoto(image: preview, asset: ReferenceCatalog.asset(id: option.id))
@@ -1473,7 +1561,7 @@ struct ShootView: View {
     private func poseButton(_ option: PoseOption) -> some View {
         Button {
             guard let image = option.fullImage() else { return }
-            select(PoseChoice(id: option.id, image: image))
+            select(PoseChoice(id: option.id, image: image, pair: option.pair))
         } label: {
             Group {
                 if let preview = option.preview() {
@@ -1504,6 +1592,7 @@ struct ShootView: View {
         matchedPoseID = nil
         savedBanner = false
         pose = choice
+        isDuo = choice.isDuo
     }
 
     private func close() {
@@ -1549,7 +1638,7 @@ struct ShootView: View {
     private func save(_ take: PendingTake) -> Bool {
         do {
             let shot = try shoots.add(photo: take.image, reference: take.reference.image,
-                                      referenceID: take.reference.id, createdAt: take.date)
+                                      referenceID: take.reference.id, createdAt: take.date, pair: take.reference.pair)
             if reduceMotion {
                 withAnimation(.easeOut(duration: 0.15)) { pile.insert(shot, at: 0) }
             } else {
@@ -1598,7 +1687,7 @@ struct ShootView: View {
             }
             if index % 16 == 15 { await Task.yield() }
         }
-        let result = await ReferenceSearch.sceneMatches(for: image, inspiration: candidates)
+        let result = await ReferenceSearch.sceneMatches(for: image, inspiration: candidates, limit: .max)
         guard !Task.isCancelled else { return }
         matches = result.filter { $0.score >= 0.22 }
         isScanning = false

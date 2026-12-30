@@ -289,7 +289,7 @@ struct StickerBoard<Header: View, Blank: View>: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: bin?.isHolding == true) { _, holding in holding }
         .task(id: store.placed.map(\.id)) {
             for shot in store.placed where images[shot.id] == nil {
-                let cutout = await StickerRenderer.cutout(at: store.photoURL(for: shot))
+                let cutout = await StickerRenderer.cutout(at: store.stickerURL(for: shot))
                 guard !Task.isCancelled else { return }
                 cutouts[shot.id] = cutout
                 withAnimation(.poserFade) { images[shot.id] = cutout?.image ?? store.photoThumbnail(for: shot) }
@@ -753,7 +753,7 @@ struct StickerCard: View {
                 HStack(spacing: 8) {
                     FilledAction("Try this pose") {
                         guard let pose = store.reference(for: shot) else { return failed = true }
-                        onShoot(PoseChoice(id: shot.poseID, image: pose))
+                        onShoot(PoseChoice(id: shot.poseID, image: pose, pair: shot.pair))
                     }
                     .minimumScaleFactor(0.8)
                     ShareStickerCircle(image: image)

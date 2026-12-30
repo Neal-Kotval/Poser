@@ -452,7 +452,7 @@ struct ProfileEditor: View {
             }
             ForEach(shots) { shot in
                 if let thumbnail = store.photoThumbnail(for: shot) {
-                    let url = store.photoURL(for: shot)
+                    let url = store.stickerURL(for: shot)
                     option(.shot(shot.id), "Use sticker from \(shotDay(shot.createdAt))") {
                         AvatarOption(image: thumbnail, tint: tint, selected: choice == .shot(shot.id)) { await StickerRenderer.cutout(at: url)?.image }
                     }
@@ -499,7 +499,7 @@ struct ProfileEditor: View {
             Task {
                 var art: UIImage?
                 if asSticker {
-                    if let shot { art = await StickerRenderer.cutout(at: store.photoURL(for: shot))?.image }
+                    if let shot { art = await StickerRenderer.cutout(at: store.stickerURL(for: shot))?.image }
                     else { art = await StickerRenderer.sticker(from: plain) }
                 }
                 guard request == id else { return }

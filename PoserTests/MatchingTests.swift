@@ -285,9 +285,25 @@ final class MatchingTests: XCTestCase {
         }
     }
 
+    func testBundledPairsAreReady() throws {
+        let pairs = ReferenceCatalog.items.filter(\.isDuo)
+        XCTAssertEqual(pairs.count, BundledPeople.photos.count)
+        XCTAssertTrue(ReferenceCatalog.hasDuo)
+        for (place, settings) in ReferenceCatalog.placeSettings {
+            XCTAssertTrue(pairs.contains { settings.contains($0.setting ?? "") }, "No duo pose for \(place)")
+        }
+        for photo in pairs {
+            let pair = try XCTUnwrap(photo.pair, photo.assetName)
+            XCTAssertLessThan(pair[0].head.x, pair[1].head.x, "left person first in \(photo.assetName)")
+            XCTAssertEqual(photo.pairAlone?.count, 2, photo.assetName)
+            XCTAssertTrue(photo.people.isEmpty, "a pair never asks who to copy")
+        }
+    }
+
     func testEveryoneInASharedPhotoCanBePicked() throws {
-        try XCTSkipIf(BundledPeople.photos.isEmpty, "No bundled photo has two people right now")
-        for name in BundledPeople.photos.keys {
+        let shared = BundledPeople.photos.keys.filter { BundledPeople.pairs[$0] == nil }
+        try XCTSkipIf(shared.isEmpty, "Every bundled photo with two people is a duo pose right now")
+        for name in shared {
             let photo = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == name }), people = photo.people
             XCTAssertGreaterThan(people.count, 1)
             XCTAssertEqual(people.first?.id, photo.id, "the biggest person keeps the photo's own entry, so old saves still work")

@@ -13,6 +13,11 @@ struct CompletedShot: Codable, Identifiable, Equatable {
     var isBest: Bool?
     /// Where its sticker is on the profile. Nil until it is peeled and stuck there.
     var placement: StickerPlacement?
+    /// The two people it copies, from left to right. Nil when it is one person.
+    var pair: [Body3D]?
+    /// Which of the two the sticker is of, or both.
+    var peeled: Int?
+    var isDuo: Bool { pair != nil }
     var poseID: UUID { referenceID ?? id }
 }
 
@@ -150,7 +155,7 @@ final class ShootStore: ObservableObject {
 
     @discardableResult
     func add(photo: UIImage, reference: UIImage, matchScore: Int? = nil,
-             referenceID: UUID? = nil, createdAt: Date = Date()) throws -> CompletedShot {
+             referenceID: UUID? = nil, createdAt: Date = Date(), pair: [Body3D]? = nil) throws -> CompletedShot {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let id = UUID()
         let photoFilename = "\(id.uuidString)-photo.jpg"
@@ -162,7 +167,7 @@ final class ShootStore: ObservableObject {
             try jpeg(reference).write(to: referenceURL, options: .lockedWithPhone)
             let shot = CompletedShot(id: id, createdAt: createdAt, photoFilename: photoFilename,
                                      referenceFilename: referenceFilename, matchScore: matchScore,
-                                     referenceID: referenceID)
+                                     referenceID: referenceID, pair: pair)
             let updated = ([shot] + shots).sorted { $0.createdAt > $1.createdAt }
             try persist(updated)
             keepOriginal(photo, for: shot)
@@ -271,7 +276,8 @@ final class ShootStore: ObservableObject {
         for shot in shots where shot.matchScore == nil && !scoringAttempted.contains(shot.id) {
             scoringAttempted.insert(shot.id)
             guard let photo = photo(for: shot), let reference = ReferenceCatalog.asset(id: shot.poseID)?.alone ?? reference(for: shot),
-                  let score = await Self.matchScore(reference: reference, shot: photo) else { continue }
+                  let score = if let pair = shot.pair { await Self.matchScore(pair: pair, in: reference, shot: photo) }
+                    else { await Self.matchScore(reference: reference, shot: photo) } else { continue }
             try? update(shot.id) { $0.matchScore = score }
         }
     }
@@ -286,6 +292,19 @@ final class ShootStore: ObservableObject {
         }
         return PoseMatcher.compare(reference: target.poseSkeleton, live: live.poseSkeleton)?.score
     }
+
+    /// As good as the one who is further off, because the photo needs both.
+    static func matchScore(pair: [Body3D], in reference: UIImage, shot: UIImage) async -> Int? {
+        guard let found = try? await ImportInspection.inspect(shot, includeStickers: false),
+              let live = found.pair(of: Set(found.people.sorted { $0.size > $1.size }.prefix(2).map(\.id))) else { return nil }
+        let scores = zip(pair, live).compactMap { wanted, body in
+            PoseMatcher.compare(references: [BodyShape(wanted, aspect: reference.size.width / reference.size.height)],
+                                live: BodyShape(body, aspect: found.photo.size.width / found.photo.size.height))?.score
+        }
+        return scores.count == 2 ? scores.min() : nil
+    }
+
+    func peel(_ person: Int?, of shot: CompletedShot) throws { try update(shot.id) { $0.peeled = person } }
 
     private func update(_ shotID: UUID, _ change: (inout CompletedShot) -> Void) throws {
         guard let index = shots.firstIndex(where: { $0.id == shotID }) else { return }
@@ -320,6 +339,12 @@ final class ShootStore: ObservableObject {
     }
 
     func photoURL(for shot: CompletedShot) -> URL { folder.appendingPathComponent(shot.photoFilename) }
+
+    /// The same photo, but for its sticker. `StickerRenderer` reads who it is of from the end.
+    func stickerURL(for shot: CompletedShot) -> URL {
+        let url = photoURL(for: shot)
+        return shot.peeled.flatMap { URL(string: "\(url.absoluteString)#\($0)") } ?? url
+    }
 
     func photo(for shot: CompletedShot) -> UIImage? {
         UIImage(contentsOfFile: photoURL(for: shot).path)

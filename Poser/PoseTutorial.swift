@@ -14,35 +14,23 @@ struct ReferenceStartingSetup {
 
 }
 
-extension LiveCoach {
-    /// The reference body, moved to where the guide is drawn.
-    var guideBody: Body3D? { placed(spec.body) }
-
-    func placed(_ body: Body3D?) -> Body3D? {
-        guard let targetBox, let box = FrameMapping.boundingBox(of: spec.silhouette) ?? spec.subjectBox,
-              box.width > 0, box.height > 0 else { return nil }
-        return body?.moved { point in
-            CGPoint(x: targetBox.minX + (point.x - box.minX) / box.width * targetBox.width,
-                    y: targetBox.minY + (point.y - box.minY) / box.height * targetBox.height)
-        }
-    }
-}
-
 struct PoseFigure: View {
     let target: Body3D
     let live: [PoseJoint: CGPoint]
     let aspect: CGFloat
-    let correction: PoseJoint?
+    let corrections: [PoseJoint]
     let framing: CoachInstruction.Kind
+    /// The one on the right in a duo pose.
+    var isPink = false
     @Environment(\.displayScale) private var displayScale
     @State private var size = CGSize.zero
     @State private var figure: (image: CGImage, frame: CGRect)?
 
     private struct Drawing: Equatable {
-        let target: Body3D, aspect: CGFloat, size: CGSize, focus: PoseBody.Part?
+        let target: Body3D, aspect: CGFloat, size: CGSize, focus: Set<PoseBody.Part>
     }
 
-    private var focus: PoseBody.Part? { correction.flatMap(PoseBody.part) }
+    private var focus: Set<PoseBody.Part> { Set(corrections.compactMap(PoseBody.part)) }
 
     var body: some View {
         ZStack {
@@ -65,9 +53,9 @@ struct PoseFigure: View {
 
     private func draw() async {
         guard size.width > 0, size.height > 0 else { return }
-        let body = target.moved(by: project), focus = focus, size = size, scale = displayScale
+        let body = target.moved(by: project), focus = focus, isPink = isPink, size = size, scale = displayScale
         let drawn = await Task.detached(priority: .userInitiated) {
-            PoseBodyRenderer.shared?.render(PoseBody(body), focus: focus, in: size, scale: scale)
+            PoseBodyRenderer.shared?.render(PoseBody(body), focus: focus, isPink: isPink, in: size, scale: scale)
         }.value
         guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.16)) { figure = drawn }
@@ -101,10 +89,10 @@ struct PoseFigure: View {
                 line([CGPoint(x: x - direction * 22, y: y), end])
                 line([CGPoint(x: end.x - direction * 13, y: y - 12), end, CGPoint(x: end.x - direction * 13, y: y + 12)])
             }
-            for joint in focus?.joints.reversed().prefix(2) ?? [] {
-                guard let start = live[joint].map(project), let end = target.points[joint].map(project) else { continue }
+            for part in focus {
+                let moves = part.joints.reversed().prefix(2).lazy.compactMap { joint in live[joint].flatMap { from in target.points[joint].map { (project(from), project($0)) } } }
+                guard let (start, end) = moves.first(where: { hypot($1.x - $0.x, $1.y - $0.y) > 14 }) else { continue }
                 let distance = hypot(end.x - start.x, end.y - start.y)
-                guard distance > 14 else { continue }
                 let angle = atan2(end.y - start.y, end.x - start.x)
                 func wing(_ offset: CGFloat) -> CGPoint {
                     let reach = min(16, distance * 0.45)
@@ -112,7 +100,6 @@ struct PoseFigure: View {
                 }
                 line([start, end])
                 line([wing(-0.7), end, wing(0.7)])
-                break
             }
         }
     }

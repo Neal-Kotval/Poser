@@ -2591,6 +2591,340 @@
       "credit": "Jessica Mariella",
       "license": "Dupe Photos, used with written permission",
       "holdsDrink": true
+    },
+    {
+      "id": "79a56c5a-b5e5-b2b3-a13d-f30debe82968",
+      "pinID": "dupe-ca50f5f8-b30d-4b64-981c-48900fcf91ad",
+      "title": "Café · Sitting",
+      "setting": "cafe",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=friends+coffee&content=ca50f5f8-b30d-4b64-981c-48900fcf91ad",
+      "credit": "Emma Ripperdan",
+      "license": "Dupe Photos, used with written permission",
+      "holdsDrink": true
+    },
+    {
+      "id": "8cb0a8e7-42f7-cf1e-3bba-3d58d2459964",
+      "pinID": "dupe-fc29246a-91e1-4283-859a-1906cf5f217e",
+      "title": "Café · Sitting",
+      "setting": "cafe",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=couple+at+restaurant&content=fc29246a-91e1-4283-859a-1906cf5f217e",
+      "credit": "S B",
+      "license": "Dupe Photos, used with written permission",
+      "holdsDrink": true
+    },
+    {
+      "id": "e251dc89-6222-a379-83fd-6adcac782a32",
+      "pinID": "dupe-0088afa8-eb91-4397-83ac-62026e0892a3",
+      "title": "Café · Standing",
+      "setting": "cafe",
+      "pose": "standing",
+      "sourceURL": "https://dupephotos.com/results?search=couple+at+restaurant&content=0088afa8-eb91-4397-83ac-62026e0892a3",
+      "credit": "CHLOE CHRISTIANSON",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "a1364760-37f8-a5dc-0340-e37ead01e52a",
+      "pinID": "dupe-8e1547da-fd9d-4cb2-b16c-25f73ae8a15a",
+      "title": "Café · Standing",
+      "setting": "cafe",
+      "pose": "standing",
+      "sourceURL": "https://dupephotos.com/results?search=friends+talking+over+coffee&content=8e1547da-fd9d-4cb2-b16c-25f73ae8a15a",
+      "credit": "Lindsay Rothman",
+      "license": "Dupe Photos, used with written permission",
+      "holdsDrink": true
+    },
+    {
+      "id": "b2bf3c5b-6049-a00e-d71f-8f4c95e38dce",
+      "pinID": "dupe-07c934cf-09f1-4488-97d4-0e85957aab4d",
+      "title": "Café · Sitting",
+      "setting": "cafe",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=couple+in+garden&content=07c934cf-09f1-4488-97d4-0e85957aab4d",
+      "credit": "Kaitlin Marino",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "c37a73ce-ec73-6f83-53b6-b58e88665f9a",
+      "pinID": "dupe-ed293f29-1a5d-4bfc-95a8-5918cbd153e2",
+      "title": "Café · Sitting",
+      "setting": "cafe",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=friends+sitting+at+restaurant&content=ed293f29-1a5d-4bfc-95a8-5918cbd153e2",
+      "credit": "Marina Trindade",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "d4429554-ca44-3d81-6342-966c981681c6",
+      "pinID": "dupe-24f574ab-685f-4f76-bd95-994a2c8b4ec4",
+      "title": "Café · Sitting",
+      "setting": "cafe",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=friends+at+diner&content=24f574ab-685f-4f76-bd95-994a2c8b4ec4",
+      "credit": "Dara Carroll",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "fedf5fff-58e4-a532-dd06-e07cf076159a",
+      "pinID": "dupe-4fc1298a-e514-4286-b0d2-ea73e8b10f69",
+      "title": "Street · Walking",
+      "setting": "street",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+walking+city&content=4fc1298a-e514-4286-b0d2-ea73e8b10f69",
+      "credit": "Lindsay Rothman",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "408e4cf8-4991-8d0e-7621-58c864d3c6b1",
+      "pinID": "dupe-25436806-157c-48c1-abd9-8e9e86fd235d",
+      "title": "Street · Leaning",
+      "setting": "street",
+      "pose": "leaning",
+      "sourceURL": "https://dupephotos.com/results?search=friends+walking+city&content=25436806-157c-48c1-abd9-8e9e86fd235d",
+      "credit": "Jayda Anderson",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "f65dbdbc-75f9-6249-d208-2e2d5c2ed320",
+      "pinID": "dupe-bff6b3e4-1540-4996-b4e8-48ceb13e83a9",
+      "title": "Street · Walking",
+      "setting": "street",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+walking+city&content=bff6b3e4-1540-4996-b4e8-48ceb13e83a9",
+      "credit": "Cameron Murray",
+      "license": "Dupe Photos, used with written permission",
+      "holdsDrink": true
+    },
+    {
+      "id": "528f41ea-b3eb-9e57-1593-b9f3c074763c",
+      "pinID": "dupe-c04f52b0-9aec-41fb-a76f-873096825d66",
+      "title": "Street · Walking",
+      "setting": "street",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+walking+city&content=c04f52b0-9aec-41fb-a76f-873096825d66",
+      "credit": "Ashley Diego",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "3c782aaa-f0e8-1b06-0ba4-a86b70995472",
+      "pinID": "dupe-52d8210f-2419-4140-883d-14931d135662",
+      "title": "Stairs · Sitting",
+      "setting": "stairs",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=two+friends+street&content=52d8210f-2419-4140-883d-14931d135662",
+      "credit": "Emma Ripperdan",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "095d75db-0530-09c3-1e64-bb7156c53b26",
+      "pinID": "dupe-43544647-b854-47ca-9cd7-907557b96426",
+      "title": "Stairs · Sitting",
+      "setting": "stairs",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=friends+sitting+stairs&content=43544647-b854-47ca-9cd7-907557b96426",
+      "credit": "Kontraa Studio",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "4d756a84-b910-ded6-5c41-2abf684abc4e",
+      "pinID": "dupe-ee3c3631-0d2f-4728-9c3d-8ea405639f55",
+      "title": "Wall · Standing",
+      "setting": "wall",
+      "pose": "standing",
+      "sourceURL": "https://dupephotos.com/results?search=friends+wall+pose&content=ee3c3631-0d2f-4728-9c3d-8ea405639f55",
+      "credit": "Shaunna Levy",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "e03b3a87-c420-f4b5-675d-c043c9e17808",
+      "pinID": "dupe-e413591e-9201-4cd6-a807-5fbef576bfb6",
+      "title": "Street · Standing",
+      "setting": "street",
+      "pose": "standing",
+      "sourceURL": "https://dupephotos.com/results?search=friends+wall+pose&content=e413591e-9201-4cd6-a807-5fbef576bfb6",
+      "credit": "Kate Adler",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "86f49a68-e978-48f6-fe91-56fc4178e92b",
+      "pinID": "dupe-bf04cb00-c24e-4593-a8ce-6cfdf5f72e8c",
+      "title": "Park · Walking",
+      "setting": "park",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+walking+together&content=bf04cb00-c24e-4593-a8ce-6cfdf5f72e8c",
+      "credit": "Morgana Parravicini",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "39959bc8-a9d6-7b0d-5e59-2153876911a3",
+      "pinID": "dupe-1b0617f0-5313-4af9-b239-822956589a9b",
+      "title": "Park · Walking",
+      "setting": "park",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+walking+together&content=1b0617f0-5313-4af9-b239-822956589a9b",
+      "credit": "Ashley Diego",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "807dfcaf-4c9d-c525-4f51-4535200b64ba",
+      "pinID": "dupe-92be1e6d-9ebd-4bfb-8e6a-fe2d989d8d76",
+      "title": "Park · Sitting",
+      "setting": "park",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=couple+sitting+steps&content=92be1e6d-9ebd-4bfb-8e6a-fe2d989d8d76",
+      "credit": "Laura Hope",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "fadb70ca-613a-f4b7-d5cf-eafcf5188ec6",
+      "pinID": "dupe-ff6dff90-037c-4038-a557-cbb623417ea0",
+      "title": "Park · Walking",
+      "setting": "park",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=couple+walking+away&content=ff6dff90-037c-4038-a557-cbb623417ea0",
+      "credit": "Emma Plante",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "ac592696-7fd4-fe37-fa7f-b820036f35a4",
+      "pinID": "dupe-190c4f7b-e2bd-49c1-9d93-c4e60fd9562c",
+      "title": "Park · Sitting",
+      "setting": "park",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=couple+picnic&content=190c4f7b-e2bd-49c1-9d93-c4e60fd9562c",
+      "credit": "Briana Spence",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "7e23c211-b8f4-64f3-12a4-88074e293f0d",
+      "pinID": "dupe-a790b26b-a2ce-4c36-b43d-c77cc379b9bd",
+      "title": "Landscape · Walking",
+      "setting": "landscape",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+in+nature&content=a790b26b-a2ce-4c36-b43d-c77cc379b9bd",
+      "credit": "sierra white",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "74fb910e-df81-a7fb-4a3d-68b4b37357de",
+      "pinID": "dupe-6e30c75e-7e75-408f-9740-10e13f30b6eb",
+      "title": "Landscape · Sitting",
+      "setting": "landscape",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=friends+in+nature&content=6e30c75e-7e75-408f-9740-10e13f30b6eb",
+      "credit": "Caitlin Haydon",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "504cfcf6-7302-c2da-34f7-8d9849cd9c67",
+      "pinID": "dupe-88ad29be-e762-47a5-ae43-5a6d5c0ead55",
+      "title": "Landscape · Standing",
+      "setting": "landscape",
+      "pose": "standing",
+      "sourceURL": "https://dupephotos.com/results?search=friends+in+nature&content=88ad29be-e762-47a5-ae43-5a6d5c0ead55",
+      "credit": "Carleigh Ellison",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "f2751ef2-77ae-7f1d-0862-2602e6061593",
+      "pinID": "dupe-3768c3c0-ba4e-4eb9-8e18-5b58ac0c7bd6",
+      "title": "Garden · Walking",
+      "setting": "garden",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+walking+together&content=3768c3c0-ba4e-4eb9-8e18-5b58ac0c7bd6",
+      "credit": "Skylar Pieper",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "7629be6c-5d6f-ef53-78c0-82dd5c163b62",
+      "pinID": "dupe-055c6cd4-2fd0-4a6d-9d04-6c1844496247",
+      "title": "Beach · Sitting",
+      "setting": "beach",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=friends+sitting+stairs&content=055c6cd4-2fd0-4a6d-9d04-6c1844496247",
+      "credit": "Cora Pursley",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "6cd3c921-f6cf-d0ea-43fc-aeaab8cc4198",
+      "pinID": "dupe-a73bfd1e-22f7-475e-bad1-3427f69a70e6",
+      "title": "Beach · Standing",
+      "setting": "beach",
+      "pose": "standing",
+      "sourceURL": "https://dupephotos.com/results?search=two+friends+golden+hour&content=a73bfd1e-22f7-475e-bad1-3427f69a70e6",
+      "credit": "Mary Michael Tane",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "c886abc2-c502-00e7-8bef-f32ffa5e8f8f",
+      "pinID": "dupe-c5b161f0-7878-4b61-8f29-0d212840314a",
+      "title": "Beach · Walking",
+      "setting": "beach",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=two+friends+golden+hour&content=c5b161f0-7878-4b61-8f29-0d212840314a",
+      "credit": "Ashley Diego",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "6fc14ca0-0127-1067-3dbb-ec6d9e7a610c",
+      "pinID": "dupe-50de36da-93a4-4c97-b30a-5fb7e3f8acf8",
+      "title": "Beach · Leaning",
+      "setting": "beach",
+      "pose": "leaning",
+      "sourceURL": "https://dupephotos.com/results?search=two+friends+golden+hour&content=50de36da-93a4-4c97-b30a-5fb7e3f8acf8",
+      "credit": "Kalina Wolf",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "7b34b2b3-f35b-121b-462a-83353b9cd071",
+      "pinID": "dupe-a965edb3-b415-4358-b9aa-ac46f0f6617b",
+      "title": "Beach · Walking",
+      "setting": "beach",
+      "pose": "walking",
+      "sourceURL": "https://dupephotos.com/results?search=friends+beach+sunset&content=a965edb3-b415-4358-b9aa-ac46f0f6617b",
+      "credit": "Riley Luther",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "da57c2da-b988-59ae-51b0-6deeb01b85ef",
+      "pinID": "dupe-62a3a4ae-071e-4e52-81ec-af145d00d706",
+      "title": "Beach · Sitting",
+      "setting": "beach",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=two+friends+beach&content=62a3a4ae-071e-4e52-81ec-af145d00d706",
+      "credit": "Lauren Mayfield",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "86d228fd-6708-ec49-51a9-22ecee6e1222",
+      "pinID": "dupe-06c4ec5a-dbd9-4ce1-b54c-a705b579d65d",
+      "title": "Waterfront · Sitting",
+      "setting": "waterfront",
+      "pose": "sitting",
+      "sourceURL": "https://dupephotos.com/results?search=couple+on+dock&content=06c4ec5a-dbd9-4ce1-b54c-a705b579d65d",
+      "credit": "Lindsay Rothman",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "6780ae19-5ee3-6278-19ce-f3bff2003a97",
+      "pinID": "dupe-d2b142b6-5c58-4564-91da-a0858311f49d",
+      "title": "Waterfront · Leaning",
+      "setting": "waterfront",
+      "pose": "leaning",
+      "sourceURL": "https://dupephotos.com/results?search=friends+on+dock&content=d2b142b6-5c58-4564-91da-a0858311f49d",
+      "credit": "Savannah Jae",
+      "license": "Dupe Photos, used with written permission"
+    },
+    {
+      "id": "1987a666-bd42-cbb5-45ec-5b84bb11a490",
+      "pinID": "dupe-f4154b31-d59f-4d61-8cb6-19e41ad031d0",
+      "title": "Waterfront · Standing",
+      "setting": "waterfront",
+      "pose": "standing",
+      "sourceURL": "https://dupephotos.com/results?search=two+male+friends+ocean&content=f4154b31-d59f-4d61-8cb6-19e41ad031d0",
+      "credit": "Alex Sipos",
+      "license": "Dupe Photos, used with written permission"
     }
   ]
 }

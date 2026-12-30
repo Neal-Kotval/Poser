@@ -606,7 +606,7 @@ struct PeelView: View {
         guard photo == nil, let image = store.photo(for: shot) else { return }
         photo = image
         withAnimation(.easeOut(duration: 0.18)) { shown = true }
-        let made = await stage.load(store.photoURL(for: shot), in: frame, top: top)
+        let made = await stage.load(store.stickerURL(for: shot), in: frame, top: top)
         guard !Task.isCancelled else { return }
         guard let made else {
             withAnimation(.poserFade) { failed = true }

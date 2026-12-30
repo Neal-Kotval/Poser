@@ -6,7 +6,7 @@ What to shoot or pick by hand for Poser's starting library. Updated December 30,
 
 Find photos that look like a friend took them on a good day. One person, doing something, in a place you can name. Someone should see it and think "I could do that right now".
 
-We have 277: 208 from Dupe and 69 of our own. Every place goal is met, and scans work about as well as they did with Pinterest. **We can release without finding more.** The 13 in [What to look for](#what-to-look-for) are nice to have.
+We have 277 solo photos: 208 from Dupe and 69 of our own. Every place goal is met, and scans work about as well as they did with Pinterest. **We can release without finding more.** The 13 in [What to look for](#what-to-look-for) are nice to have. [Duo photos](#duo-photos) are close too, with 7 to go.
 
 ## Every photo needs
 
@@ -166,7 +166,55 @@ We also ran the app's scan on 160 empty places. A pick counts as a fit when its 
 - Big logos, artwork or cartoon characters as the main thing
 - A near copy of one we already have
 
-**Pairs:** duo poses are planned but not built. Keep good ones in a separate folder. They don't count toward these numbers.
+**Two people posing together** go in the [duo set](#duo-photos), not this one.
+
+## Duo photos
+
+For Duo mode, which is still being built. We have 33 from Dupe and want about 10 per place, so **7 to go**. These are separate from the solo counts above.
+
+Same vibe, light and permission rules as solo. What's different is that **the two people should be doing something together**, not standing next to each other.
+
+### Every duo photo needs
+
+- **Exactly two people posing.** Strangers can be small and far behind.
+- **About the same size.** Both close to the camera, not one near and one far away.
+- **Both poses easy to read.** You can tell whose arm is whose. Touching is fine, but skip it if one person hides most of the other.
+- **Both heads in the photo,** with some room on each side.
+- **Taken by someone else.** No selfies or mirror photos, since a third person always holds the phone.
+- **Upright and big enough.** Portrait, at least 1,400 pixels tall. Standing pairs should fill at least a third of the height. Sitting pairs can be shorter if they fill most of the width.
+
+### What to look for
+
+| Place | Have | Still need | Poses to find | Try searching |
+| --- | ---: | ---: | --- | --- |
+| **Café** | 7 | 3 | Across a small table, mid-laugh, with both bodies showing. Two guys with coffee | friends coffee, café date |
+| **Street** | 8 | 2 | Two guys walking. Holding hands at night, with light on both people | friends walking city, couple night street |
+| **Nature** | 9 | 1 | Sitting in golden grass, facing each other | friends field, couple picnic |
+| **Water** | 9 | 1 | Sitting on a dock or bench from behind, shoulders touching | friends dock, couple pier |
+| **Total** | **33** | **7** | | |
+
+**Go for guys first.** Most of the 33 are two women. Only about 4 show two guys.
+
+Across all 40, aim for:
+
+- **About half friends, half couples.** Mix two women, two guys, and a woman and a guy, so it's not all date photos.
+- **About half touching:** an arm around, linked arms, holding hands, leaning in. The rest with a small gap.
+- **About half sitting, half standing or walking.**
+- **Mostly looking at each other or away,** not both at the camera.
+
+### Skip these
+
+- Tight hugs from the front, piggyback rides and lifts, where the bodies blend together
+- Kissing as the main thing
+- Matching outfits, engagement shoots and wedding photos
+- Two people standing straight, smiling at the camera
+- A cropped group photo with someone else's arm still in it
+
+Shooting with two friends is the easiest way to get these. Take each pose 10 or more times, then have them swap sides and do it again.
+
+Use the same private sheet, and get permission from **both** people. To add a pair, run `add_photos.swift` in a scratch copy of the library, then `people.swift` with the photo's name. A photo is a duo pose when `people.json` lists exactly two people for it.
+
+**Look at both skeletons before adding one.** Of the first 40, 3 were left out because the app saw only one person, 1 for a broken cutout, 1 because a long skirt hid that she was sitting, and 2 because they looked like strangers who didn't know about the photo.
 
 ## Where to get them
 
@@ -192,7 +240,7 @@ If any answer is no, skip it.
 1. Would I post this?
 2. Could a friend copy this pose in ten seconds, without special gear?
 3. Can I tell where it is and what every visible arm is doing?
-4. Is it on the [What to look for](#what-to-look-for) list?
+4. Is it on the [What to look for](#what-to-look-for) list, or the [duo one](#what-to-look-for-1)?
 5. Do we have written permission?
 
 Keep a row for each pick in a private sheet:

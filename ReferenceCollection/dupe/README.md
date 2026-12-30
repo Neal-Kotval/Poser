@@ -10,6 +10,8 @@ This collection adds 208 solo references selected with the [photo guide](../../d
 | Nature | 38 |
 | **Total** | **208** |
 
-The set includes 28 poses with a drink and 10 mirror selfies. Creator names and original photo pages are recorded in the catalog. The collection was imported with written permission from Dupe. [Dupe’s license and terms](https://dupephotos.com/license-and-terms)
+It also adds 33 duo poses: 7 café, 8 street, 9 water and 9 nature. The app treats a photo as a duo pose when `people.json` lists exactly two people for it.
 
-The local `.reference-work/dupe/` directory holds the download records, license snapshot, and review sheet. Duo candidates are under `.reference-work/dupe/duo/` and are separate from the bundled solo references.
+The solo set includes 28 poses with a drink and 10 mirror selfies. Creator names and original photo pages are recorded in the catalog. The collection was imported with written permission from Dupe. [Dupe’s license and terms](https://dupephotos.com/license-and-terms)
+
+The local `.reference-work/dupe/` directory holds the download records, license snapshot, and review sheet.

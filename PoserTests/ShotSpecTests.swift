@@ -402,7 +402,7 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(body.joints[.leftWrist]!.z, 0.35)
         XCTAssertNil(Body3D(values: Array(standing.dropLast())))
 
-        let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render(body, focus: .leftArm, in: CGSize(width: 340, height: 420), scale: 2))
+        let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render(body, focus: [.leftArm], in: CGSize(width: 340, height: 420), scale: 2))
         XCTAssertEqual(CGFloat(drawn.image.width), drawn.frame.width * 2, accuracy: 0.01)
         XCTAssertLessThan(drawn.frame.maxY, 420)
     }
@@ -464,7 +464,7 @@ final class ShotSpecTests: XCTestCase {
                                      summary: "", recipe: recipe, light: nil, torsoJoints: [:])
         let camera = CameraModel()
         camera.configure(analysis)
-        XCTAssertNotNil(camera.guide)
+        XCTAssertEqual(camera.guides.count, 1)
         XCTAssertEqual(camera.instruction.kind, .checkSetup, "nothing claims to be coaching")
     }
 
@@ -541,5 +541,55 @@ final class ShotSpecTests: XCTestCase {
             XCTAssertLessThan(miss, 0.02, name)
         }
         #endif
+    }
+}
+
+final class DuoTests: XCTestCase {
+    func testWideTilesGetTheirOwnRow() {
+        XCTAssertEqual(PoseWall.rows([]), [])
+        XCTAssertEqual(PoseWall.rows([false, false, false, false, false]), [[0, 1, 2, 3], [4]])
+        XCTAssertEqual(PoseWall.rows([true, false, false, true]), [[0], [1, 2], [3]])
+        XCTAssertEqual(PoseWall.rows([false, true, false]), [[1], [0, 2]], "a tile without a neighbor waits for one")
+        let mixed = [false, true, true, false, false, false, true, false, false, false]
+        XCTAssertEqual(PoseWall.rows(mixed).flatMap { $0 }.sorted(), Array(mixed.indices))
+    }
+
+    @MainActor func testAPairGetsTwoFigures() throws {
+        let asset = try XCTUnwrap(ReferenceCatalog.items.first(where: \.isDuo))
+        let pair = try XCTUnwrap(asset.pair)
+        XCTAssertLessThan(try XCTUnwrap(pair[0].head).x, try XCTUnwrap(pair[1].head).x)
+        let recipe = ShotRecipe.presets[0]
+        let specs = pair.map { body in
+            var spec = ShotSpec(source: .fallback, subjectBox: body.box(aspect: 0.75))
+            spec.body = body
+            return spec
+        }
+        var analysis = PhotoAnalysis(labels: [], subjectPoint: nil, hasPerson: true, poseSkeleton: nil, faceDistanceMeters: nil,
+                                     subjectBox: specs[0].subjectBox, geometry: ShotGeometryEstimator.fallback(for: recipe), shotSpec: specs[0],
+                                     summary: "", recipe: recipe, light: nil, torsoJoints: [:])
+        analysis.partner = specs[1]
+        let camera = CameraModel()
+        camera.configure(analysis)
+        XCTAssertEqual(camera.guides.count, 2)
+        analysis.partner?.body = nil
+        let blind = CameraModel()
+        blind.configure(analysis)
+        XCTAssertTrue(blind.guides.isEmpty, "coaching only one of two would be wrong")
+    }
+
+    @MainActor func testADuoShotRemembersWhoWasPeeled() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let asset = try XCTUnwrap(ReferenceCatalog.items.first(where: \.isDuo))
+        let photo = try XCTUnwrap(asset.preview)
+        let store = ShootStore(folder: folder)
+        let shot = try store.add(photo: photo, reference: photo, referenceID: asset.id, createdAt: .now, pair: asset.pair)
+        XCTAssertTrue(shot.isDuo)
+        XCTAssertEqual(store.stickerURL(for: shot), store.photoURL(for: shot))
+        try store.peel(1, of: shot)
+        let peeled = try XCTUnwrap(ShootStore(folder: folder).shots.first)
+        XCTAssertEqual(peeled.peeled, 1)
+        XCTAssertEqual(store.stickerURL(for: peeled).fragment, "1")
+        XCTAssertEqual(store.stickerURL(for: peeled).path, store.photoURL(for: peeled).path)
     }
 }

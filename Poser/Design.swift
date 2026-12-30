@@ -5,10 +5,21 @@ import Vision
 struct PoseChoice: Identifiable {
     let id: UUID
     let image: UIImage
+    /// The two people to copy, from left to right. Nil when it is one person.
+    let pair: [Body3D]?
+    var isDuo: Bool { pair != nil }
+
+    init(id: UUID, image: UIImage, pair: [Body3D]? = nil) {
+        self.id = id
+        self.image = image
+        self.pair = pair ?? ReferenceCatalog.asset(id: id)?.pair
+    }
 }
 
 extension Color {
     static let poserBlue = tone(0x2F4DFF, 0x2F4DFF)
+    /// Whoever stands on the right in a duo pose. Too light for text or buttons.
+    static let poserPink = tone(0xFF4F93, 0xFF4F93)
     static let poserInk = tone(0x121213, 0xFFFFFF)
     static let poserSecondary = tone(0x66666B, 0xA3A3A8)
     static let poserPage = tone(0xFFFFFF, 0x121213)
@@ -58,6 +69,47 @@ struct Sticker {
     let image: UIImage
     let frame: CGRect
     let source: CGSize
+}
+
+/// How many people pose. It stands where a title would, and everything that lists poses follows it.
+struct SoloDuoSwitch: View {
+    static let key = "poser.duo"
+    let isDuo: Bool
+    var size: CGFloat = 34
+    let onChange: (Bool) -> Void
+
+    /// Hidden until there is a duo pose to show. Debug builds always have it.
+    static func isOffered(with imports: [InspirationItem]) -> Bool {
+        #if DEBUG
+        true
+        #else
+        ReferenceCatalog.hasDuo || imports.contains(where: \.isDuo)
+        #endif
+    }
+
+    var body: some View {
+        HStack(spacing: size * 0.38) {
+            word("Solo", duo: false)
+            word("Duo", duo: true)
+        }
+        .sensoryFeedback(.selection, trigger: isDuo)
+    }
+
+    private func word(_ title: String, duo: Bool) -> some View {
+        let on = isDuo == duo
+        return Button { if !on { onChange(duo) } } label: {
+            Text(title)
+                .font(.poser(size, .bold))
+                .tracking(-size * 0.02)
+                .lineLimit(1).minimumScaleFactor(0.4)
+                .opacity(on ? 1 : 0.45)
+                .frame(minWidth: 44, minHeight: 46)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.poser)
+        .accessibilityLabel("\(title) poses")
+        .accessibilityAddTraits(on ? [.isSelected, .isHeader] : [])
+    }
 }
 
 struct Icon: View {
@@ -237,6 +289,7 @@ actor StickerRenderer {
         if let task = running[url] { return await task.value }
         let task = Task { () -> Sticker? in
             guard let photo = UIImage(contentsOfFile: url.path) else { return nil }
+            if let side = url.fragment.flatMap(Int.init) { return await one(side, of: photo) }
             return await cutout(photo, preferForeground: true)
         }
         running[url] = task
@@ -245,6 +298,15 @@ actor StickerRenderer {
         let cost = sticker?.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
         shots.setObject(Entry(sticker), forKey: url as NSURL, cost: cost)
         return sticker
+    }
+
+    /// One of the two people in a duo shot, counted from the left.
+    private func one(_ side: Int, of photo: UIImage) async -> Sticker? {
+        await waitForTurn()
+        defer { endTurn() }
+        guard let found = try? await ImportInspection.inspect(photo, includeStickers: true) else { return nil }
+        let pair = found.people.sorted { $0.size > $1.size }.prefix(2).sorted { $0.box.midX < $1.box.midX }
+        return pair.count == 2 ? found.stickers[pair[side].id] : nil
     }
 
     fileprivate func render(_ image: UIImage) async -> Sticker? {
@@ -632,12 +694,15 @@ struct PoserLogo: View {
     let height: CGFloat
     /// Off where another pigeon already stands on the word.
     var pigeon = true
+    var isDuo = false
 
     var body: some View {
         Image("logo").resizable().renderingMode(.template)
             .frame(width: height * 2556 / 730, height: height)
             .overlay(alignment: .topLeading) {
-                if pigeon {
+                if pigeon, isDuo {
+                    PigeonPair(look: .wave, height: height * 1.05).fixedSize().offset(x: height * 0.95, y: height * -0.705)
+                } else if pigeon {
                     Image("pose").resizable().interpolation(.high)
                         .frame(width: height * 0.867, height: height * 1.096)
                         .offset(x: height * 1.37, y: height * -0.751)

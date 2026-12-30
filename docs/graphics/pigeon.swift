@@ -7,7 +7,8 @@ import simd
 import UniformTypeIdentifiers
 typealias V = SIMD3<Float>
 typealias F = (V) -> Float
-let pale = V(0.52,0.66,1.0), blue = V(0.20,0.32,1.0), deep = V(0.09,0.13,0.50), sky = V(0.10,0.68,1.0), ice = V(0.80,0.87,1.0), ink = V(0.05,0.07,0.17), white = V(0.97,0.98,1.0)
+var pale = V(0.52,0.66,1.0), blue = V(0.20,0.32,1.0)
+let deep = V(0.09,0.13,0.50), sky = V(0.10,0.68,1.0), ice = V(0.80,0.87,1.0), ink = V(0.05,0.07,0.17), white = V(0.97,0.98,1.0)
 func s(_ v: V) -> (V) -> V { { _ in v } }
 func smin(_ a: Float, _ b: Float, _ k: Float) -> Float { let h = max(k - abs(a - b), 0) / k; return min(a, b) - h * h * k * 0.25 }
 func ell(_ c: V, _ r: V) -> F { { p in let q = p - c, k0 = simd_length(q / r), k1 = simd_length(q / (r * r)); return k1 < 1e-6 ? -min(r.x, min(r.y, r.z)) : k0 * (k0 - 1) / k1 } }
@@ -47,8 +48,10 @@ func blink(_ s: Float...) -> [(Float, Float)] {
     for b in s { k.append((b, 1)); k.append((b + 0.07, 0.08)); k.append((b + 0.10, 0.08)); k.append((b + 0.20, 1)) }
     return k
 }
+/// The two in a duo pose for the photo, so neither has a camera. The one on the right is pink.
+func dress(_ name: String) { if name.hasPrefix("pink") { (pale, blue) = (V(1.0,0.72,0.84), V(1.0,0.36,0.61)) } else { (pale, blue) = (V(0.52,0.66,1.0), V(0.20,0.32,1.0)) } }
 struct Clip { let base: [String: Float]; let length: Float; let keys: [String: [(Float, Float)]] }
-let clips: [String: Clip] = [
+let solo: [String: Clip] = [
     "land": Clip(base: stand, length: 1.6, keys: [
         "dy": [(0, 1.9), (0.22, 1.25), (0.45, 0.62), (0.62, 0.22), (0.72, 0), (3, 0)], "dx": [(0, -1.1), (0.40, -0.35), (0.72, 0)], "roll": [(0, 16), (0.45, 7), (0.72, 0), (0.86, -3), (1.02, 1), (1.15, 0)],
         "w1": [(0, 120), (0.10, 225), (0.20, 100), (0.30, 225), (0.40, 100), (0.50, 220), (0.60, 100), (0.72, 135), (0.92, 210), (1.05, 202)],
@@ -85,6 +88,13 @@ let clips: [String: Clip] = [
         "arc": [(0.06, -1), (0.07, 0)], "eye": [(0.06, 0.08), (0.22, 1.12), (0.4, 1), (0.7, 1), (0.77, 0.08), (0.8, 0.08), (0.9, 1)],
         "sit": [(0.02, 1), (0.26, 0)], "w1": [(0, 202), (0.20, 172), (0.40, 206), (0.55, 202)], "w2": [(0, 202), (0.20, 172), (0.40, 206), (0.55, 202)]])
 ]
+let proud: [String: Float] = ["bare": 1, "tilt": 20, "hx": 0.16, "hy": 0.37, "nod": 10, "arc": 1, "w1": 118, "w2": 104, "px": -0.02, "py": -0.03]
+let duo: [String: Clip] = [
+    "land": Clip(base: stand.merging(["bare": 1]) { $1 }, length: 1.25, keys: solo["land"]!.keys),
+    "cheer": Clip(base: stand.merging(proud) { $1 }, length: 1.6, keys: [
+        "w1": [(0, 118), (0.4, 126), (0.8, 118), (1.6, 118)], "nod": [(0, 10), (0.4, 14), (0.8, 10), (1.6, 10)], "sy": [(0, 1), (0.4, 1.025), (0.8, 1), (1.2, 1.015), (1.6, 1)]])
+]
+let clips = ["blue", "pink"].reduce(into: solo) { all, color in for (name, clip) in duo { all["\(color)-\(name)"] = clip } }
 
 func build(_ g: (String) -> Float) -> [Part] {
     var parts: [Part] = []
@@ -218,6 +228,13 @@ if mode == "stills" {
         let c = clips[clip]!, t = name == "back" ? 1 : rest[clip] ?? 0, f = sticker(draw(build { value(c, $0, t) }, value(c, "view", t))) { value(c, $0, t) }
         save(picture(f).cropping(to: bounds([f]))!, name)
     }
+    let looks = ["": stand.merging(["bare": 1, "tilt": 16, "hx": 0.17, "nod": 6]) { $1 }, "-wing": stand.merging(proud) { $1 }, "-wave": pose.merging(["bare": 1]) { $1 },
+                 "-peck": pecking.merging(["bare": 1, "tilt": -14, "hx": 0.50, "hy": -0.26, "nod": -52, "w1": 176, "w2": 176, "px": 0.06]) { $1 }]
+    for color in ["blue", "pink"] { for (name, g) in looks {
+        dress(color)
+        let f = sticker(draw(build { g[$0]! }, g["view"]!)) { g[$0]! }
+        save(picture(f).cropping(to: bounds([f]))!, color + name)
+    } }
     exit(0)
 }
 if mode == "icon" {
@@ -241,9 +258,13 @@ if mode == "icon" {
     exit(0)
 }
 
-struct Entry: Encodable { let box: [Double]; let frames: [Int]; let moves: [[Double]]? }
+struct Entry: Codable { let box: [Double]; let frames: [Int]; let moves: [[Double]]? }
 var book: [String: Entry] = [:]
-for (name, c) in clips.sorted(by: { $0.key < $1.key }) {
+// Draws only the clips named after the folder, if any are, and keeps the others in pigeon.json.
+let wanted = A.dropFirst(3)
+if !wanted.isEmpty, let old = try? Data(contentsOf: out.appending(path: "pigeon.json")) { book = try! JSONDecoder().decode([String: Entry].self, from: old) }
+for (name, c) in clips.sorted(by: { $0.key < $1.key }) where wanted.isEmpty || wanted.contains(name) {
+    dress(name)
     func value(_ k: String, _ t: Float) -> Float { c.keys[k].map { track($0, t) } ?? c.base[k]! }
     func frame(_ t: Float) -> [UInt8] { sticker(draw(build { value($0, t) }, value("view", t))) { value($0, t) } }
     let times = (0..<Int((c.length * fps).rounded())).map { Float($0) / fps }
