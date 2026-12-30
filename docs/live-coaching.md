@@ -6,7 +6,7 @@ How the camera decides what to say, what was measured, and what to do next. Last
 
 Branch `nathanbai50/live-guidance`, worktree folder `rainbowfish`. `Poser.xcodeproj/project.pbxproj` has a local signing change there that should stay out of commits.
 
-The latest changes have only run on a Mac and in the simulator. The build on Nathan's phone is from before the big model's reading followed turns, so install a new one first.
+Nathan did the first shoot where someone followed the tips on the evening of December 29, 2026, with `42db7ef`. It reached "take the shot" in 21 s and [showed two bugs](#the-first-shoot-that-followed-the-tips), fixed since. After it, a friend suggested grouping tips, so [one tip can now ask for two things](#two-things-in-one-tip). No shoot with any of that yet.
 
 Next, in order:
 
@@ -58,7 +58,27 @@ The big body model isn't in git. In a new worktree, copy `BodyFeatures.mlmodelc`
 
 Nobody in view and a phone tilted over 12° always come first. Light always comes last. If no 3D body can be read, framing uses the outline and the pose uses Vision's joints (`compare(reference:live:)`).
 
-`CoachInstruction.shootText` is the line people see. The screen draws arrows only for left, right, and the limb to fix.
+`CoachInstruction.shootText` is the line people see. The screen draws arrows only for left, right, and the limbs to fix.
+
+### Two things in one tip
+
+"Ask them to bring their left hand to their hip and look down a little." In real shoots, 46% of the time a pose tip was up, something else about the body was off too. So the most urgent tip can bring one more along (`LiveCoach.paired`, `CoachInstruction.also`):
+
+- Only things the person in the photo does, never one for them and one for whoever holds the phone.
+- One of the two has to be easy to picture: a turn, or a goal such as a hand on the hip. "Bring their left leg in and bend their right arm" is too much at once. The same move on both sides becomes "lower both arms".
+- At most 80 letters, which fits on two lines. A third line would shrink the picture.
+- A line on screen can lose its finished half, but never grows. Letting it grow made tips change more often and saved no time.
+- The second half gets its own 8 seconds before the coach gives up on it, once the first is done.
+
+375 simulated shoots with the big model, where the person can see the figure:
+
+| | One thing | Two, done together | Two, the second 1.5 s later |
+| --- | --- | --- | --- |
+| Reaches "take the shot" | 94% | 95% | 94% |
+| Time to get there, median and slowest tenth | 13 s, 26 s | 12 s, 21 s | 13 s, 24 s |
+| Tips that come back within 4 s, each shoot | 1.21 | 0.75 | 0.99 |
+
+The photos were equally accurate. Whether people find two things at once easier can only be seen in a real shoot.
 
 ## The camera frames itself
 
@@ -179,7 +199,7 @@ On 76 library photos on a Mac, false tips on a retake of the same photo fell fro
 - **Stick with a tip.** It stays until the problem is at 60% of its limit, or 80% with the big model, which is steadier. Only something 1.6 times as urgent can interrupt, and not in the first 1.5 seconds, because someone has to read the tip and say it. It goes away half a second early, because people keep moving.
 - **Give up when it isn't helping.** After 8 seconds without progress a tip steps aside until things get worse or it is fixed once. "Step back" becomes "zoom out" if there is room, after 4 seconds instead of 8 when the size is over about 36% off.
 - **Light tips take turns.** "Ask them to face the light" shows for 6 seconds. If the face is still dark, "Tap their face, then drag up to brighten" shows for 6 more, unless someone already changed the brightness.
-- **Size comes from the torso.** An outline changes with the pose and gets cut off at the edges.
+- **Size comes from the torso, up to the photo's height.** An outline changes with the pose and gets cut off at the edges. But when the photo shows feet, nobody has to get bigger once their head and feet are as far apart as in the photo (`LiveCoach.spot(of:)`). Otherwise someone with longer legs loses their feet.
 - **The guide follows the viewfinder's real shape.** `CameraModel.finderSize` sets `LiveCoach.visibleRegion`.
 - **Leaning isn't camera height.** Someone leaning toward the camera looks a lot like a higher camera. A higher camera tips their legs too, so the legs decide first. If they don't settle it, the phone's own tilt (motion sensor) has to show the same difference before the coach asks for a new height.
 - **Moving the phone is one tip.** "Lower the phone and tilt it up a little" keeps them where they are in the frame. If moving the phone also fixes where they are, the tilt is left out and the "aim up" or "aim down" tip waits.
@@ -230,7 +250,7 @@ The body model measures tipping against the camera, not the line to the person: 
 | Clearly different pose called fine | 11% | 6% |
 | Doing what a limb tip says helps | | 84% |
 
-`Tools/ShotCoachEvaluation/run.sh 80` adds known problems to photos (about 35 s). First tips that fit, before and now: unchanged 74 and 76 of 80, tiny crop 70 and 75, slightly darker 73 and 75, passerby 48 and 51 of 56, too close 70 and 78, bottom cut off 68 and 78, much darker 69 and 74, much brighter 60 and 58. The two sideways checks now also accept "step back", because that crop brings the person a third closer, so they can't be compared with older runs (69 and 68 of 74).
+`Tools/ShotCoachEvaluation/run.sh 80` adds known problems to photos (about 35 s). First tips that fit, before and now: unchanged 74 and 76 of 80, tiny crop 70 and 75, slightly darker 73 and 75, passerby 48 and 51 of 56, too close 70 and 75, bottom cut off 68 and 72, much darker 69 and 72, much brighter 60 and 60. The two sideways checks now also accept "step back", because that crop brings the person a third closer, so they can't be compared with older runs (69 and 68 of 74).
 
 ## Record a real shoot
 
@@ -295,6 +315,15 @@ Someone who only hears the tips gets there in 41% of shoots (28% before). The sm
 
 On the real recordings, tips under a second went from 23 to 18 of 125, and none of the wrong poses matched on more frames than before.
 
+### The first shoot that followed the tips
+
+December 29, 2026, iPhone 18 Pro, 22 s, heat 0, looks about 0.3 s after a first one of 0.9 s. Turning stopped in time. Two things were wrong:
+
+- **A bad first look stayed for almost 3 seconds.** It was read while the phone was still coming up, and had the person twice as big and facing sideways. `CloseLooker` throws out looks that don't fit the small model's body, but measured the gap against the bigger body, where it looks small. `HeldBody.agree` now measures both ways. Of 212 recorded looks, 3 more are thrown out, all about twice too big. Those are at 0.38 or more, and every other look that was kept is at 0.18 or less.
+- **"Move the phone closer" cut off the feet.** The person already filled the frame like the photo from head to foot, but had a shorter torso. Among 3,000 pairs of people standing in library photos, 11% got that tip when they were as tall as in the photo, and none do now. At 65% of the height, 96% get it before and after.
+
+"Look down a little" was up for 5 s, but the coach noticed within about a second of the person doing it.
+
 ### Is it too picky
 
 It looked like it: 40% of photos of "the same pose" got a tip. But that counted every pair with a score of 85 or more, and a fifth of those really have a limb over 25° off. Counting only pairs where the exact bodies need no tip gives the 10% above. Raising the limit to 30° took limb tips on retakes from 1.0% to 0.8%, and let through half of the poses that are really 25 to 35° off, up from 12%. By eye, about half of those clearly look different.
@@ -330,13 +359,14 @@ The wait costs time at the start and adds an extra message. Check that tradeoff 
 
 ## Not tested yet
 
-- The big model only when needed, on a phone: how warm it gets, whether tips feel slower, and whether people stop turning in time.
+- Tips that ask for two things: whether people do both, and whether two lines are quick enough to read.
+- The big model only when needed, on a phone for longer than a minute: how warm it gets. One short shoot stayed cool, and turning stopped in time.
 - Hand placement and hidden hands on a phone, only on frames from a screen recording.
 - The closer look at a hand and the looking away check on a phone, only on a Mac with frames and recordings from the phone.
 - How long the photo itself takes on a phone since the print stopped waiting for it. The recorder saves it.
 - Portraits, touching someone to follow them and cut-off feet on a phone. All were checked on a Mac with edited photos and in the simulator.
 - Self-framing on a phone: whether the glide feels steady in the hand, and whether tapping to focus still lands on the right spot while the picture is moved.
-- A full shoot where the pose ends up right. The recorded ones so far were short or in a wrong pose on purpose. Battery use is unknown.
+- A long shoot with several poses. Only two short ones ended in the right pose so far. Battery use is unknown.
 - Whether brightening by hand really saves a dark face, and whether people understand that tip.
 - The motion sensor against real leaning and real phone heights, and at 0.5x and 2x.
 - The detail at the end: whether it slows the camera down, and whether the tip comes in time.

@@ -518,6 +518,45 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertTrue(LiveReading(frameAspect: 0.75, subjectBox: box).isSomeoneElse(than: reading(body)))
     }
 
+    func testTwoThingsToDoAreOneTip() throws {
+        func limb(_ text: String, _ joint: PoseJoint) -> CoachInstruction { var tip = CoachInstruction.adjustPose(text); tip.correction = joint; return tip }
+        func text(_ first: CoachInstruction, _ second: CoachInstruction) -> String? {
+            var tip = first
+            tip.also = [second]
+            return first.canJoin(second) ? tip.shootText : nil
+        }
+        let lower = limb("Lower your left arm", .leftWrist), hip = CoachInstruction.place(.hip, hand: .rightWrist, both: false, inPocket: false)
+        XCTAssertEqual(text(lower, limb("Lower your right arm", .rightWrist)), "Ask them to lower both arms")
+        XCTAssertEqual(text(lower, hip), "Ask them to lower their left arm and bring their right hand to their hip")
+        XCTAssertEqual(text(.subjectTurn(degrees: 30), hip), "Ask them to turn a little to their right and bring their right hand to their hip")
+        XCTAssertEqual(text(hip, .subjectTurn(degrees: 30)), text(.subjectTurn(degrees: 30), hip), "turning comes first")
+        XCTAssertEqual(text(limb("Bring your left arm forward", .leftWrist), hip), "Ask them to bring their left arm forward and their right hand to their hip")
+        XCTAssertNil(text(lower, limb("Bend your right leg", .rightAnkle)), "hard to do both at once")
+        XCTAssertNil(text(.panLeft, hip), "that is for the person with the phone")
+        XCTAssertNil(text(hip, hip))
+        var tip = lower
+        tip.also = [hip]
+        XCTAssertEqual(tip.corrections, [.leftWrist, .rightWrist])
+        XCTAssertEqual(tip.mirrorText, "Lower your right arm and bring your left hand to your hip")
+    }
+
+    func testAPairedTipOnlyGetsShorter() throws {
+        let target = try person(), start = Date()
+        let raisedArm = try person(leftElbow: SIMD3(0.45, 0.5, 0), leftWrist: SIMD3(0.7, 0.55, 0))
+        let turnedToo = try person(turned: 40, leftElbow: SIMD3(0.45, 0.5, 0), leftWrist: SIMD3(0.7, 0.55, 0))
+        func texts(_ bodies: Body3D...) -> [String] {
+            let coach = bodyCoach(toward: target)
+            return bodies.enumerated().map { index, body in
+                var tip = CoachInstruction.checkSetup
+                for step in 0..<15 { tip = coach.update(reading: reading(body), pitchDegrees: nil, rollDegrees: 0, now: start + Double(index) * 1.5 + Double(step) / 10) }
+                return tip.shootText
+            }
+        }
+        let arm = "relax their left arm by their side"
+        XCTAssertEqual(texts(turnedToo, turnedToo, raisedArm, target), ["Ask them to face you and \(arm)", "Ask them to face you and \(arm)", "Ask them to \(arm)", CoachInstruction.hold.shootText])
+        XCTAssertEqual(texts(raisedArm, turnedToo), ["Ask them to \(arm)", "Ask them to \(arm)"], "nobody should have to read a line twice")
+    }
+
     func testASecondLookMustActuallyAgree() throws {
         let target = try person(), turned = try person(turned: 50)
         let coach = bodyCoach(toward: target)
@@ -536,6 +575,14 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(update(target, nil, waiting: true), .checking)
         XCTAssertEqual(update(target, 5), .checking)
         XCTAssertEqual(update(target, 6), .hold)
+    }
+
+    func testAReadingTwiceAsBigIsThrownOut() throws {
+        let small = try person()
+        func big(_ scale: CGFloat) -> Body3D { small.moved { CGPoint(x: 0.5 + ($0.x - 0.5) * scale, y: 0.2 + ($0.y - 0.2) * scale) } }
+        XCTAssertTrue(HeldBody.agree(big(1.1), small, aspect: 0.75))
+        XCTAssertFalse(HeldBody.agree(big(2.3), small, aspect: 0.75))
+        XCTAssertFalse(HeldBody.agree(small, big(2.3), aspect: 0.75))
     }
 
     func testTheBigModelsReadingFollowsAClearTurn() throws {
@@ -702,6 +749,20 @@ final class LiveCoachTests: XCTestCase {
         // Everything else is where it belongs.
         let longLegs = reference.moved { CGPoint(x: $0.x, y: $0.y > 0.7 ? $0.y + 0.09 : $0.y) }
         XCTAssertNotEqual(tip(wholeBodyCoach(toward: reference), seconds: 3, reading(longLegs)).kind, .hold)
+    }
+
+    func testLongLegsAreNotAskedToComeCloser() throws {
+        let reference = try person()
+        // As tall as in the photo, but with a shorter torso.
+        func live(legs: CGFloat) -> Body3D {
+            let small = reference.moved { CGPoint(x: 0.5 + ($0.x - 0.5) * 0.8, y: 0.5 + ($0.y - 0.5) * 0.8) }
+            return small.moved { CGPoint(x: $0.x, y: $0.y > 0.5 ? 0.5 + ($0.y - 0.5) * legs : $0.y) }
+        }
+        XCTAssertEqual(firstTip(from: live(legs: 1), toward: reference).kind, .stepCloser)
+        XCTAssertNotEqual(firstTip(from: live(legs: 1.5), toward: reference).kind, .stepCloser)
+        // A photo without feet says nothing about how tall they should be.
+        let cropped = reference.moved { CGPoint(x: $0.x, y: $0.y + 0.2) }
+        XCTAssertEqual(firstTip(from: live(legs: 1.5).moved { CGPoint(x: $0.x, y: $0.y + 0.2) }, toward: cropped).kind, .stepCloser)
     }
 
     func testLegsBehindSomethingAreNotAMatch() throws {

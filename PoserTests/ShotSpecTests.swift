@@ -402,7 +402,7 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(body.joints[.leftWrist]!.z, 0.35)
         XCTAssertNil(Body3D(values: Array(standing.dropLast())))
 
-        let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render(body, focus: .leftArm, in: CGSize(width: 340, height: 420), scale: 2))
+        let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render(body, focus: [.leftArm], in: CGSize(width: 340, height: 420), scale: 2))
         XCTAssertEqual(CGFloat(drawn.image.width), drawn.frame.width * 2, accuracy: 0.01)
         XCTAssertLessThan(drawn.frame.maxY, 420)
     }

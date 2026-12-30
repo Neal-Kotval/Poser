@@ -536,8 +536,9 @@ final class PoseBodyRenderer: @unchecked Sendable {
 
     private struct Uniforms {
         var origin: SIMD2<Float>, size: SIMD2<UInt32>
-        var pixelsPerMeter: Float, front: Float, back: Float, focus: Float
-        var count: UInt32
+        var pixelsPerMeter: Float, front: Float, back: Float
+        /// One bit for each part.
+        var focus: UInt32, count: UInt32
     }
 
     private let queue: MTLCommandQueue
@@ -555,12 +556,12 @@ final class PoseBodyRenderer: @unchecked Sendable {
     static func warmUp() {
         Task.detached(priority: .utility) {
             guard let body = Body3D(values: (0..<Body3D.valueCount).map { Double($0 % 7) }) else { return }
-            _ = shared?.render(PoseBody(body), focus: nil, in: CGSize(width: 32, height: 32), scale: 1)
+            _ = shared?.render(PoseBody(body), focus: [], in: CGSize(width: 32, height: 32), scale: 1)
         }
     }
 
     /// The image and where it goes, both in the coordinates the body was built from.
-    func render(_ body: PoseBody, focus: PoseBody.Part?, in size: CGSize, scale: CGFloat) -> (image: CGImage, frame: CGRect)? {
+    func render(_ body: PoseBody, focus: Set<PoseBody.Part>, in size: CGSize, scale: CGFloat) -> (image: CGImage, frame: CGRect)? {
         let meters = CGFloat(body.pointsPerMeter)
         let bounds = body.tubes.reduce(CGRect.null) { box, tube in
             [tube.a, tube.b].reduce(box) {
@@ -578,7 +579,7 @@ final class PoseBodyRenderer: @unchecked Sendable {
         let depths = body.tubes.flatMap { [$0.a.z + $0.radius, $0.b.z + $0.radius, $0.a.z - $0.radius, $0.b.z - $0.radius] }
         var uniforms = Uniforms(origin: SIMD2(Float(area.minX), Float(area.minY)), size: SIMD2(UInt32(width), UInt32(height)),
                                 pixelsPerMeter: Float(pixels), front: depths.max()! + 0.03, back: depths.min()! - 0.03,
-                                focus: focus?.rawValue ?? -1, count: UInt32(body.tubes.count))
+                                focus: focus.reduce(0) { $0 | 1 << UInt32($1.rawValue) }, count: UInt32(body.tubes.count))
         guard let output = queue.device.makeBuffer(length: width * height * 4, options: .storageModeShared),
               let input = queue.device.makeBuffer(bytes: tubes, length: tubes.count * MemoryLayout<SIMD4<Float>>.stride),
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
@@ -606,7 +607,7 @@ final class PoseBodyRenderer: @unchecked Sendable {
     using namespace metal;
 
     struct Tube { float4 a; float4 b; }; // a.w is the radius, b.w the part, plus a half where it melts into the torso
-    struct Uniforms { float2 origin; uint2 size; float pixels; float front; float back; float focus; uint count; };
+    struct Uniforms { float2 origin; uint2 size; float pixels; float front; float back; uint focus; uint count; };
 
     float capsule(float3 p, float3 a, float3 b, float r) {
         float3 ba = b - a, pa = p - a;
@@ -655,7 +656,7 @@ final class PoseBodyRenderer: @unchecked Sendable {
         }
         if (!hit && near >= edge) return;
 
-        bool fixing = u.focus >= 0;
+        bool fixing = u.focus != 0;
         float3 tint = fixing ? float3(1.15, 1.15, 1.2) : float3(0.28, 0.42, 1.25);
         float base = fixing ? 0.3 : 0.62;
         float3 color = tint;
@@ -672,7 +673,7 @@ final class PoseBodyRenderer: @unchecked Sendable {
                 float mine = 9, others = 9;
                 for (uint i = 0; i < u.count; i++) {
                     float d = capsule(p, tubes[i].a.xyz, tubes[i].b.xyz, tubes[i].a.w);
-                    if (floor(tubes[i].b.w) == u.focus) mine = min(mine, d); else others = min(others, d);
+                    if ((u.focus >> uint(tubes[i].b.w)) & 1) mine = min(mine, d); else others = min(others, d);
                 }
                 float heat = saturate((others - mine) / 0.03 + 0.5);
                 tint = mix(tint, float3(0.12, 0.78, 1.25), heat);

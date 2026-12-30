@@ -298,7 +298,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
                                      canZoomIn: coach.canZoomIn, canBrighten: coach.canBrighten, canEnlarge: coach.canEnlarge,
                                      region: region, details: coach.details, tip: next.shootText, shown: shown.shootText,
                                      looksAtHands: coach.looksAtHands, handIsEmpty: coach.handIsEmpty)))
-        if shown.correction != nil || shown.kind == .panLeft || shown.kind == .panRight {
+        if !shown.corrections.isEmpty || shown.kind == .panLeft || shown.kind == .panRight {
             let seen = (reading.body?.visible ?? reading.joints).mapValues(frame.shown)
             var joints = seen
             for (joint, point) in seen {
@@ -774,6 +774,7 @@ struct ShootView: View {
     @EnvironmentObject private var sharing: SharingStore
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("poser.autoSave") private var autoSave = false
@@ -1019,7 +1020,7 @@ struct ShootView: View {
                         }
                         if pose != nil, !saveFailed, let guide = camera.guide {
                             PoseFigure(target: guide, live: camera.live, aspect: camera.aspect,
-                                       correction: camera.instruction.correction, framing: camera.instruction.kind)
+                                       corrections: camera.instruction.corrections, framing: camera.instruction.kind)
                                 .opacity(matched ? 0 : 1)
                                 .animation(.easeOut(duration: 0.16), value: matched)
                                 // The handover draws its own until then.
@@ -1142,6 +1143,9 @@ struct ShootView: View {
                 Text(instruction)
                     .font(.poser(22, .semibold)).tracking(-0.4)
                     .multilineTextAlignment(.center)
+                    // A third line would make the picture smaller for a moment.
+                    .lineLimit(camera.instruction.also.isEmpty || typeSize.isAccessibilitySize ? nil : 2)
+                    .minimumScaleFactor(camera.instruction.also.isEmpty ? 1 : 0.8)
             }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 27)

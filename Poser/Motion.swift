@@ -585,7 +585,7 @@ private struct LeftBehind: View {
         ZStack {
             if let guide = camera.guide, camera.finderSize != .zero {
                 let start = start
-                PoseFigure(target: guide, live: [:], aspect: camera.aspect, correction: nil, framing: .hold)
+                PoseFigure(target: guide, live: [:], aspect: camera.aspect, corrections: [], framing: .hold)
                     .frame(width: camera.finderSize.width, height: camera.finderSize.height)
                     .scaleEffect(shown ? 1 : start.scale, anchor: .topLeading)
                     .offset(shown ? .zero : start.offset)
