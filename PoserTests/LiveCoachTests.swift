@@ -782,6 +782,112 @@ final class LiveCoachTests: XCTestCase {
         return coach
     }
 
+    /// Someone next to someone else, `x` from the middle. `ears` is where the head points, in degrees toward the right of the picture.
+    private func one(at x: Double, turned: Double = 0, armUp: Bool = false, scale: Double = 0.3, ears: Double? = nil) throws -> Body3D {
+        var body = try person(turned: turned, leftWrist: armUp ? SIMD3(0.27, 0.8, 0) : SIMD3(0.27, 0, 0), scale: scale)
+        if let ears {
+            let toLeftEar = SIMD3(cos(ears * .pi / 180), 0, -sin(ears * .pi / 180)) * 0.15
+            body = try XCTUnwrap(Body3D(values: body.libraryValues.prefix(40) + [toLeftEar.x, toLeftEar.y, toLeftEar.z]))
+        }
+        return body.moved { CGPoint(x: $0.x + x, y: $0.y) }
+    }
+
+    private func duoCoach(_ bodies: [Body3D]) -> LiveCoach {
+        LiveCoach(people: bodies.map { body in
+            var spec = ShotSpec(source: .fallback, subjectBox: body.box(aspect: 0.75), imageAspect: 0.75)
+            spec.body = body
+            return spec
+        }, switchAfter: 1)
+    }
+
+    /// The tip after both hold still for `seconds`. `close` is whether the big model looks at them.
+    @discardableResult
+    private func tip(_ coach: LiveCoach, _ bodies: [Body3D?], from start: Double = 0, seconds: Double = 0.5, close: Bool = true) -> CoachInstruction {
+        var tip = CoachInstruction.checkSetup
+        for step in 0...Int(seconds * 10) {
+            let now = start + Double(step) / 10, readings = bodies.map { body in
+                body.map { LiveReading(frameAspect: 0.75, subjectBox: $0.box(aspect: 0.75), body: $0, closeBody: close ? $0 : nil, closeLook: close ? Int(now * 10) : nil) } ?? LiveReading(frameAspect: 0.75)
+            }
+            tip = coach.update(readings: readings, pitchDegrees: nil, rollDegrees: 0, now: Date(timeIntervalSince1970: now))
+        }
+        return tip
+    }
+
+    func testTwoPeopleOnlyMatchTogether() throws {
+        let left = try one(at: -0.17, armUp: true), right = try one(at: 0.17)
+        // From left to right, whatever order the photo's people come in.
+        let coach = duoCoach([right, left])
+        XCTAssertEqual(tip(coach, [left, right]).kind, .hold)
+        XCTAssertEqual(coach.sides.map(\.isMatched), [true, true])
+
+        let raise = tip(coach, [try one(at: -0.17), right], from: 1)
+        XCTAssertEqual(raise.who, .left)
+        XCTAssertTrue(raise.shootText.hasPrefix("Ask the one on the left to ") && raise.shootText.contains(" this "), raise.shootText)
+        XCTAssertFalse(raise.shootText.contains("their left"), "left and right only say who")
+        XCTAssertEqual(coach.sides.map(\.isMatched), [false, true])
+    }
+
+    func testTwoPeopleNeedTheBigModelForAPose() throws {
+        let left = try one(at: -0.17), right = try one(at: 0.17), coach = duoCoach([left, right])
+        XCTAssertEqual(tip(coach, [left, right], seconds: 5, close: false).kind, .checkSetup)
+        XCTAssertEqual(tip(coach, [try one(at: -0.17, armUp: true), right], from: 6, close: false).kind, .checkSetup)
+        XCTAssertEqual(coach.sides.map(\.isMatched), [false, false])
+        XCTAssertEqual(tip(coach, [try one(at: -0.3), try one(at: 0.3)], from: 7, close: false).shootText, "Ask them to stand closer together")
+    }
+
+    func testThePhoneComesBeforeTheSpaceAndTheSpaceBeforeThePose() throws {
+        let photo = [try one(at: -0.17), try one(at: 0.17)]
+        func first(_ left: Double, _ right: Double, scales: (Double, Double) = (0.3, 0.3)) throws -> CoachInstruction {
+            tip(duoCoach(photo), [try one(at: left, armUp: true, scale: scales.0), try one(at: right, scale: scales.1)])
+        }
+        let aside = try first(-0.15, 0.4)
+        XCTAssertEqual(aside.kind, .panRight)
+        XCTAssertEqual(aside.who, .phone)
+        XCTAssertEqual(try first(-0.29, 0.29).shootText, "Ask them to stand closer together")
+        XCTAssertEqual(try first(-0.09, 0.09).shootText, "Ask them to leave more space between them")
+        XCTAssertEqual(try first(-0.17, 0.17, scales: (0.34, 0.27)).shootText, "Ask the one on the left to step back")
+        XCTAssertEqual(try first(-0.17, 0.17).who, .left)
+    }
+
+    func testOnePersonIsDoneBeforeTheOther() throws {
+        let left = try one(at: -0.17), right = try one(at: 0.17), coach = duoCoach([left, right])
+        let first = tip(coach, [try one(at: -0.17, turned: 50), try one(at: 0.17, armUp: true)])
+        let other: CoachInstruction.Audience = first.who == .left ? .right : .left
+        // Even once the other one is much further off.
+        let worse = first.who == .left ? [try one(at: -0.17, turned: 40), try one(at: 0.17, turned: 80, armUp: true)] : [try one(at: -0.17, turned: 100), try one(at: 0.17, armUp: true)]
+        XCTAssertEqual(tip(coach, worse, from: 1, seconds: 2).who, first.who)
+        let done = first.who == .left ? [left, worse[1]] : [worse[0], right]
+        XCTAssertEqual(tip(coach, done, from: 4, seconds: 2).who, other)
+    }
+
+    func testTheSameForBothIsOneTip() throws {
+        let faceUs = tip(duoCoach([try one(at: -0.17), try one(at: 0.17)]), [try one(at: -0.17, turned: 80), try one(at: 0.17, turned: 80)])
+        XCTAssertEqual(faceUs.who, .both)
+        XCTAssertEqual(faceUs.shootText, "Ask them to face you")
+        let looking = duoCoach([try one(at: -0.17, ears: 80), try one(at: 0.17, ears: -80)])
+        XCTAssertEqual(tip(looking, [try one(at: -0.17, ears: 0), try one(at: 0.17, ears: 0)]).shootText, "Ask them to look at each other")
+        XCTAssertEqual(tip(looking, [try one(at: -0.17, ears: 80), try one(at: 0.17, ears: 0)], from: 1, seconds: 2).shootText, "Ask the one on the right to look at the other person")
+    }
+
+    func testSomeoneMissingIsWaitedForAndThenAskedFor() throws {
+        let left = try one(at: -0.17), right = try one(at: 0.17), coach = duoCoach([left, right])
+        XCTAssertEqual(tip(coach, [nil, nil]).shootText, "Line them up with the two figures")
+        XCTAssertEqual(tip(coach, [left, right], from: 1).kind, .hold)
+        XCTAssertEqual(tip(coach, [left, nil], from: 1.6, seconds: 1).kind, .hold, "a missed frame isn't someone leaving")
+        XCTAssertEqual(tip(coach, [left, nil], from: 2.7, seconds: 1).shootText, "Get them both in the frame")
+        XCTAssertEqual(coach.sides.map(\.isMissing), [false, true])
+    }
+
+    func testPeopleWhoTradePlacesTradePoses() throws {
+        let coach = duoCoach([try one(at: -0.17, armUp: true), try one(at: 0.17)])
+        XCTAssertEqual(tip(coach, [try one(at: -0.17, armUp: true), try one(at: 0.17)]).kind, .hold)
+        // The readings keep following the same people.
+        let traded = tip(coach, [try one(at: 0.17, armUp: true), try one(at: -0.17)], from: 1, seconds: 1)
+        XCTAssertNotEqual(traded.kind, .hold)
+        XCTAssertNotNil(traded.correction)
+        XCTAssertEqual(tip(coach, [try one(at: 0.17), try one(at: -0.17, armUp: true)], from: 3, seconds: 1).kind, .hold)
+    }
+
     func testFeetThatTheFrameCutsOffAreNotAMatch() throws {
         let reference = try person().moved { CGPoint(x: $0.x, y: $0.y + 0.06) }
         XCTAssertEqual(tip(wholeBodyCoach(toward: reference), seconds: 3, reading(reference)).kind, .hold)

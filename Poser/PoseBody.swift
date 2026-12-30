@@ -102,6 +102,12 @@ struct Body3D: Codable, Equatable {
         return copy
     }
 
+    /// Of the torso.
+    var middle: CGPoint {
+        let corners = [PoseJoint.leftShoulder, .rightShoulder, .leftHip, .rightHip].compactMap { points[$0] }
+        return CGPoint(x: corners.map(\.x).reduce(0, +) / CGFloat(corners.count), y: corners.map(\.y).reduce(0, +) / CGFloat(corners.count))
+    }
+
     /// Around the joints and head, with room for the rest of the head, hands and feet.
     func box(aspect: CGFloat) -> CGRect {
         let room = pointsPerMeter * 0.12

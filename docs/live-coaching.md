@@ -25,7 +25,7 @@ Where things are:
 | Finding and following the person | `LiveFrameAnalyzer` |
 | Comparing two bodies | `PoseMatcher`, `BodyShape` in `PoseBody.swift` |
 | What one person has to change | `PersonCoach` in `LiveCoach.swift` |
-| Where they are in the picture, and what the phone or camera does about it | `FramingCoach` in `LiveCoach.swift` |
+| Where they are in the picture, what the phone or camera does about it, and the space between two people | `FramingCoach` in `LiveCoach.swift` |
 | Choosing the tip, and every limit | `TipPicker`, `CoachTolerances`. `LiveCoach` runs all three |
 | What someone holds, smile and gaze | `PhotoDetails` in `ShotCoach.swift` |
 | Recording and replaying a shoot | `ShootRecorder` in `LiveCoach.swift`, `LoadMeter` in `Camera.swift` |
@@ -121,7 +121,7 @@ What is left is mostly the couple itself: when one dancer hides the other it can
 
 ### Two people
 
-Built on December 30, 2026 for duo poses. The app still asks for one person, so nothing uses it yet. `LiveFrameAnalyzer.analyze` takes the place of each person in the photo and gives back one reading for each, in that order. One person is the same code with one place.
+Built on December 30, 2026 for duo poses. The camera still asks for one person, so nothing uses it or [the coaching](#coaching-two-people) yet. `LiveFrameAnalyzer.analyze` takes the place of each person in the photo and gives back one reading for each, in that order. One person is the same code with one place.
 
 - **Who is who:** two people are compared with the photo by how they stand next to each other, wherever the phone points. Someone less than about half as big as they should be next to the other one is in the background.
 - **A missing person's place stays empty** instead of going to a stranger. When Vision misses someone, nobody further than about 13% of the frame away can take their place for a second. Touching someone brings them back into the pair.
@@ -134,6 +134,41 @@ Checked on a Mac with two public dance videos (couples who hold each other, trad
 Two people can still trade places in the tracker when one hides the other and frames are dropped. The held reading is then the other person's for up to 5 seconds. A match always needs a fresh look, so it can't end in a wrong "take the shot".
 
 Not checked: a phone, speed and heat with two people, and a blurry or dark stage, where it often loses them. The check is `~/Datasets/poser-shoots/scripts/two-people/run.sh`.
+
+### Coaching two people
+
+Also built on December 30, 2026. One person and two go through the same code: `LiveCoach(people:)` has a `PersonCoach` for each and one `FramingCoach` for everyone. What both are off by together is up to the phone, and what is left is up to them.
+
+Tips come in this order, and urgency only decides within a step:
+
+| Step | Tips | Limit |
+| --- | --- | --- |
+| Phone | The same framing, height and level tips as for one person, from the average of both | The same |
+| Space | "Ask them to stand closer together", "Ask them to leave more space between them" | 25 cm, or 20% of the space in the photo |
+| Depth | "Ask the one on the left to step back". If that doesn't help, the other one steps closer | One looks 20% bigger than they should next to the other |
+| Both | Whatever both have to do alike, such as "Ask them to look at each other" | The same |
+| One of them | One person until they are done, then the other | The same |
+
+- **Left and right go by place on the screen**, never by who someone is. If they trade places they trade poses too, so there is no tip to swap.
+- **Only one left or right in a tip.** "Ask the one on the left to raise this arm" points at the arm on the screen. Turns say "toward the other person" or "toward you".
+- **Each side matches by itself** (`LiveCoach.sides`), for the two halves of the shutter ring. "Take the shot" needs both at the same moment. Someone who already matched gets 20% more room, so a wobble doesn't empty their half.
+- **Without the big model** only the phone and space steps are used, and it never says "take the shot": the small model mixes up the limbs of people who touch.
+- `CoachInstruction.who` says whom a tip is for. Someone missing for 1.5 s gives "Get them both in the frame".
+
+The limits come from reading 55 pairs twice: the space was off by about 3 cm, and by up to 20 cm for 9 out of 10. How much bigger one looks was off by 3 to 4%, and by up to 17%.
+
+Made-up shoots on a Mac, from the poses of 58 real photos of two people:
+
+| | Together | The same people one at a time |
+| --- | --- | --- |
+| Reaches "take the shot" | 96% | 98% |
+| Time, median and 9 out of 10 | 24 s, 38 s | 14 s, 24 s |
+| Taken although something was clearly off | 8.5% | 4.5% |
+| Shows it while they stand exactly right | 96% of the time | 99% |
+
+Two people who each make it 98% of the time would both make it 96% of the time, so doing it together costs nothing extra. The people in it slow down after turning too far. When they never do, it is 76% and 84%. It goes back to the first person 0.7 times a shoot on average. The check is `~/Datasets/poser-shoots/scripts/duo-simulator/run.sh`.
+
+Not checked: real people and a phone. Smile, gaze and held objects (`PhotoDetails`) are only looked at for one person, and in a mirror "the one on the left" is what the screen shows.
 
 ## Portraits
 
