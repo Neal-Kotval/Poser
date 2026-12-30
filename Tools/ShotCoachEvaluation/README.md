@@ -14,5 +14,11 @@ each library photo with a retake of itself and with the four closest poses, and 
 bodies in `bodies.json`. The older matcher that only uses Vision's joints is shown next to it. Results are in
 [Live coaching](../../docs/live-coaching.md#measured).
 
+In pairs mode, "following a limb tip helps" means the exact body gets closer to the photo after the move the tip asks for.
+Head yaw is measured separately on retakes and on pairs where body yaw is within tolerance but head yaw differs by more than twice the head limit. The counts use only readable angles. The library and live estimates come from the same model family.
+
+Run `Tools/ShotCoachEvaluation/run.sh replay <recording or folder>` to play recorded shoots through the current
+coach and see where its tips changed. [How to record one](../../docs/live-coaching.md#record-a-real-shoot).
+
 Edited copies are easier than real shoots. Phone tilt and roll, movement between frames, and face
 shadow are not covered, so a good score does not show that guidance helps on location.

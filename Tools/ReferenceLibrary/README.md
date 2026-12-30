@@ -130,3 +130,9 @@ The figure in the camera is drawn from `Poser/PinterestLibrary/bodies.json`, mad
 ## Photos with more than one person
 
 The app asks who to copy when a photo has more than one person. `people.swift` finds those library photos and gives each person their own cutout and pose in `people.json`. Run it last, after `stickers.swift` and `bodies.py`: once to list the photos, then again with the names that really have two people, because it sometimes sees one person twice. Every name has to be passed each time. Setup steps are at the top of the script.
+
+## Photo details
+
+`Tools/ReferenceLibrary/details.sh` has Apple's on-device model note each person's smile, gaze, hands and a held phone or cup in `details.json`, for the live coach. It needs macOS 27 with Apple Intelligence and takes about 15 minutes. Run it again after adding photos: ones already in the file are skipped, and ones the model refuses are tried again.
+
+It runs the same `PhotoDetails.read` as an imported photo on the phone, so the file is only a cache. Don't edit it by hand.

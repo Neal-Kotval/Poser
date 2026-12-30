@@ -23,7 +23,7 @@ final class LiveCoachTests: XCTestCase {
             context.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
         }
         let portrait = UIImage(cgImage: try XCTUnwrap(landscape.cgImage), scale: 1, orientation: .right)
-        let capture = CameraModel.crop(portrait, aspect: 0.5)
+        let capture = CameraModel.crop(portrait, to: CGRect(x: 0.125, y: 0, width: 0.75, height: 1))
         XCTAssertEqual(capture.size, CGSize(width: 60, height: 120))
         XCTAssertEqual(capture.imageOrientation, .up)
     }
@@ -43,6 +43,10 @@ final class LiveCoachTests: XCTestCase {
         let correction = coach.update(reading: live, pitchDegrees: 0, rollDegrees: 0)
         XCTAssertEqual(correction.correction, .leftWrist)
         XCTAssertEqual(correction.shootText, "Ask them to lower their left arm")
+        live.body = try person()
+        let mixed = LiveCoach(spec: target, referencePose: pose)
+        XCTAssertEqual(mixed.update(reading: live, pitchDegrees: 0, rollDegrees: 0).correction, .leftWrist,
+                       "A 3D live body must not silence a 2D reference")
     }
 
     func testGuideSnapsToCenterAndKeepsItsScale() {
@@ -153,15 +157,32 @@ final class LiveCoachTests: XCTestCase {
     func testLiveSubjectSelectionUsesReferencePositionInsteadOfFirstDetection() {
         let left = CGRect(x: 0.05, y: 0.15, width: 0.24, height: 0.65)
         let right = CGRect(x: 0.65, y: 0.15, width: 0.24, height: 0.65)
-        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], targetX: 0.77, previousBox: nil), 1)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], target: CGRect(x: 0.65, y: 0.1, width: 0.24, height: 0.7), previousBox: nil), 1)
+    }
+
+    func testSomeoneFarAwayInTheMiddleIsNotTheSubject() {
+        let subject = CGRect(x: 0.62, y: 0.12, width: 0.28, height: 0.8), passerby = CGRect(x: 0.47, y: 0.4, width: 0.06, height: 0.15)
+        let target = CGRect(x: 0.36, y: 0.1, width: 0.28, height: 0.82)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [passerby, subject], target: target, previousBox: nil), 1)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [passerby, subject], target: LiveSubjectSelector.anywhere, previousBox: nil), 1)
+    }
+
+    func testTouchingSomeoneFollowsThem() {
+        let left = CGRect(x: 0.1, y: 0.15, width: 0.24, height: 0.65), right = CGRect(x: 0.6, y: 0.15, width: 0.24, height: 0.65)
+        func choice(_ tapped: CGPoint) -> Int? {
+            LiveSubjectSelector.select(boxes: [left, right], target: left, previousBox: left, tapped: tapped)
+        }
+        XCTAssertEqual(choice(CGPoint(x: 0.7, y: 0.3)), 1)
+        XCTAssertEqual(choice(CGPoint(x: 0.7, y: 0.11)), 1, "hair is above the joints")
+        XCTAssertEqual(choice(CGPoint(x: 0.47, y: 0.05)), 0, "nobody there, so nothing changes")
     }
 
     func testLiveSubjectSelectionStaysWithTrackedPerson() {
         let left = CGRect(x: 0.25, y: 0.15, width: 0.24, height: 0.65)
         let right = CGRect(x: 0.55, y: 0.15, width: 0.24, height: 0.65)
-        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], targetX: 0.5,
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: [left, right], target: LiveSubjectSelector.anywhere,
                                                    previousBox: CGRect(x: 0.57, y: 0.15, width: 0.24, height: 0.65)), 1)
-        XCTAssertNil(LiveSubjectSelector.select(boxes: [], targetX: 0.5, previousBox: nil))
+        XCTAssertNil(LiveSubjectSelector.select(boxes: [], target: LiveSubjectSelector.anywhere, previousBox: nil))
     }
 
     private func reading(distance: Double = 2.0, box: CGRect? = CGRect(x: 0.35, y: 0.1, width: 0.3, height: 0.8)) -> LiveReading {
@@ -188,24 +209,27 @@ final class LiveCoachTests: XCTestCase {
     }
 
     /// Someone standing in the middle of a 3:4 frame, in meters around the hips with Z toward the camera.
-    /// `turned` is to their right and `above` is how much higher the camera is, both in degrees.
-    private func person(turned: Double = 0, above: Double = 0, leftWrist: SIMD3<Double> = SIMD3(0.27, 0, 0), scale: Double = 0.45) throws -> Body3D {
+    /// `leaning` tips only the upper body toward the camera. `turned` is to their right and `above` is how much higher the camera is, both in degrees.
+    private func person(turned: Double = 0, above: Double = 0, leaning: Double = 0, leftElbow: SIMD3<Double> = SIMD3(0.25, 0.25, 0),
+                        leftWrist: SIMD3<Double> = SIMD3(0.27, 0, 0), rightKnee: SIMD3<Double> = SIMD3(-0.1, -0.42, 0),
+                        scale: Double = 0.45) throws -> Body3D {
         let joints: [SIMD3<Double>] = [
-            SIMD3(0.18, 0.5, 0), SIMD3(-0.18, 0.5, 0), SIMD3(0.25, 0.25, 0), SIMD3(-0.25, 0.25, 0), leftWrist, SIMD3(-0.27, 0, 0),
-            SIMD3(0.1, 0, 0), SIMD3(-0.1, 0, 0), SIMD3(0.1, -0.42, 0), SIMD3(-0.1, -0.42, 0), SIMD3(0.1, -0.85, 0), SIMD3(-0.1, -0.85, 0),
+            SIMD3(0.18, 0.5, 0), SIMD3(-0.18, 0.5, 0), leftElbow, SIMD3(-0.25, 0.25, 0), leftWrist, SIMD3(-0.27, 0, 0),
+            SIMD3(0.1, 0, 0), SIMD3(-0.1, 0, 0), SIMD3(0.1, -0.42, 0), rightKnee, SIMD3(0.1, -0.85, 0), SIMD3(-0.1, -0.85, 0),
             SIMD3(0, 0.7, 0)
         ]
         let turn = simd_quatd(angle: -turned * .pi / 180, axis: SIMD3(0, 1, 0)), tip = simd_quatd(angle: above * .pi / 180, axis: SIMD3(1, 0, 0))
-        let values = joints.map { tip.act(turn.act($0)) }.flatMap { [0.5 + $0.x * scale / 0.75, 0.5 - $0.y * scale, $0.z] }
+        let lean = simd_quatd(angle: leaning * .pi / 180, axis: SIMD3(1, 0, 0))
+        let values = joints.enumerated().map { tip.act(turn.act((6...11).contains($0) ? $1 : lean.act($1))) }.flatMap { [0.5 + $0.x * scale / 0.75, 0.5 - $0.y * scale, $0.z] }
         return try XCTUnwrap(Body3D(values: values + [scale]))
     }
 
-    private func firstTip(from live: Body3D, toward reference: Body3D, quick: Body3D? = nil) -> CoachInstruction {
+    private func firstTip(from live: Body3D, toward reference: Body3D, quick: Body3D? = nil, pitch: Double? = nil) -> CoachInstruction {
         var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
         target.body = reference
         target.quickBody = quick
         // Nothing from Vision's own joints, as when someone sits or turns away.
-        return LiveCoach(spec: target).update(reading: LiveReading(frameAspect: 0.75, subjectBox: box, body: live), pitchDegrees: 0, rollDegrees: 0)
+        return LiveCoach(spec: target).update(reading: LiveReading(frameAspect: 0.75, subjectBox: box, body: live), pitchDegrees: pitch, rollDegrees: 0)
     }
 
     func testBodyAloneIsEnoughToMatch() throws {
@@ -220,24 +244,372 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(firstTip(from: try person(above: 30), toward: try person()).kind, .lowerPhone)
     }
 
+    func testLeaningIsNotCameraHeight() throws {
+        let level = try person(), seenFromAbove = try person(above: 30)
+        XCTAssertEqual(firstTip(from: seenFromAbove, toward: level, pitch: -30).shootText, "Lower the phone and tilt it up a little")
+        XCTAssertEqual(firstTip(from: level, toward: seenFromAbove, pitch: 0).shootText, "Raise the phone and tilt it down a little")
+        XCTAssertEqual(firstTip(from: try person(leaning: 30), toward: level, pitch: 0).shootText, "Ask them to lean back a little")
+    }
+
+    func testMovingThePhoneIsOneTipWhenItAlsoFixesTheFraming() throws {
+        func moved(_ y: CGFloat) throws -> Body3D { try person().moved { CGPoint(x: $0.x, y: $0.y + y) } }
+        let wanted = try person(above: 30)
+        XCTAssertEqual(firstTip(from: try moved(-0.15), toward: wanted).shootText, "Raise the phone a little")
+        XCTAssertEqual(firstTip(from: try moved(0.25), toward: wanted).kind, .tiltDown, "Raising it would push them further out")
+    }
+
     func testArmTipsKnowForwardFromOutwardWhicheverWayTheyFace() throws {
         let front = SIMD3(0.25, 0.3, 0.3), side = SIMD3(0.5, 0.35, 0)
         for turned in [0.0, 80, 180] {
-            func tip(_ wrist: SIMD3<Double>) throws -> CoachInstruction {
-                firstTip(from: try person(turned: turned), toward: try person(turned: turned, leftWrist: wrist))
+            func tip(elbow: SIMD3<Double> = SIMD3(0.25, 0.25, 0), _ wrist: SIMD3<Double>) throws -> CoachInstruction {
+                firstTip(from: try person(turned: turned), toward: try person(turned: turned, leftElbow: elbow, leftWrist: wrist))
             }
             XCTAssertEqual(try tip(front).correction, .leftWrist)
-            XCTAssertEqual(try tip(SIMD3(0.27, 0.2, 0.45)).shootText, "Ask them to bring their left arm forward")
-            XCTAssertEqual(try tip(SIMD3(0.6, 0.2, 0)).shootText, "Ask them to move their left arm out")
-            XCTAssertEqual(try tip(SIMD3(0.27, 0.7, 0)).shootText, "Ask them to raise their left arm")
+            XCTAssertEqual(try tip(SIMD3(0.27, 0.2, 0.45)).shootText, "Ask them to bend their left arm")
+            XCTAssertEqual(try tip(elbow: SIMD3(0.18, 0.42, 0.25), SIMD3(0.18, 0.34, 0.5)).shootText, "Ask them to bring their left arm forward")
+            XCTAssertEqual(try tip(elbow: SIMD3(0.43, 0.4, 0), SIMD3(0.68, 0.3, 0)).shootText, "Ask them to move their left arm out")
+            XCTAssertEqual(try tip(elbow: SIMD3(0.25, 0.75, 0), SIMD3(0.27, 1, 0)).shootText, "Ask them to raise their left hand above their head")
+            XCTAssertEqual(try tip(elbow: SIMD3(0.3, 0.45, 0.1), SIMD3(0.12, 0.65, 0.1)).shootText, "Ask them to bring their left hand to their face or hair")
             XCTAssertEqual(try tip(side).correction, .leftWrist)
         }
+    }
+
+    func testAHandByTheHipIsNamedByWhatThePhotoShows() throws {
+        let live = try person(leftElbow: SIMD3(0.4, 0.65, 0), leftWrist: SIMD3(0.6, 0.8, 0))
+        let reference = try person(leftElbow: SIMD3(0.4, 0.3, -0.1), leftWrist: SIMD3(0.2, 0.12, 0))
+        func tip(_ details: PhotoDetails?) -> String {
+            let coach = bodyCoach(toward: reference)
+            coach.details = details
+            return coach.update(reading: reading(live), pitchDegrees: 0, rollDegrees: 0).shootText
+        }
+        XCTAssertEqual(tip(PhotoDetails(hands: .inPockets)), "Ask them to put their left hand in their pocket")
+        XCTAssertEqual(tip(PhotoDetails(pockets: [.leftWrist])), "Ask them to put their left hand in their pocket")
+        XCTAssertEqual(tip(PhotoDetails(hands: .inPockets, pockets: [.rightWrist])), "Ask them to bring their left hand to their hip")
+        XCTAssertEqual(tip(nil), "Ask them to bring their left hand to their hip")
+    }
+
+    func testLibraryPhotosComeWithTheirDetails() {
+        let known = ReferenceCatalog.items.filter { PhotoDetails.bundled[$0.assetName] != nil }
+        XCTAssertGreaterThan(Double(known.count), Double(ReferenceCatalog.items.count) * 0.8)
+    }
+
+    func testMirrorTipsSpeakToWhoeverHoldsThePhone() {
+        XCTAssertEqual(CoachInstruction.subjectTurn(degrees: 30).mirrorText, "Turn a little to your left")
+        XCTAssertEqual(CoachInstruction.subjectTurn(degrees: 60, target: 0).mirrorText, "Face the mirror")
+        XCTAssertEqual(CoachInstruction.place(.side, hand: .rightWrist, both: false, inPocket: false).mirrorText, "Relax your left arm by your side")
+        XCTAssertEqual(CoachInstruction.panLeft.mirrorText, CoachInstruction.panLeft.shootText, "the phone itself isn't mirrored")
+        XCTAssertEqual(CoachInstruction.stepBack(meters: nil).mirrorText, "Step back from the mirror")
+        XCTAssertEqual(CoachInstruction.lostSubject.mirrorText, "Get yourself in the frame")
+    }
+
+    func testAnArmHiddenInThePhotoIsStillJudgedWhenItShowsLive() throws {
+        func tip(photoShows: Set<PoseJoint>, seen: Set<PoseJoint>) throws -> CoachInstruction.Kind {
+            // One model leaves the hidden arm down, and the live one guesses it is up.
+            var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+            let up = try person(leftElbow: SIMD3(0.4, 0.4, 0), leftWrist: SIMD3(0.45, 0.75, 0))
+            target.body = try person()
+            target.quickBody = up
+            target.seenJoints = photoShows
+            var live = reading(up)
+            live.confirmed = seen
+            return LiveCoach(spec: target).update(reading: live, pitchDegrees: nil, rollDegrees: 0).kind
+        }
+        let arm: Set<PoseJoint> = [.leftShoulder, .leftElbow, .leftWrist]
+        XCTAssertEqual(try tip(photoShows: [.leftShoulder], seen: arm), .adjustPose)
+        XCTAssertEqual(try tip(photoShows: [.leftShoulder], seen: [.leftShoulder]), .hold, "it may be a guess live as well")
+        XCTAssertEqual(try tip(photoShows: arm, seen: arm), .detail, "the live model misreads it the same way, so a person has to look")
+    }
+
+    func testTipsNameWhatThePoseIsAbout() throws {
+        func body(leftArm: [SIMD3<Double>]? = nil, legs: [SIMD3<Double>]? = nil, shift: Double = 0) throws -> Body3D {
+            let arm = leftArm ?? [SIMD3(0.25, 0.25, 0), SIMD3(0.27, 0, 0)]
+            let legs = legs ?? [SIMD3(0.1, -0.42, 0), SIMD3(-0.1, -0.42, 0), SIMD3(0.1, -0.85, 0), SIMD3(-0.1, -0.85, 0)]
+            let joints = [SIMD3(0.18 + shift, 0.5, 0), SIMD3(-0.18 + shift, 0.5, 0), arm[0], SIMD3(-0.25 + shift, 0.25, 0), arm[1], SIMD3(-0.27 + shift, 0, 0),
+                          SIMD3(0.1, 0, 0), SIMD3(-0.1, 0, 0)] + legs + [SIMD3(shift * 1.4, 0.7, 0)]
+            return try XCTUnwrap(Body3D(values: joints.flatMap { [0.5 + $0.x * 0.45 / 0.75, 0.5 - $0.y * 0.45, $0.z] } + [0.45]))
+        }
+        func tip(_ reference: Body3D, _ touches: [PhotoDetails.Touch] = [], live: Body3D? = nil) throws -> String {
+            var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+            target.body = reference
+            let coach = LiveCoach(spec: target)
+            var details = PhotoDetails()
+            details.touches = touches
+            coach.details = details
+            let tip = coach.update(reading: reading(try live ?? body()), pitchDegrees: nil, rollDegrees: 0)
+            return tip.goal ?? tip.kind.rawValue
+        }
+        let railing = PhotoDetails.Touch(hand: .leftWrist, object: "a railing", isHeld: false)
+        let out = try body(leftArm: [SIMD3(0.42, 0.42, 0), SIMD3(0.67, 0.35, 0)])
+        XCTAssertEqual(try tip(out, [railing]), "Ask them to rest their left hand on a railing")
+        XCTAssertFalse(try tip(out).contains("rest"), "nothing seen in the photo, so nothing is named")
+        XCTAssertEqual(try tip(out, [railing], live: out), "hold")
+        let crossed = try body(legs: [SIMD3(0.02, -0.42, 0.05), SIMD3(-0.02, -0.42, 0), SIMD3(-0.18, -0.83, 0.1), SIMD3(0.12, -0.85, 0)])
+        XCTAssertEqual(try tip(crossed), "Ask them to cross their legs")
+        XCTAssertEqual(try tip(crossed, live: crossed), "hold")
+        let kicked = try body(legs: [SIMD3(0.1, -0.35, 0.22), SIMD3(-0.1, -0.42, 0), SIMD3(0.1, -0.5, -0.15), SIMD3(-0.1, -0.85, 0)])
+        XCTAssertEqual(try tip(kicked), "Ask them to lift their left foot")
+        let leaning = try body(leftArm: [SIMD3(0.36, 0.25, 0), SIMD3(0.36, 0, 0)], legs: [SIMD3(-0.08, -0.4, 0), SIMD3(-0.28, -0.4, 0), SIMD3(-0.25, -0.8, 0), SIMD3(-0.45, -0.8, 0)], shift: 0.12)
+        XCTAssertEqual(try tip(leaning), "Ask them to lean on something")
+        XCTAssertEqual(try tip(leaning, [PhotoDetails.Touch(hand: .rightWrist, object: "a wall", isHeld: false)]), "Ask them to lean on a wall")
+        XCTAssertEqual(try tip(leaning, live: leaning), "hold")
+        XCTAssertGreaterThan(abs(try XCTUnwrap(BodyShape(leaning, aspect: 0.75).sideLean)), 0.26)
+        XCTAssertLessThan(abs(try XCTUnwrap(BodyShape(try body(), aspect: 0.75).sideLean)), 0.05)
+        XCTAssertEqual(PhotoDetails.phrase(for: "Metal railing", isHeld: false, isLow: false), "a railing")
+        XCTAssertNil(PhotoDetails.phrase(for: "grass", isHeld: false, isLow: false), "nobody standing rests a hand on the grass")
+        XCTAssertNil(PhotoDetails.phrase(for: "cigarette", isHeld: true, isLow: false))
+    }
+
+    func testHeadTipsSayWhereToLook() {
+        let away = FaceTurn(yaw: 160, pitch: 0)
+        XCTAssertEqual(CoachInstruction.head(from: away, to: FaceTurn(yaw: 70, pitch: 0), looksAtCamera: nil, body: 160).goal, "Ask them to look back over their right shoulder")
+        XCTAssertEqual(CoachInstruction.head(from: FaceTurn(yaw: -160, pitch: 0), to: FaceTurn(yaw: -70, pitch: 0), looksAtCamera: true, body: -160).goal, "Ask them to look back over their left shoulder")
+        func text(from live: (Double, Double), to target: (Double, Double)) -> String {
+            CoachInstruction.head(from: FaceTurn(yaw: live.0, pitch: live.1), to: FaceTurn(yaw: target.0, pitch: target.1), looksAtCamera: nil).shootText
+        }
+        XCTAssertEqual(text(from: (45, 0), to: (3, 0)), "Ask them to look at the camera")
+        XCTAssertEqual(text(from: (0, 0), to: (40, 0)), "Ask them to turn their head a little to their left")
+        XCTAssertEqual(text(from: (30, 0), to: (-30, 0)), "Ask them to turn their head to their right")
+        XCTAssertEqual(text(from: (0, 0), to: (0, 40)), "Ask them to look down a little")
+    }
+
+    func testEarsShowWhereAHeadPointsWithoutAFace() throws {
+        func looking(_ degrees: Double) throws -> Body3D {
+            var body = try person()
+            body.ears = SIMD3(Float(cos(degrees * .pi / 180)), 0, Float(-sin(degrees * .pi / 180))) * 0.15
+            return body
+        }
+        XCTAssertEqual(try XCTUnwrap(BodyShape(looking(60), aspect: 0.75).headYawDegrees), 60, accuracy: 0.1)
+        XCTAssertEqual(firstTip(from: try looking(0), toward: try looking(60)).shootText, "Ask them to turn their head to their left")
+        XCTAssertEqual(firstTip(from: try looking(-60), toward: try looking(0)).shootText, "Ask them to look at the camera")
+        XCTAssertEqual(firstTip(from: try looking(0), toward: try looking(170)).shootText, "Ask them to look away from you")
+        XCTAssertEqual(firstTip(from: try looking(170), toward: try looking(-170)).kind, .hold)
+    }
+
+    func testLibraryHeadDirectionSurvivesACloseLook() throws {
+        let body = try person()
+        let values = body.libraryValues
+        XCTAssertNil(try XCTUnwrap(Body3D(values: values)).ears)
+        XCTAssertNil(Body3D(values: values + [0]))
+        let reference = try XCTUnwrap(Body3D(values: values + [0, 0, -0.15]))
+        XCTAssertEqual(reference.libraryValues, values + [0, 0, -0.15])
+        var live = body
+        live.ears = SIMD3(0.15, 0, 0)
+        let frame = LiveReading(frameAspect: 0.75, subjectBox: box, body: live, closeBody: live, closeLook: 1)
+        let tip = bodyCoach(toward: reference).update(reading: frame, pitchDegrees: nil, rollDegrees: 0)
+        XCTAssertEqual(tip.shootText, "Ask them to turn their head to their left")
+    }
+
+    func testAStandingLegHasAStoppingPoint() throws {
+        let reference = try person(), bent = try person(rightKnee: SIMD3(-0.1, -0.27, 0.35))
+        XCTAssertEqual(firstTip(from: bent, toward: reference).shootText, "Ask them to put their right foot under their right hip")
+        XCTAssertNil(BodyShape(bent, aspect: 0.75).footAnchor(.rightAnkle))
+    }
+
+    func testAFaceTowardTheCameraIsNotAHeadTurnedAway() throws {
+        // A hand by the face pulls the ears around, so they say the same in both.
+        var body = try person()
+        body.ears = SIMD3(Float(cos(40 * Double.pi / 180)), 0, Float(-sin(40 * Double.pi / 180))) * 0.15
+        func tip(photoFace: FaceTurn?, face: FaceTurn?, details: PhotoDetails? = nil) -> CoachInstruction {
+            var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+            target.body = body
+            target.faceTurn = photoFace
+            let coach = LiveCoach(spec: target)
+            coach.details = details
+            return coach.update(reading: LiveReading(frameAspect: 0.75, subjectBox: box, body: body, faceTurn: face), pitchDegrees: nil, rollDegrees: 0)
+        }
+        let front = FaceTurn(yaw: 10, pitch: 0)
+        XCTAssertEqual(tip(photoFace: nil, face: front).shootText, "Ask them to turn their head to their left")
+        XCTAssertEqual(tip(photoFace: nil, face: nil).kind, .hold)
+        XCTAssertEqual(tip(photoFace: FaceTurn(yaw: 40, pitch: 0), face: front).kind, .hold, "the photo's face was there to compare")
+        XCTAssertEqual(tip(photoFace: nil, face: front, details: PhotoDetails(looksAtCamera: true)).kind, .hold)
+    }
+
+    func testAnArmTheTwoModelsDisagreeOnGetsNoTip() throws {
+        let reference = try person()
+        let live = try person(leftWrist: SIMD3(0.1, 0.4, 0.15))
+        let coach = bodyCoach(toward: reference)
+        var frame = reading(live)
+        XCTAssertTrue(live.disputed(by: live.points, aspect: 0.75).isEmpty)
+        var seen = live.points
+        seen[.leftWrist] = reference.points[.leftWrist]
+        frame.disputed = live.disputed(by: seen, aspect: 0.75)
+        XCTAssertEqual(frame.disputed, [.leftWrist])
+        XCTAssertEqual(coach.update(reading: frame, pitchDegrees: 0, rollDegrees: 0).kind, .hold)
+        XCTAssertNotEqual(bodyCoach(toward: reference).update(reading: reading(live), pitchDegrees: 0, rollDegrees: 0).kind, .hold)
+    }
+
+    func testAHandNextToItsPlaceIsThere() throws {
+        let reference = BodyShape(try person(leftElbow: SIMD3(0.3, 0.45, 0.1), leftWrist: SIMD3(0.12, 0.65, 0.1)), aspect: 0.75)
+        func fix(_ wrist: SIMD3<Double>) throws -> PoseFix? {
+            let live = BodyShape(try person(leftElbow: SIMD3(0.3, 0.45, 0.1), leftWrist: wrist), aspect: 0.75)
+            return PoseMatcher.fixes(references: [reference], live: live, doubt: [:]).first { $0.joint == .leftWrist }
+        }
+        let near = SIMD3(0.22, 0.6, 0.12)
+        XCTAssertNotEqual(BodyShape(try person(leftElbow: SIMD3(0.3, 0.45, 0.1), leftWrist: near), aspect: 0.75).handSpot(isLeft: true), .aboveHead)
+        XCTAssertEqual(try fix(near)?.isThere, true)
+        XCTAssertEqual(try fix(SIMD3(0.5, 0.2, 0.1))?.isThere, false)
+    }
+
+    func testStandingSomeoneUpIsOneTip() throws {
+        let standing = try person()
+        var values = Body3D.joints.flatMap { [Double(standing.points[$0]!.x), Double(standing.points[$0]!.y), Double(standing.depth[$0]!)] }
+            + [Double(standing.head.x), Double(standing.head.y), Double(standing.headDepth), Double(standing.pointsPerMeter)]
+        // Knees up at hip height and toward the camera, feet below them.
+        for knee in [8, 9] { values[knee * 3 + 1] = 0.5; values[knee * 3 + 2] = 0.42 }
+        for ankle in [10, 11] { values[ankle * 3 + 1] = 0.69; values[ankle * 3 + 2] = 0.42 }
+        let sitting = try XCTUnwrap(Body3D(values: values))
+        XCTAssertEqual(firstTip(from: sitting, toward: standing).shootText, "Ask them to stand up")
+        XCTAssertEqual(firstTip(from: standing, toward: sitting).shootText, "Ask them to sit down")
+        XCTAssertEqual(firstTip(from: sitting, toward: sitting).kind, .hold)
     }
 
     func testADifferenceOnlyOneModelSeesIsNotATip() throws {
         let live = try person(), misread = try person(leftWrist: SIMD3(0.27, 0.2, 0.45))
         XCTAssertEqual(firstTip(from: live, toward: misread).kind, .adjustPose)
         XCTAssertEqual(firstTip(from: live, toward: misread, quick: live).kind, .hold)
+    }
+
+    func testTheBigModelsReadingHoldsUntilTheyMove() throws {
+        let still = try person(), moved = try person(leftWrist: SIMD3(0.27, 0.8, 0)), big = try person(leftWrist: SIMD3(0.6, 0.3, 0))
+        var held = HeldBody(), clock = Date()
+        func add(_ body: Body3D, after seconds: Double = 0.1) -> (isDue: Bool, reading: LiveReading) {
+            clock += seconds
+            var reading = LiveReading(frameAspect: 0.75, subjectBox: box, body: body)
+            let isDue = held.add(to: &reading, now: clock)
+            return (isDue, reading)
+        }
+        XCTAssertTrue(add(still).isDue)
+        XCTAssertEqual(add(still).reading.awaitingLook, true)
+        XCTAssertNil(add(still).reading.closeBody)
+        held.hold(big, small: still, now: clock)
+        // It follows them around the frame.
+        let shifted = add(still.moved { CGPoint(x: $0.x + 0.1, y: $0.y) })
+        XCTAssertFalse(shifted.isDue)
+        XCTAssertEqual(try XCTUnwrap(shifted.reading.closeBody?.points[.leftWrist]).x, try XCTUnwrap(big.points[.leftWrist]).x + 0.1, accuracy: 0.001)
+        // One jumpy frame isn't a move, three are.
+        XCTAssertEqual(add(moved).reading.closeLook, 1)
+        XCTAssertFalse(add(still).isDue)
+        XCTAssertFalse(add(moved).isDue)
+        XCTAssertFalse(add(moved).isDue)
+        let after = add(moved)
+        XCTAssertTrue(after.isDue)
+        XCTAssertNil(after.reading.closeLook)
+        XCTAssertEqual(after.reading.awaitingLook, true)
+        XCTAssertNotNil(after.reading.closeBody)
+        held.hold(big, small: moved, now: clock)
+        XCTAssertEqual(add(moved).reading.closeLook, 2)
+        for _ in 0..<4 { _ = add(moved, after: 1.2) }
+        XCTAssertTrue(add(moved, after: 1).isDue)
+        for _ in 0..<4 { _ = add(moved, after: 1.2) }
+        let expired = add(moved)
+        XCTAssertNil(expired.reading.closeBody)
+        XCTAssertEqual(expired.reading.awaitingLook, false)
+        XCTAssertNil(add(moved, after: 3).reading.closeBody)
+    }
+
+    func testTappingTheSamePersonKeepsTheBigModelsReading() throws {
+        let body = try person()
+        func moved(_ meters: CGFloat) -> LiveReading {
+            reading(body.moved { CGPoint(x: $0.x + meters * body.pointsPerMeter / 0.75, y: $0.y) })
+        }
+        XCTAssertFalse(moved(0.05).isSomeoneElse(than: reading(body)))
+        XCTAssertTrue(moved(0.4).isSomeoneElse(than: reading(body)), "someone right next to them")
+        XCTAssertTrue(reading(body).isSomeoneElse(than: nil))
+        XCTAssertTrue(LiveReading(frameAspect: 0.75, subjectBox: box).isSomeoneElse(than: reading(body)))
+    }
+
+    func testASecondLookMustActuallyAgree() throws {
+        let target = try person(), turned = try person(turned: 50)
+        let coach = bodyCoach(toward: target)
+        func update(_ body: Body3D?, _ look: Int?, waiting: Bool = false) -> CoachInstruction {
+            let frame = LiveReading(frameAspect: 0.75, subjectBox: box, body: target, closeBody: body,
+                                    closeLook: look, awaitingLook: waiting)
+            return coach.update(reading: frame, pitchDegrees: nil, rollDegrees: 0)
+        }
+        XCTAssertEqual(update(nil, nil, waiting: true), .checking)
+        XCTAssertEqual(update(target, 1), .checking)
+        XCTAssertEqual(update(turned, 2).kind, .subjectTurnLeft, "A blend with the first look would hide this turn")
+        XCTAssertNil(coach.matchedLook)
+        XCTAssertEqual(update(target, 3), .checking, "Stop asking for a turn as soon as they get there")
+        XCTAssertEqual(update(target, 3), .checking)
+        XCTAssertEqual(update(target, 4), .hold)
+        XCTAssertEqual(update(target, nil, waiting: true), .checking)
+        XCTAssertEqual(update(target, 5), .checking)
+        XCTAssertEqual(update(target, 6), .hold)
+    }
+
+    func testTheBigModelsReadingFollowsAClearTurn() throws {
+        // The small model gets an arm wrong, and that must not come along.
+        let raised = SIMD3(0.6, 0.3, 0), clock = Date()
+        func facing(_ degrees: Double) -> SIMD3<Float> { SIMD3(Float(cos(degrees * .pi / 180)), 0, Float(-sin(degrees * .pi / 180))) }
+        func held(turned: Double = 0, above: Double = 0, head: Double = 0) throws -> (shape: BodyShape, body: Body3D) {
+            var held = HeldBody(), big = try person(leftWrist: raised), small = try person(), now = try person(turned: turned, above: above)
+            (big.ears, small.ears, now.ears) = (facing(0), facing(0), facing(head))
+            var reading = LiveReading(frameAspect: 0.75, subjectBox: box, body: small)
+            _ = held.add(to: &reading, now: clock)
+            held.hold(big, small: small, now: clock)
+            reading.body = now.moved { CGPoint(x: $0.x + 0.1, y: $0.y) }
+            _ = held.add(to: &reading, now: clock + 0.1)
+            let body = try XCTUnwrap(reading.closeBody)
+            return (BodyShape(body, aspect: 0.75), body)
+        }
+        func assertSame(_ shape: BodyShape, _ wanted: Body3D, _ message: String, line: UInt = #line) {
+            let wanted = BodyShape(wanted, aspect: 0.75)
+            for joint in Body3D.joints { XCTAssertLessThan(simd_distance(shape.joints[joint]!, wanted.joints[joint]!), 0.01, "\(message): \(joint)", line: line) }
+        }
+        let turned = try held(turned: 50)
+        assertSame(turned.shape, try person(turned: 50, leftWrist: raised), "turned")
+        XCTAssertEqual(turned.body.points[.leftHip]!.x, try person(turned: 50).points[.leftHip]!.x + 0.1, accuracy: 0.01, "still where they are")
+        XCTAssertEqual(try XCTUnwrap(turned.shape.headYawDegrees), 0, accuracy: 1, "still looking at the camera")
+        assertSame(try held(above: 25).shape, try person(above: 25, leftWrist: raised), "seen from higher up")
+        assertSame(try held(turned: 8).shape, try person(leftWrist: raised), "the small model wobbles this much")
+        XCTAssertEqual(try XCTUnwrap(try held(head: 40).shape.headYawDegrees), 40, accuracy: 1)
+    }
+
+    func testATipStaysLongEnoughToRead() throws {
+        let armUp = try person(leftElbow: SIMD3(0.43, 0.5, 0), leftWrist: SIMD3(0.68, 0.5, 0)), coach = bodyCoach(toward: try person())
+        func update(_ body: Body3D, at time: Double) -> CoachInstruction {
+            coach.update(reading: reading(body), pitchDegrees: nil, rollDegrees: 0, now: Date(timeIntervalSince1970: 100 + time))
+        }
+        let tip = update(armUp, at: 0)
+        XCTAssertEqual(tip.correction, .leftWrist)
+        // Being far off center is more urgent, but not worth cutting off a tip nobody had time to read.
+        let away = armUp.moved { CGPoint(x: $0.x - 0.2, y: $0.y) }
+        for step in 1...13 { XCTAssertEqual(update(away, at: Double(step) / 10), tip) }
+        var last = tip
+        for step in 14...25 { last = update(away, at: Double(step) / 10) }
+        XCTAssertEqual(last.kind, .panLeft)
+        // One that no longer applies goes right away.
+        let fixed = bodyCoach(toward: try person())
+        _ = fixed.update(reading: reading(armUp), pitchDegrees: nil, rollDegrees: 0, now: Date(timeIntervalSince1970: 100))
+        for step in 1...9 { last = fixed.update(reading: reading(try person()), pitchDegrees: nil, rollDegrees: 0, now: Date(timeIntervalSince1970: 100 + Double(step) / 10)) }
+        XCTAssertEqual(last.kind, .hold)
+    }
+
+    func testTheBigModelJudgesThePoseAndHasToAgreeTwice() throws {
+        let down = try person(), up = try person(leftWrist: SIMD3(0.27, 0.8, 0))
+        func coach(quick: Body3D) -> LiveCoach {
+            var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+            (target.body, target.quickBody) = (up, quick)
+            return LiveCoach(spec: target, switchAfter: 1)
+        }
+        func tip(_ coach: LiveCoach, close: Body3D?, look: Int?) -> CoachInstruction {
+            coach.update(reading: LiveReading(frameAspect: 0.75, subjectBox: box, body: down, closeBody: close, closeLook: look), pitchDegrees: nil, rollDegrees: 0)
+        }
+        // The small model misses the raised arm in the photo too, so it can't tell that theirs is down.
+        XCTAssertNil(tip(coach(quick: down), close: nil, look: nil).correction)
+        XCTAssertEqual(tip(coach(quick: down), close: down, look: 1).correction, .leftWrist)
+
+        let right = coach(quick: up)
+        XCTAssertEqual(tip(right, close: nil, look: nil).correction, .leftWrist)
+        let matching = coach(quick: up)
+        XCTAssertNotEqual(tip(matching, close: up, look: nil).kind, .hold)
+        XCTAssertNotEqual(tip(matching, close: up, look: 1).kind, .hold)
+        XCTAssertNotEqual(tip(matching, close: up, look: 1).kind, .hold)
+        XCTAssertEqual(matching.matchedLook, 1)
+        XCTAssertEqual(tip(matching, close: up, look: 2).kind, .hold)
+        // Once it matches, moving a little doesn't take it away.
+        XCTAssertEqual(tip(matching, close: up, look: nil).kind, .hold)
     }
 
     func testDistanceIsRightEvenInAnotherPose() throws {
@@ -250,7 +622,311 @@ final class LiveCoachTests: XCTestCase {
             return LiveCoach(spec: target).update(reading: LiveReading(frameAspect: 0.75, subjectBox: tall, body: live), pitchDegrees: 0, rollDegrees: 0).kind
         }
         XCTAssertEqual(try tip(scale: 0.45), .adjustPose)
-        XCTAssertEqual(try tip(scale: 0.55), .stepBack)
+        XCTAssertEqual(try tip(scale: 0.65), .stepBack)
+    }
+
+    private func bodyCoach(toward reference: Body3D) -> LiveCoach {
+        var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+        target.body = reference
+        return LiveCoach(spec: target, switchAfter: 1)
+    }
+
+    private func reading(_ body: Body3D?) -> LiveReading {
+        LiveReading(frameAspect: 0.75, subjectBox: box, body: body)
+    }
+
+    func testTheCameraFramesTheShotBeforeAskingAnyoneToMove() throws {
+        let reference = try person()
+        func result(_ move: @escaping (CGPoint) -> CGPoint, framesItself: Bool = true, canEnlarge: Bool = true) -> (tip: CoachInstruction, coach: LiveCoach) {
+            let coach = bodyCoach(toward: reference)
+            coach.framesItself = framesItself
+            coach.canEnlarge = canEnlarge
+            var tip = CoachInstruction.checkSetup
+            for step in 0..<30 {
+                tip = coach.update(reading: reading(reference.moved(by: move)), pitchDegrees: 0, rollDegrees: 0, now: Date(timeIntervalSince1970: Double(step) / 10))
+            }
+            return (tip, coach)
+        }
+        let aside = { (point: CGPoint) in CGPoint(x: point.x + 0.09, y: point.y) }
+        let smaller = { (point: CGPoint) in CGPoint(x: 0.5 + (point.x - 0.5) * 0.8, y: 0.5 + (point.y - 0.5) * 0.8) }
+        XCTAssertEqual(result(aside, framesItself: false).tip.kind, .panRight)
+        XCTAssertEqual(result(aside).tip.kind, .hold)
+        XCTAssertEqual(result(smaller, framesItself: false).tip.kind, .stepCloser)
+        XCTAssertEqual(result(smaller).tip.kind, .hold)
+        XCTAssertEqual(result(smaller, canEnlarge: false).tip.kind, .stepCloser)
+        // Farther than the lens can see around them: someone has to move, and the picture never shows past its edge.
+        let far = result { CGPoint(x: $0.x + 0.3, y: $0.y) }
+        XCTAssertEqual(far.tip.kind, .panRight)
+        for coach in [result(aside).coach, result(smaller).coach, far.coach] {
+            let part = coach.frame.source(of: coach.visibleRegion)
+            XCTAssertTrue(CGRect(x: 0, y: 0, width: 1, height: 1).insetBy(dx: -0.001, dy: -0.001).contains(part), "\(part)")
+        }
+    }
+
+    /// The same person from so close that only the head and shoulders are in the frame.
+    private func portrait(turned: Double = 0) throws -> Body3D {
+        try person(turned: turned).moved { CGPoint(x: 0.5 + ($0.x - 0.5) * 3.4, y: 0.4 + ($0.y - 0.2) * 3.4) }
+    }
+
+    func testPortraitsAreCoached() throws {
+        XCTAssertTrue(BodyShape(try portrait(), aspect: 0.75).isPortrait)
+        XCTAssertFalse(BodyShape(try person(), aspect: 0.75).isPortrait)
+        XCTAssertEqual(firstTip(from: try portrait(), toward: try portrait()).kind, .hold)
+        XCTAssertEqual(firstTip(from: try portrait(turned: 60), toward: try portrait()).shootText, firstTip(from: try person(turned: 60), toward: try person()).shootText)
+        XCTAssertEqual(firstTip(from: try portrait().moved { CGPoint(x: $0.x + 0.12, y: $0.y) }, toward: try portrait()).kind, .panRight)
+        let turned = PoseMatcher.compare(references: [BodyShape(try portrait(), aspect: 0.75)], live: BodyShape(try portrait(turned: 60), aspect: 0.75))
+        XCTAssertLessThan(try XCTUnwrap(turned).score, 85, "one portrait is not every portrait")
+    }
+
+    /// The tip after holding still for `seconds`.
+    private func tip(_ coach: LiveCoach, seconds: Double, _ reading: LiveReading) -> CoachInstruction {
+        var tip = CoachInstruction.checkSetup
+        for step in 0...Int(seconds * 10) {
+            tip = coach.update(reading: reading, pitchDegrees: 0, rollDegrees: 0, now: Date(timeIntervalSince1970: Double(step) / 10))
+        }
+        return tip
+    }
+
+    private func wholeBodyCoach(toward reference: Body3D) -> LiveCoach {
+        var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+        target.body = reference
+        target.seenJoints = Set(Body3D.joints)
+        let coach = LiveCoach(spec: target, switchAfter: 1)
+        coach.framesItself = true
+        return coach
+    }
+
+    func testFeetThatTheFrameCutsOffAreNotAMatch() throws {
+        let reference = try person().moved { CGPoint(x: $0.x, y: $0.y + 0.06) }
+        XCTAssertEqual(tip(wholeBodyCoach(toward: reference), seconds: 3, reading(reference)).kind, .hold)
+        // Everything else is where it belongs.
+        let longLegs = reference.moved { CGPoint(x: $0.x, y: $0.y > 0.7 ? $0.y + 0.09 : $0.y) }
+        XCTAssertNotEqual(tip(wholeBodyCoach(toward: reference), seconds: 3, reading(longLegs)).kind, .hold)
+    }
+
+    func testLegsBehindSomethingAreNotAMatch() throws {
+        let body = try person()
+        XCTAssertEqual(body.hiddenAnkles { _ in true }, [])
+        XCTAssertEqual(body.hiddenAnkles { $0.y < 0.7 }, [.leftAnkle, .rightAnkle])
+        var covered = reading(body)
+        covered.hiddenAnkles = [.leftAnkle, .rightAnkle]
+        XCTAssertEqual(tip(wholeBodyCoach(toward: body), seconds: 1, covered).kind, .checkSetup, "one look can be wrong, but it isn't a match yet")
+        let matched = wholeBodyCoach(toward: body)
+        XCTAssertEqual(tip(matched, seconds: 1, reading(body)).kind, .hold)
+        XCTAssertEqual(matched.update(reading: covered, pitchDegrees: 0, rollDegrees: 0, now: Date(timeIntervalSince1970: 1.1)).kind, .hold)
+        XCTAssertEqual(tip(wholeBodyCoach(toward: body), seconds: 3, covered).shootText, "Ask them to move to where their legs show")
+        XCTAssertEqual(tip(bodyCoach(toward: body), seconds: 3, covered).kind, .hold, "the photo doesn't show them either")
+    }
+
+    func testAHandIsPlacedByTheHandAndNotTheWrist() throws {
+        let body = try person(leftElbow: SIMD3(0.3, 0.45, 0.1), leftWrist: SIMD3(0.12, 0.55, 0.1))
+        func spot(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: 0.5 + x * 0.45 / 0.75, y: 0.5 - y * 0.45) }
+        func tip(photo: CGPoint, live: CGPoint?) -> CoachInstruction {
+            var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+            target.body = body
+            target.hands = [.leftWrist: photo]
+            var frame = reading(body)
+            frame.hands = live.map { [.leftWrist: $0] }
+            return LiveCoach(spec: target, switchAfter: 1).update(reading: frame, pitchDegrees: 0, rollDegrees: 0)
+        }
+        let inHair = spot(0.18, 0.7), underChin = spot(0.02, 0.54)
+        XCTAssertEqual(tip(photo: inHair, live: inHair).kind, .hold)
+        XCTAssertEqual(tip(photo: inHair, live: nil).kind, .hold, "a hand Vision misses is not a wrong one")
+        XCTAssertEqual(tip(photo: inHair, live: underChin).shootText, "Ask them to bring their left hand beside their head")
+        XCTAssertEqual(tip(photo: underChin, live: inHair).shootText, "Ask them to bring their left hand to their chin")
+    }
+
+    func testAHandThePhotoShowsHasToShow() throws {
+        var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+        target.body = try person()
+        var covered = reading(try person())
+        covered.hiddenHands = [.rightWrist]
+        XCTAssertEqual(tip(LiveCoach(spec: target, switchAfter: 1), seconds: 3, covered).kind, .hold, "the photo doesn't show it either")
+        target.hands = [.rightWrist: target.body!.points[.rightWrist]!]
+        XCTAssertEqual(tip(LiveCoach(spec: target, switchAfter: 1), seconds: 1, covered).kind, .checkSetup, "one look can be wrong, but it isn't a match yet")
+        XCTAssertEqual(tip(LiveCoach(spec: target, switchAfter: 1), seconds: 3, covered).shootText, "Ask them to show their right hand")
+        let holding = LiveCoach(spec: target, switchAfter: 1)
+        holding.details = PhotoDetails(touches: [.init(hand: .rightWrist, object: "a cup", isHeld: true)])
+        XCTAssertEqual(tip(holding, seconds: 3, covered).shootText, "Ask them to hold a cup in their right hand")
+    }
+
+    func testAHandThatHoldsSomethingIsLookedAtBeforeAMatch() throws {
+        var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+        target.body = try person()
+        let hand = target.body!.points[.rightWrist]!
+        target.hands = [.rightWrist: hand]
+        var live = reading(try person())
+        live.hands = [.rightWrist: hand]
+        func coach(canLook: Bool = true) -> LiveCoach {
+            let coach = LiveCoach(spec: target, switchAfter: 1)
+            // The model sometimes gives the other hand the cup too. Only a hand that shows counts.
+            coach.details = PhotoDetails(touches: [.init(hand: .leftWrist, object: "a cup", isHeld: true), .init(hand: .rightWrist, object: "a cup", isHeld: true)])
+            coach.looksAtHands = canLook
+            return coach
+        }
+        XCTAssertEqual(tip(coach(canLook: false), seconds: 1, live).kind, .hold)
+        let slow = coach()
+        XCTAssertEqual(tip(slow, seconds: 1, live).kind, .checkSetup, "nobody has looked yet")
+        XCTAssertEqual(slow.handToCheck, .rightWrist)
+        let wristOnly = coach()
+        var partial = reading(try person())
+        partial.confirmed = [.rightWrist]
+        XCTAssertEqual(tip(wristOnly, seconds: 1, partial).kind, .checkSetup)
+        XCTAssertEqual(wristOnly.handToCheck, .rightWrist)
+        XCTAssertEqual(tip(wristOnly, seconds: 9, partial).kind, .hold)
+        XCTAssertNil(wristOnly.handToCheck)
+        XCTAssertNil(wristOnly.handIsEmpty)
+        XCTAssertEqual(tip(coach(), seconds: 9, live).kind, .hold, "a look that never comes back can't keep the match away")
+        let empty = coach()
+        empty.handIsEmpty = true
+        XCTAssertEqual(tip(empty, seconds: 1, live).shootText, "Ask them to hold a cup in their right hand")
+        XCTAssertEqual(empty.handToCheck, .rightWrist, "it is looked at again until something is in it")
+        empty.handIsEmpty = false
+        XCTAssertEqual(empty.update(reading: live, pitchDegrees: 0, rollDegrees: 0, now: Date(timeIntervalSince1970: 1.1)).kind, .hold)
+        XCTAssertNil(empty.handToCheck)
+    }
+
+    func testAPropNeedsAVisibleHandAtTheRightHeight() throws {
+        let body = try person()
+        let wrist = try XCTUnwrap(body.points[.rightWrist])
+        var spec = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+        spec.body = body
+        spec.seenJoints = [.rightWrist]
+        spec.hands = [.rightWrist: wrist]
+        func instruction(_ hand: CGPoint?, hidden: Set<PoseJoint>? = nil) -> CoachInstruction {
+            let coach = LiveCoach(spec: spec, switchAfter: 1)
+            coach.details = PhotoDetails(touches: [.init(hand: .rightWrist, object: "a cup", isHeld: true)])
+            var frame = reading(body)
+            frame.hands = hand.map { [.rightWrist: $0] }
+            frame.hiddenHands = hidden
+            return tip(coach, seconds: 3, frame)
+        }
+        XCTAssertEqual(instruction(nil, hidden: [.rightWrist]).shootText, "Ask them to hold a cup in their right hand")
+        XCTAssertEqual(instruction(wrist), .hold)
+        XCTAssertEqual(instruction(CGPoint(x: wrist.x, y: wrist.y - 0.08)).shootText, "Ask them to lower their right hand holding a cup")
+    }
+
+    func testGivingUpOnAHiddenHandDoesNotSilenceTheArm() throws {
+        var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+        target.body = try person()
+        target.hands = [.leftWrist: target.body!.points[.leftWrist]!]
+        let coach = LiveCoach(spec: target, switchAfter: 1)
+        var covered = reading(try person())
+        covered.hiddenHands = [.leftWrist]
+        XCTAssertEqual(tip(coach, seconds: 30, covered).kind, .checkSetup, "asking any longer won't help")
+        let raised = reading(try person(leftElbow: SIMD3(0.4, 0.6, 0), leftWrist: SIMD3(0.45, 0.85, 0)))
+        var shown = CoachInstruction.checkSetup
+        for step in 1...10 { shown = coach.update(reading: raised, pitchDegrees: 0, rollDegrees: 0, now: Date(timeIntervalSince1970: 30 + Double(step) / 10)) }
+        XCTAssertEqual(shown.correction, .leftWrist, shown.shootText)
+
+        let empty = LiveCoach(spec: target, switchAfter: 1)
+        empty.details = PhotoDetails(touches: [.init(hand: .leftWrist, object: "a cup", isHeld: true)])
+        empty.handIsEmpty = true
+        XCTAssertEqual(tip(empty, seconds: 30, raised).kind, .checkSetup)
+        empty.handIsEmpty = false
+        for step in 1...10 { shown = empty.update(reading: raised, pitchDegrees: 0, rollDegrees: 0, now: Date(timeIntervalSince1970: 30 + Double(step) / 10)) }
+        XCTAssertEqual(shown.kind, .adjustPose)
+        XCTAssertFalse(shown.shootText.contains("cup"), shown.shootText)
+    }
+
+    func testAHandAtTheWrongHeightIsNotAMatch() throws {
+        let photo = try person(leftElbow: SIMD3(0.35, 0.2, 0.05), leftWrist: SIMD3(0.2, 0.3, 0.2)), live = try person(leftElbow: SIMD3(0.35, 0.22, 0.05), leftWrist: SIMD3(0.24, 0.38, 0.17))
+        func gap(_ rise: Double) -> Double? {
+            let hand = photo.points[.leftWrist]!, higher = CGPoint(x: hand.x, y: hand.y - rise * 0.45)
+            return PoseMatcher.fixes(references: [BodyShape(photo, aspect: 0.75, hands: [.leftWrist: hand])],
+                                     live: BodyShape(live, aspect: 0.75, hands: [.leftWrist: higher]), doubt: [:]).first { $0.joint == .leftWrist }?.handGap
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(gap(0.35)), 1)
+        XCTAssertLessThan(try XCTUnwrap(gap(0.05)), 1)
+    }
+
+    func testALegOnlyThePhotosModelReadsIsAskedAboutOnce() throws {
+        var target = ShotSpec(source: .fallback, subjectBox: box, imageAspect: 0.75)
+        let down = try person()
+        target.body = try person(rightKnee: SIMD3(-0.1, 0.25, 0.3))
+        target.quickBody = down
+        let coach = LiveCoach(spec: target, switchAfter: 1)
+        XCTAssertEqual(tip(coach, seconds: 3, reading(down)).shootText, "Ask them to match their right leg to the photo")
+        XCTAssertTrue(CoachInstruction.compare(.rightAnkle).kind.isMatch, "the shutter doesn't wait for it")
+        XCTAssertEqual(tip(LiveCoach(spec: target, switchAfter: 1), seconds: 9, reading(down)).kind, .hold)
+    }
+
+    func testVisionsSwappedSidesAreTranslatedOnce() throws {
+        let body = try person(leftWrist: SIMD3(0.5, 0.5, 0))
+        let swapped = Dictionary(uniqueKeysWithValues: body.points.filter { $0.key != .rightWrist }.map { ($0.key.mirrored, $0.value) })
+        XCTAssertNil(swapped[.leftWrist], "Vision calls the wrist it misses the left one")
+        let named = body.matched(swapped, aspect: 0.75)
+        XCTAssertEqual(named, body.points.filter { $0.key != .rightWrist })
+        XCTAssertEqual(body.disputed(by: named, aspect: 0.75), [])
+    }
+
+    func testAShootReplaysToTheSameTips() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let recorder = ShootRecorder(folder: folder), coach = LiveCoach(spec: wholeBodyCoach(toward: try person()).spec)
+        coach.framesItself = true
+        recorder.write(.coach(spec: coach.spec, pose: nil, aspect: 0.75))
+        var said: [String] = []
+        for step in 0..<40 {
+            let time = Date(timeIntervalSince1970: Double(step) / 10)
+            let live = reading(step < 20 ? try person(turned: 60) : try person().moved { CGPoint(x: $0.x + 0.3, y: $0.y) })
+            let tip = coach.update(reading: live, pitchDegrees: 3, rollDegrees: 1, now: time)
+            said.append(tip.shootText)
+            recorder.write(.frame(.init(time: time, reading: live, pitch: 3, roll: 1, zoom: coach.zoom, canZoomOut: coach.canZoomOut, canZoomIn: coach.canZoomIn,
+                                        canBrighten: coach.canBrighten, canEnlarge: coach.canEnlarge, region: coach.visibleRegion, details: nil, tip: tip.shootText)))
+        }
+        recorder.finish()
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        let replayed = try ShootRecorder.replay(Data(contentsOf: file))
+        XCTAssertGreaterThan(Set(said).count, 1)
+        XCTAssertEqual(replayed.map(\.then), said)
+        XCTAssertEqual(replayed.map(\.now), said)
+    }
+
+    func testAnArmThatJumpsBetweenReadingsIsNotATip() throws {
+        let coach = bodyCoach(toward: try person()), start = Date()
+        let up = try person(leftWrist: SIMD3(0.45, 0.4, 0)), down = try person()
+        var steady = CoachInstruction.Kind.hold
+        for step in 0..<40 { coach.update(reading: reading(step % 2 == 0 ? up : down), pitchDegrees: 0, rollDegrees: 0, now: start.addingTimeInterval(Double(step) / 10)) }
+        XCTAssertEqual(coach.instruction?.kind, .hold)
+        for step in 40..<80 { steady = coach.update(reading: reading(up), pitchDegrees: 0, rollDegrees: 0, now: start.addingTimeInterval(Double(step) / 10)).kind }
+        XCTAssertEqual(steady, .adjustPose)
+    }
+
+    func testAFrameWithoutABodyKeepsTheLastOne() throws {
+        let coach = bodyCoach(toward: try person()), start = Date()
+        coach.update(reading: reading(try person()), pitchDegrees: 0, rollDegrees: 0, now: start)
+        XCTAssertEqual(coach.update(reading: reading(nil), pitchDegrees: 0, rollDegrees: 0, now: start.addingTimeInterval(0.1)).kind, .hold)
+        XCTAssertNotNil(coach.poseMatch)
+        coach.update(reading: nil, pitchDegrees: 0, rollDegrees: 0, now: start.addingTimeInterval(2))
+        XCTAssertNil(coach.poseMatch)
+    }
+
+    func testZoomTakesOverWhenNobodyCanStepBack() throws {
+        let coach = bodyCoach(toward: try person()), start = Date(), near = try person(scale: 0.6)
+        func kind(from first: Int, to last: Int, _ body: Body3D) -> CoachInstruction.Kind {
+            for step in first..<last { coach.update(reading: reading(body), pitchDegrees: 0, rollDegrees: 0, now: start.addingTimeInterval(Double(step) / 5)) }
+            return coach.instruction!.kind
+        }
+        coach.canZoomOut = true
+        XCTAssertEqual(kind(from: 0, to: 30, near), .stepBack)
+        XCTAssertEqual(kind(from: 30, to: 50, near), .zoomOut)
+        XCTAssertEqual(kind(from: 50, to: 70, try person()), .hold)
+        XCTAssertEqual(kind(from: 70, to: 90, near), .stepBack, "Fixed once, so walking is worth asking for again")
+    }
+
+    func testAlmostTheOtherWayAroundStillTurns() throws {
+        // One model reads a little more than half a turn and the other a little less.
+        let tip = firstTip(from: try person(), toward: try person(turned: 175), quick: try person(turned: 185))
+        XCTAssertTrue([.subjectTurnLeft, .subjectTurnRight].contains(tip.kind))
+    }
+
+    func testVisibleRegionFollowsTheViewfinder() {
+        let tall = FrameMapping.visibleRegion(frameAspect: 0.75, viewSize: CGSize(width: 300, height: 500))
+        XCTAssertEqual(tall.width, 0.8, accuracy: 0.001)
+        XCTAssertEqual(tall.height, 1, accuracy: 0.001)
+        let wide = FrameMapping.visibleRegion(frameAspect: 0.75, viewSize: CGSize(width: 400, height: 400))
+        XCTAssertEqual(wide, CGRect(x: 0, y: 0.125, width: 1, height: 0.75))
     }
 
     func testAngleDifferenceWrapsAround() {
@@ -370,9 +1046,35 @@ final class LiveCoachTests: XCTestCase {
             coach.update(reading: reading(stops: -4), pitchDegrees: 10, rollDegrees: 0,
                          now: start.addingTimeInterval(seconds)).kind
         }
-        XCTAssertEqual(after(0), .sceneLight)
-        XCTAssertEqual(after(5), .sceneLight)
+        for second in 0...5 { XCTAssertEqual(after(Double(second)), .sceneLight) }
         XCTAssertEqual(after(7), .hold)
+    }
+
+    func testAFaceThatStaysDarkIsBrightenedWithTheCamera() {
+        func kinds(canBrighten: Bool) -> [CoachInstruction.Kind] {
+            let coach = LiveCoach(spec: spec, switchAfter: 1), start = Date()
+            var dark = reading()
+            dark.faceLight = -2.8
+            coach.canBrighten = canBrighten
+            return (0...14).reduce(into: []) { kinds, second in
+                let kind = coach.update(reading: dark, pitchDegrees: 10, rollDegrees: 0, now: start.addingTimeInterval(Double(second))).kind
+                if kinds.last != kind { kinds.append(kind) }
+            }
+        }
+        XCTAssertEqual(kinds(canBrighten: true), [.faceShadow, .brightenFace, .hold])
+        XCTAssertEqual(kinds(canBrighten: false), [.faceShadow, .hold], "Already brightened by hand")
+    }
+
+    func testZoomComesSoonerWhenTheyAreFarOff() throws {
+        func secondsToZoom(scale: Double, canZoom: Bool = true) throws -> Double? {
+            let coach = bodyCoach(toward: try person()), start = Date(), far = try person(scale: scale)
+            coach.canZoomIn = canZoom
+            return stride(from: 0, to: 12, by: 0.1).first { coach.update(reading: reading(far), pitchDegrees: 0, rollDegrees: 0, now: start.addingTimeInterval($0)).kind == .zoomIn }
+        }
+        let far = try XCTUnwrap(secondsToZoom(scale: 0.3)), near = try XCTUnwrap(secondsToZoom(scale: 0.36))
+        XCTAssertLessThanOrEqual(far, 5)
+        XCTAssertGreaterThan(near, 7)
+        XCTAssertNil(try secondsToZoom(scale: 0.3, canZoom: false))
     }
 
     func testOutlineStaysWithTheFollowedPerson() {
@@ -493,13 +1195,19 @@ final class LiveCoachTests: XCTestCase {
 
     func testTipsDoNotFlickerAroundTheirLimit() {
         let coach = LiveCoach(spec: spec, switchAfter: 1)
-        func kind(roll: Double) -> CoachInstruction.Kind {
-            for _ in 0..<20 { coach.update(reading: reading(), pitchDegrees: 10, rollDegrees: roll) }
+        var now = Date()
+        func kind(roll: Double, readings: Int = 20) -> CoachInstruction.Kind {
+            for _ in 0..<readings {
+                now += 0.3
+                coach.update(reading: reading(), pitchDegrees: 10, rollDegrees: roll, now: now)
+            }
             return coach.instruction!.kind
         }
         XCTAssertEqual(kind(roll: 3.5), .hold)
-        XCTAssertEqual(kind(roll: 4.5), .level)
-        XCTAssertEqual(kind(roll: 3.5), .level)
+        XCTAssertEqual(kind(roll: 4.5), .hold, "A photo that is ready stays ready through small slips")
+        XCTAssertEqual(kind(roll: 5.5), .level)
+        for roll in stride(from: 5.4, to: 3.5, by: -0.2) { _ = kind(roll: roll, readings: 1) }
+        XCTAssertEqual(kind(roll: 3.5, readings: 5), .level)
         XCTAssertEqual(kind(roll: 2), .hold)
     }
 
@@ -537,6 +1245,25 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(kind(scale: 1.2, after: 17), .checkSetup)
         coach.guidePlacement = PoseGuidePlacement(scale: 0.99)
         XCTAssertEqual(kind(scale: 1.2, after: 17.5), .stepBack)
+    }
+
+    func testATipThatNeverHelpsGoesAwayEvenIfTheyKeepMoving() throws {
+        func secondsOnScreen(_ degreesOff: (Double) -> Double) throws -> (tip: Double, last: CoachInstruction.Kind) {
+            let coach = bodyCoach(toward: try person())
+            var seconds = 0.0, kind = CoachInstruction.Kind.hold
+            for step in 0..<300 {
+                let time = Double(step) / 10
+                kind = coach.update(reading: reading(try person(turned: degreesOff(time))), pitchDegrees: nil, rollDegrees: 0, now: Date(timeIntervalSince1970: time)).kind
+                if kind == .subjectTurnLeft || kind == .subjectTurnRight { seconds += 0.1 }
+            }
+            return (seconds, kind)
+        }
+        let swaying = try secondsOnScreen { 45 + 15 * sin($0 * 1.3) }
+        XCTAssertLessThan(swaying.tip, 13)
+        XCTAssertEqual(swaying.last, .checkSetup, "still not a match")
+        XCTAssertLessThan(try secondsOnScreen { $0.truncatingRemainder(dividingBy: 5) < 0.6 ? 5 : 45 }.tip, 13, "one lucky moment doesn't start it over")
+        XCTAssertEqual(try secondsOnScreen { max(0, 90 - $0 * 6) }.last, .hold, "slow but getting there")
+        XCTAssertEqual(try secondsOnScreen { $0 < 15 ? 45 : 20 }.last, .hold, "close enough after the tip gave up")
     }
 
     func testMovingTheGuideKeepsTheSubject() {
@@ -619,7 +1346,7 @@ final class LiveCoachTests: XCTestCase {
         let viewSize = CGSize(width: 393, height: 852)
         let spec = ShotSpec(source: .pose2D, silhouette: outline, imageAspect: 4.0 / 3.0)
         for point in FrameMapping.cutout(for: spec, viewSize: viewSize) {
-            XCTAssertTrue((0...viewSize.width).contains(point.x), "drawn x \(point.x) is off screen")
+            XCTAssertTrue((-0.001...viewSize.width + 0.001).contains(point.x), "drawn x \(point.x) is off screen")
         }
     }
 }

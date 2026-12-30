@@ -30,7 +30,7 @@ func exposure(_ image: UIImage, stops: CGFloat) -> UIImage? {
     return CIContext().createCGImage(output, from: input.extent).map { UIImage(cgImage: $0) }
 }
 
-/// Moves the subject sideways. Nil when the crop would also cut off a head or feet the photo shows.
+/// Moves the subject sideways, which also brings them a third closer. Nil when the crop would also cut off a head or feet the photo shows.
 func sideways(_ image: UIImage, _ analysis: PhotoAnalysis, x: CGFloat) -> UIImage? {
     let box = FrameMapping.boundingBox(of: analysis.shotSpec.silhouette) ?? analysis.subjectBox
     if let box, box.maxY < 0.99, box.height > 0.7 { return nil }
@@ -60,29 +60,29 @@ func passerby(_ image: UIImage, _ analysis: PhotoAnalysis) -> UIImage? {
     }
 }
 
-let good: Set<CoachInstruction.Kind> = [.hold, .checkSetup]
+let good: Set<CoachInstruction.Kind> = [.hold, .detail, .checkSetup]
 let breaks = [
     Break(name: "unchanged", expected: good) { image, _ in render(image) { frame, _ in image.draw(in: frame) } },
     Break(name: "tiny crop", expected: good) { image, _ in crop(image, x: 0.01, y: 0.01, scale: 0.98) },
     Break(name: "slightly darker", expected: good) { image, _ in exposure(image, stops: -0.4) },
     Break(name: "passerby", expected: good, apply: passerby),
     Break(name: "too close", expected: [.stepBack, .tiltDown, .tiltUp]) { image, _ in crop(image, x: 0.175, y: 0.175, scale: 0.65) },
-    Break(name: "subject too far left", expected: [.panLeft]) { image, analysis in sideways(image, analysis, x: 0.25) },
-    Break(name: "subject too far right", expected: [.panRight]) { image, analysis in sideways(image, analysis, x: 0) },
+    Break(name: "subject too far left", expected: [.panLeft, .stepBack]) { image, analysis in sideways(image, analysis, x: 0.25) },
+    Break(name: "subject too far right", expected: [.panRight, .stepBack]) { image, analysis in sideways(image, analysis, x: 0) },
     Break(name: "bottom cut off", expected: [.tiltDown, .stepBack]) { image, _ in crop(image, x: 0.15, y: 0, scale: 0.7) },
     Break(name: "much darker", expected: [.sceneLight, .faceShadow]) { image, _ in exposure(image, stops: -2.5) },
     Break(name: "much brighter", expected: [.sceneLight]) { image, _ in exposure(image, stops: 2.5) },
 ]
 
 /// The same steps the camera runs on each frame.
-func liveReading(_ image: UIImage, targetX: CGFloat) -> LiveReading? {
+func liveReading(_ image: UIImage, target: CGRect = LiveSubjectSelector.anywhere) -> LiveReading? {
     guard let cgImage = image.cgImage else { return nil }
     let size = CGSize(width: cgImage.width, height: cgImage.height)
     let focal = LensModel.focalLengthPixels(imageSize: size, equivalentMM: LensModel.phoneMainEquivalentMM)
     let intrinsics = LensModel.intrinsicsData(width: cgImage.width, height: cgImage.height, focalPixels: focal)
     let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [.cameraIntrinsics: intrinsics as CFData])
     var reading = LiveFrameAnalyzer.reading(using: handler, image: CIImage(cgImage: cgImage), frameSize: size, focalPixels: focal,
-                                            subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, targetX: targetX)
+                                            subjectHeightMeters: ShotSpecEstimator.defaultSubjectHeight, target: target)
     LiveFrameAnalyzer.measureLight(in: CIImage(cgImage: cgImage), using: handler, for: &reading)
     return reading
 }
@@ -100,6 +100,19 @@ func load(_ url: URL) -> UIImage? {
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+if CommandLine.arguments.contains("replay") {
+    let files = folder.pathExtension == "jsonl" ? [folder] : try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension == "jsonl" }.sorted { $0.path < $1.path }
+    for file in files {
+        let frames = try ShootRecorder.replay(Data(contentsOf: file))
+        guard let start = frames.first?.time else { continue }
+        print("\(file.lastPathComponent): \(frames.count) frames, the same tip on \(100 * frames.filter { $0.then == $0.now }.count / frames.count)%")
+        for (index, frame) in frames.enumerated() where index == 0 || frames[index - 1].then != frame.then || frames[index - 1].now != frame.now {
+            print(String(format: "%6.1f s  ", frame.time.timeIntervalSince(start)) + (frame.then == frame.now ? frame.now : "then: \(frame.then) | now: \(frame.now)"))
+        }
+    }
+    exit(0)
+}
 let limit = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2]) ?? 40 : 40
 let photos = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
     .filter { ["jpg", "jpeg"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
@@ -133,8 +146,8 @@ func evaluate(_ url: URL) async -> Outcome? {
     var outcome = Outcome(guideMoved: false)
     for item in breaks {
         guard let broken = item.apply(image, reference),
-              let reading = liveReading(broken, targetX: target.midX) else { continue }
-        outcome.given.append((item.name, coach(placement).update(reading: reading, pitchDegrees: 0, rollDegrees: 0)))
+              let reading = liveReading(broken, target: target) else { continue }
+        outcome.given.append((item.name, coach(placement).update(reading: reading, pitchDegrees: nil, rollDegrees: 0)))
     }
     return outcome
 }
@@ -152,7 +165,7 @@ func record(_ outcome: Outcome?) {
         guard let item = breaks.first(where: { $0.name == name }) else { continue }
         var row = results[name] ?? (0, 0)
         row.total += 1
-        if instruction.kind == .hold { ready[name, default: 0] += 1 }
+        if instruction.kind.isMatch { ready[name, default: 0] += 1 }
         if item.expected.contains(instruction.kind) { row.hit += 1 }
         else { wrong[name, default: [:]][instruction.text, default: 0] += 1 }
         results[name] = row

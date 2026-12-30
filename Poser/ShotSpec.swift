@@ -29,9 +29,9 @@ enum CameraHeightBucket: String, CaseIterable {
 
 /// Where the reference photo was taken from. Camera height and angles are relative to the
 /// subject's body; distance is absolute for a subject of `subjectHeightMeters`.
-struct ShotSpec: Equatable {
-    enum Source: String { case pose3D, pose2D, fallback }
-    enum FocalSource: Equatable { case exif(millimeters: Double), assumedPhoneLens }
+struct ShotSpec: Codable, Equatable {
+    enum Source: String, Codable { case pose3D, pose2D, fallback }
+    enum FocalSource: Codable, Equatable { case exif(millimeters: Double), assumedPhoneLens }
 
     let source: Source
     /// Camera height above the ground divided by the subject's height.
@@ -54,13 +54,18 @@ struct ShotSpec: Equatable {
     let imageAspect: CGFloat
     /// See `FaceLight.stops`. Nil when no face was readable.
     var faceLight: Double? = nil
+    var faceTurn: FaceTurn? = nil
     var light: PhotoLight? = nil
     /// Head and torso joints in photo coordinates. Unlike an outline, their spacing keeps growing
     /// when the body runs past the edge.
     var torsoJoints: [PoseJoint: CGPoint] = [:]
     var body: Body3D? = nil
-    /// The same person read by the model the live camera uses. See `PoseMatcher.compare(references:live:seen:)`.
+    /// The same person read by the model the live camera uses. See `PoseMatcher.compare(references:live:doubt:)`.
     var quickBody: Body3D? = nil
+    /// Joints Vision sees anywhere in the photo, by the body's names. Without them, a limb is hidden. Nil when Vision didn't find the person.
+    var seenJoints: Set<PoseJoint>? = nil
+    /// See `HandReader.hands`.
+    var hands: [PoseJoint: CGPoint]? = nil
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,

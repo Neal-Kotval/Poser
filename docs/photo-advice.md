@@ -44,4 +44,5 @@ These come from tests on a Mac or in the simulator, not from real shoots. Decemb
 - **A fine-tuned Qwen vision model and cloud Gemini advice.** Qwen gave poor results, and Gemini meant sending photos to a cloud service.
 - **Judging a shot without a reference.** Apple's aesthetics score, FocalNet, and a model trained on Unsplash Lite did not beat simple rules.
 - **CLIP for scene matching.** It tied Apple's built-in labels, so it wasn't worth bundling.
-- **Finishing tips about leaning, crossed arms, bags, books, and flowers.** The model didn't read them reliably enough.
+- **Finishing tips about leaning, crossed arms, bags, books, and flowers from one look at the whole person.** The model didn't read them reliably enough. Close-ups of each hand, checked against the 3D body, work: see [live coaching](live-coaching.md).
+- **Mood, such as "look more relaxed".** Apple's model refused both looks on 24 of 53 faces, and all 24 were people who weren't smiling.

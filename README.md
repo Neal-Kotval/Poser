@@ -81,7 +81,7 @@ Working: live coach, scene matching and accounts. Shared poses are built but tur
 
 Next:
 
-1. Test live coaching ([what to check](docs/live-coaching.md#next)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
+1. Test live coaching ([what to check](docs/live-coaching.md#pick-up-here)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
 2. [Finish turning on shared poses](docs/sharing-handoff.md#left-to-do-before-sharing-goes-on).
 3. Prepare for release: replace the bundled photos, add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
 

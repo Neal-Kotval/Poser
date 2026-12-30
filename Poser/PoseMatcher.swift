@@ -4,12 +4,36 @@ import simd
 
 struct PoseMatch {
     let score: Int
+    /// Only for flat poses. A 3D body has `fixes`.
     var cue: String
     let comparedJoints: Int
     var correction: PoseJoint?
     /// Degrees they should turn to their right, and that the camera should be higher. Only known from a 3D body.
     var turnDegrees = 0.0
     var riseDegrees = 0.0
+    /// What is left to change in the pose itself once the turn and the camera's height are taken out.
+    var fixes: [PoseFix] = []
+}
+
+/// One arm, leg or lean that differs from the reference.
+struct PoseFix {
+    enum Move: String, CaseIterable { case raise, lower, outward, inward, forward, back, bend, straighten, left, right }
+
+    /// The end of the limb, or nil for the upper body.
+    let joint: PoseJoint?
+    let degrees: Double
+    /// How many degrees closer to the reference a small move each way brings it.
+    let gains: [Move: Double]
+    /// Where that hand rests in the reference.
+    var spot: BodyShape.HandSpot?
+    /// Whether the live hand is about where the reference has it.
+    var isNear = false
+    /// How far the hand itself is from its place, where 1 is the most that still counts as there. Zero when only the wrist is known.
+    var handGap = 0.0
+    var isThere: Bool { spot != nil && isNear }
+    var best: Move {
+        Move.allCases.max { gains[$0, default: -.infinity] < gains[$1, default: -.infinity] } ?? .raise
+    }
 }
 
 enum PoseMatcher {
@@ -44,52 +68,197 @@ enum PoseMatcher {
 
     /// Compares 3D bodies, which also covers limbs that are hidden or point at the camera.
     /// `references` are readings of one photo by different models. Each model has its own habits, so a difference
-    /// only counts when all of them show it. `seen` holds the joints Vision found as well: the rest are partly
-    /// guessed, so they get more room. Pass nil when `live` is as exact as the reference.
-    static func compare(references: [BodyShape], live: BodyShape, seen: Set<PoseJoint>? = nil) -> PoseMatch? {
+    /// only counts when all of them show it. `doubt` is extra room in degrees for joints that may be misread.
+    /// `exposed` are the ends of live limbs that clearly show although the photo hides them, see `judges`.
+    /// `uprightTip` is the `tipDegrees` someone standing straight would have, going by how the phone is held.
+    static func compare(references: [BodyShape], live: BodyShape, doubt: [PoseJoint: Double] = [:],
+                        exposed: Set<PoseJoint> = [], uprightTip: Double? = nil) -> PoseMatch? {
         guard let reference = references.first else { return nil }
-        let parts = differences(references: references, live: live, seen: seen)
+        let parts = differences(references: references, live: live, doubt: doubt, exposed: exposed)
         guard !parts.isEmpty else { return nil }
         let score = score(parts)
-        var match = PoseMatch(score: score, cue: "Pose is close to the reference", comparedJoints: reference.shown.intersection(live.shown).count)
+        // Several small differences and none worth naming.
+        let isClose = parts.max { $0.degrees * $0.weight < $1.degrees * $1.weight }.map { $0.degrees < 25 } ?? true
+        var match = PoseMatch(score: isClose ? max(score, 85) : score, cue: "", comparedJoints: reference.shown.intersection(live.shown).count)
         let turns = references.map { target in
             target.yawDegrees.flatMap { yaw in live.yawDegrees.map { LiveCoach.angleDifference(yaw, $0) } } ?? 0
         }
-        match.turnDegrees = agreed(turns)
+        // Nearly the other way around, one reading can say left and the other right.
+        match.turnDegrees = agreed(turns.map { turns[0] + LiveCoach.angleDifference($0, turns[0]) })
         // A camera at another height tips the whole body. If tipping it back doesn't help, they are only leaning.
-        let rise = agreed(references.map { $0.tipDegrees - live.tipDegrees })
-        if self.score(differences(references: references, live: live.tipped(by: rise), seen: seen)) > score { match.riseDegrees = rise }
-        if score >= 85 { return match }
-        let upright = SIMD3<Float>(0, 1, 0)
-        let lean = (target: degrees(reference.back, upright), live: degrees(live.back, upright))
-        if abs(lean.target - lean.live) > 45 {
-            match.cue = lean.target > lean.live ? "Lie back like the reference" : "Sit or stand up like the reference"
-        } else if score < 35 {
-            match.cue = "This is a different pose. Check the reference photo"
-        } else if let worst = parts.max(by: { $0.degrees * $0.weight < $1.degrees * $1.weight }), worst.degrees >= 25 {
-            match.cue = worst.cue ?? cue(for: worst.joint, reference: reference, live: live)
-            if worst.cue == nil { match.correction = worst.joint }
-        } else {
-            return PoseMatch(score: 85, cue: match.cue, comparedJoints: match.comparedJoints,
-                             turnDegrees: match.turnDegrees, riseDegrees: match.riseDegrees)
+        func wanted(from tip: Double) -> Double { agreed(references.map { $0.tipDegrees - tip }) }
+        var rise = wanted(from: live.tipDegrees)
+        // A higher camera tips the legs as well, and leaning only the upper body. When the legs don't settle it,
+        // the phone's own tilt has to show the difference too.
+        func legs(_ body: BodyShape) -> Double {
+            let off = differences(references: references, live: body, doubt: doubt, exposed: exposed).filter { [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle].contains($0.joint) }
+            return off.reduce(0) { $0 + $1.degrees } / Double(max(off.count, 1))
         }
+        if let uprightTip, legs(live) - legs(live.tipped(by: rise)) < abs(rise) * 0.2 { rise = agreed([rise, wanted(from: uprightTip)]) }
+        if self.score(differences(references: references, live: live.tipped(by: rise), doubt: doubt, exposed: exposed)) > score { match.riseDegrees = rise }
+        match.fixes = fixes(references: references, live: live.turned(by: match.turnDegrees).tipped(by: match.riseDegrees), doubt: doubt, exposed: exposed)
         return match
     }
 
-    private static func degrees(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Double {
-        Double(acos(max(-1, min(1, simd_dot(a, b) / max(simd_length(a) * simd_length(b), 1e-6))))) * 180 / .pi
+    /// The readings of the photo that count for a limb. When the photo hides it they are guesses, and any pose that fits one
+    /// of them would pass. The first comes from the better model. The others make up for the live model guessing the same way,
+    /// so they don't count when the live limb is in plain sight.
+    private static func judges(_ references: [BodyShape], _ root: PoseJoint, _ bend: PoseJoint, _ end: PoseJoint, exposed: Set<PoseJoint>) -> [BodyShape] {
+        guard let first = references.first, exposed.contains(end) else { return references }
+        return references.filter { degrees($0.line(root, bend), first.line(root, bend)) < agreement && degrees($0.line(root, end), first.line(root, end)) < agreement }
+    }
+    private static let agreement = 40.0
+
+    /// Joints to compare. A knee the photo shows and the live view doesn't is below the frame, so it can't be where the photo has it.
+    private static func compared(_ references: [BodyShape], _ live: BodyShape) -> Set<PoseJoint> {
+        let first = references[0]
+        let below = limbs.filter { limb in
+            limb.root == .leftHip || limb.root == .rightHip ? first.shown.isSuperset(of: [limb.root, limb.bend]) && !live.shown.contains(limb.bend)
+                && references.allSatisfy { degrees($0.line(limb.root, limb.bend), first.line(limb.root, limb.bend)) < agreement } : false
+        }
+        return first.shown.intersection(live.shown).union(below.flatMap { [$0.root, $0.bend] })
     }
 
+    /// Limbs in plain sight in the photo that the live camera's model reads as pointing somewhere else entirely. It would
+    /// read the right pose just as wrong, so only a person can compare them. `seen` is what Vision found in the photo, if it found anyone.
+    static func unreadable(_ references: [BodyShape], seen: Set<PoseJoint>?) -> [PoseJoint] {
+        guard references.count > 1 else { return [] }
+        let shown = references[0].shown.intersection(seen ?? references[0].shown)
+        return limbs.filter { limb in
+            shown.isSuperset(of: [limb.root, limb.bend]) && [limb.bend, limb.end].contains { end in
+                shown.contains(end) && references.dropFirst().allSatisfy { degrees($0.line(limb.root, end), references[0].line(limb.root, end)) > 60 }
+            }
+        }.map(\.end)
+    }
+
+    /// `live` already faces the way the reference does.
+    /// How far a hand can be from its place, in torso lengths. Two readings of the same photo are almost never this far apart.
+    private static let handRoom: Float = 0.3
+    /// The same for the hand itself. On a retake it moved less than 0.1 in 97 of 100 photos.
+    private static let handSpace: Float = 0.25
+    /// Where there is no name for the place, people have more room.
+    private static let openSpace: Float = 0.4
+
+    /// In the same units as `PoseFix.handGap`. Nil unless both show the hand.
+    private static func handGap(_ references: [BodyShape], _ live: BodyShape, from spot: BodyShape.HandSpot?, wrist: PoseJoint) -> Double? {
+        guard live.hands[wrist] != nil, references.first?.hands[wrist] != nil else { return nil }
+        let isLeft = wrist == .leftWrist, base = spot ?? .side, hand = live.handOffset(from: base, isLeft: isLeft, byHand: true)
+        return references.map { Double(simd_distance($0.handOffset(from: base, isLeft: isLeft, byHand: true), hand) / (spot == nil ? openSpace : handSpace)) }.min()
+    }
+
+    private static func spot(_ references: [BodyShape], wrist: PoseJoint) -> BodyShape.HandSpot? {
+        let spots = Set(references.compactMap { $0.handSpot(isLeft: wrist == .leftWrist) })
+        return spots.count == 1 ? references[0].handSpot(isLeft: wrist == .leftWrist) : nil
+    }
+
+    /// How far the limbs and head of the same person turned between two readings by the same model.
+    static func movement(from old: BodyShape, to new: BodyShape) -> Double {
+        let parts = limbs.filter { new.shown.isSuperset(of: [$0.root, $0.bend]) }
+            .flatMap { new.shown.contains($0.end) ? [($0.root, $0.bend), ($0.bend, $0.end)] : [($0.root, $0.bend)] }
+        let head = old.ears.flatMap { before in new.ears.map { degrees(before, $0) } } ?? 0
+        return parts.reduce(head) { max($0, degrees(old.line($1.0, $1.1), new.line($1.0, $1.1))) }
+    }
+
+    static func fixes(references: [BodyShape], live: BodyShape, doubt: [PoseJoint: Double], exposed: Set<PoseJoint> = []) -> [PoseFix] {
+        guard let first = references.first else { return [] }
+        let shown = compared(references, live)
+        var fixes: [PoseFix] = []
+        for limb in limbs where shown.isSuperset(of: [limb.root, limb.bend]) {
+            let showsEnd = shown.contains(limb.end)
+            let references = judges(references, limb.root, limb.bend, limb.end, exposed: exposed)
+            /// The upper and lower half of the limb, each against the reference that agrees with it most.
+            func errors(_ body: BodyShape) -> (upper: Double, lower: Double) {
+                let upper = references.map { degrees($0.line(limb.root, limb.bend), body.line(limb.root, limb.bend)) }.min() ?? 0
+                guard showsEnd else { return (upper, 0) }
+                let lower = references.map { target in
+                    let part = degrees(target.line(limb.bend, limb.end), body.line(limb.bend, limb.end))
+                    let whole = (target.line(limb.root, limb.end), body.line(limb.root, limb.end))
+                    // A slightly bent elbow turns the forearm a lot while the hand barely moves.
+                    guard min(simd_length(whole.0), simd_length(whole.1)) > 0.1 else { return part }
+                    return (part + degrees(whole.0, whole.1)) / 2
+                }.min() ?? 0
+                return (upper, lower)
+            }
+            let now = errors(live)
+            let worst = max(now.upper - (doubt[limb.bend] ?? 0), showsEnd ? now.lower - (doubt[limb.end] ?? 0) : 0)
+            let isArm = showsEnd && (limb.end == .leftWrist || limb.end == .rightWrist)
+            let spot = isArm ? spot(references, wrist: limb.end) : nil
+            let gap = isArm ? handGap(references, live, from: spot, wrist: limb.end) : nil
+            // Without a place to name, only a wrong angle says which way to move.
+            guard worst > 0 || (spot != nil && (gap ?? 0) > 0) else { continue }
+            let isLeft = limb.root == .leftShoulder || limb.root == .leftHip
+            var gains: [PoseFix.Move: Double] = [:]
+            for (move, body) in moves(limb.root, limb.bend, limb.end, of: live, isLeft: isLeft, bends: showsEnd) {
+                let then = errors(body)
+                gains[move] = now.upper + now.lower - then.upper - then.lower
+            }
+            // A hanging arm starts the same way whether it goes out or up, so where it ends decides the word.
+            let vague: [PoseFix.Move] = first.line(limb.root, showsEnd ? limb.end : limb.bend).y > 0 ? [.outward, .inward, .forward, .back] : [.raise]
+            for move in vague { gains[move]? -= 1 }
+            var fix = PoseFix(joint: limb.end, degrees: worst, gains: gains)
+            if showsEnd, limb.root == .leftShoulder || limb.root == .rightShoulder {
+                fix.spot = spot
+                fix.handGap = gap ?? 0
+                let base = spot ?? .side, hand = live.handOffset(from: base, isLeft: isLeft)
+                let wristIsNear = references.contains { simd_distance($0.handOffset(from: base, isLeft: isLeft), hand) < handRoom }
+                fix.isNear = spot == nil ? wristIsNear : gap.map { $0 < 1 } ?? wristIsNear
+            }
+            fixes.append(fix)
+        }
+        guard !fixes.isEmpty || shown.count >= 4 else { return [] }
+        if shown.isSuperset(of: [.leftShoulder, .rightShoulder, .leftHip, .rightHip]), let facing = live.facing {
+            let lean = references.map { degrees($0.back, live.back) }.min() ?? 0
+            let off = simd_normalize(first.back) - simd_normalize(live.back)
+            let left = Double(simd_dot(off, facing.left)), front = Double(simd_dot(off, facing.front))
+            fixes.append(PoseFix(joint: nil, degrees: lean, gains: [.left: left, .right: -left, .forward: front, .back: -front]))
+        }
+        return fixes
+    }
+
+    /// The limb after a small move in each direction someone can be asked for.
+    private static func moves(_ root: PoseJoint, _ bend: PoseJoint, _ end: PoseJoint, of live: BodyShape,
+                              isLeft: Bool, bends: Bool) -> [(PoseFix.Move, BodyShape)] {
+        let start = live.joints[root]!, upper = live.line(root, bend), lower = live.line(bend, end)
+        func turned(_ line: SIMD3<Float>, toward goal: SIMD3<Float>) -> simd_quatf? {
+            let axis = simd_cross(line, goal)
+            guard simd_length(axis) > 0.001 else { return nil }
+            // Stops at the goal, so an arm that already hangs can't be lowered further.
+            return simd_quatf(angle: Float(min(20, degrees(line, goal)) * .pi / 180), axis: simd_normalize(axis))
+        }
+        var goals: [(PoseFix.Move, SIMD3<Float>)] = [(.raise, SIMD3(0, 1, 0)), (.lower, SIMD3(0, -1, 0))]
+        if let facing = live.facing {
+            let out = facing.left * (isLeft ? 1 : -1)
+            goals += [(.outward, out), (.inward, -out), (.forward, facing.front), (.back, -facing.front)]
+        }
+        var result = goals.compactMap { move, goal in
+            turned(bends ? upper + lower : upper, toward: goal).map { turn in
+                (move, live.moving([bend: start + turn.act(upper), end: start + turn.act(upper + lower)]))
+            }
+        }
+        if bends {
+            // A straight limb can only fold one way: hands come forward and feet go back.
+            let fold = live.facing.map { $0.front * (bend == .leftKnee || bend == .rightKnee ? -1 : 1) } ?? .zero
+            let folded = degrees(upper, lower) > 15 ? -upper : -upper + fold * simd_length(upper) * 1.5
+            for (move, goal) in [(PoseFix.Move.straighten, upper), (.bend, folded)] {
+                if let turn = turned(lower, toward: goal) { result.append((move, live.moving([end: start + upper + turn.act(lower)]))) }
+            }
+        }
+        return result
+    }
+
+    private static func degrees(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Double { BodyShape.degrees(a, b) }
+
     /// Empty when too little of the body shows in both.
-    private static func differences(references: [BodyShape], live: BodyShape, seen: Set<PoseJoint>?) -> [Part] {
-        let shown = references[0].shown.intersection(live.shown)
+    private static func differences(references: [BodyShape], live: BodyShape, doubt: [PoseJoint: Double], exposed: Set<PoseJoint>) -> [Part] {
+        let shown = compared(references, live)
         func least(_ difference: (BodyShape) -> Double) -> Double { references.map(difference).min() ?? 0 }
-        func room(_ joints: PoseJoint...) -> Double { seen.map { $0.isSuperset(of: joints) ? 0 : 25 } ?? 0 }
 
         var parts: [Part] = []
         for limb in limbs where shown.isSuperset(of: [limb.root, limb.bend]) {
+            let judges = judges(references, limb.root, limb.bend, limb.end, exposed: exposed)
+            func least(_ difference: (BodyShape) -> Double) -> Double { judges.map(difference).min() ?? 0 }
             let upper = least { degrees($0.line(limb.root, limb.bend), live.line(limb.root, limb.bend)) }
-            parts.append(Part(joint: limb.bend, degrees: max(0, upper - room(limb.root, limb.bend)), weight: limb.weight))
+            parts.append(Part(joint: limb.bend, degrees: max(0, upper - (doubt[limb.bend] ?? 0)), weight: limb.weight))
             guard shown.contains(limb.end) else { continue }
             // A slightly bent elbow turns the forearm a lot while the hand barely moves.
             let lower = least {
@@ -98,21 +267,23 @@ enum PoseMatcher {
                 guard min(simd_length(whole.0), simd_length(whole.1)) > 0.1 else { return part }
                 return (part + degrees(whole.0, whole.1)) / 2
             }
-            parts.append(Part(joint: limb.end, degrees: max(0, lower - room(limb.bend, limb.end)), weight: limb.weight))
+            parts.append(Part(joint: limb.end, degrees: max(0, lower - (doubt[limb.end] ?? 0)), weight: limb.weight))
         }
-        guard parts.count >= 2 else { return [] }
+        let isPortrait = references[0].isPortrait
+        guard parts.count >= 2 || isPortrait else { return [] }
         if shown.isSuperset(of: [.leftShoulder, .rightShoulder, .leftHip, .rightHip]) {
-            parts.append(Part(joint: .neck, degrees: least { degrees($0.back, live.back) }, cue: "Match how the body leans in the reference"))
+            parts.append(Part(joint: .neck, degrees: least { degrees($0.back, live.back) }))
         }
-        if shown.isSuperset(of: [.leftShoulder, .rightShoulder]) {
+        // A portrait often cuts off one shoulder, and the other one says where it is.
+        if shown.isSuperset(of: [.leftShoulder, .rightShoulder]) || isPortrait && !shown.isDisjoint(with: [.leftShoulder, .rightShoulder]) {
             parts.append(Part(joint: .leftShoulder, degrees: least {
                 degrees($0.line(.leftShoulder, .rightShoulder), live.line(.leftShoulder, .rightShoulder))
-            }, cue: "Level your shoulders like the reference"))
+            }))
         }
         return parts
     }
 
-    private static let limbs: [(root: PoseJoint, bend: PoseJoint, end: PoseJoint, weight: Double)] = [
+    static let limbs: [(root: PoseJoint, bend: PoseJoint, end: PoseJoint, weight: Double)] = [
         (.leftShoulder, .leftElbow, .leftWrist, 1.5), (.rightShoulder, .rightElbow, .rightWrist, 1.5),
         (.leftHip, .leftKnee, .leftAnkle, 1), (.rightHip, .rightKnee, .rightAnkle, 1)
     ]
@@ -121,19 +292,6 @@ enum PoseMatcher {
     private static func agreed(_ values: [Double]) -> Double {
         guard values.allSatisfy({ $0 > 0 }) || values.allSatisfy({ $0 < 0 }) else { return 0 }
         return values.min { abs($0) < abs($1) } ?? 0
-    }
-
-    private static func cue(for joint: PoseJoint, reference: BodyShape, live: BodyShape) -> String {
-        guard let limb = limbs.first(where: { $0.bend == joint || $0.end == joint }) else { return "Match the reference pose" }
-        let isLeft = limb.root == .leftShoulder || limb.root == .leftHip
-        let part = "your \(isLeft ? "left" : "right") \(limb.root == .leftShoulder || limb.root == .rightShoulder ? "arm" : "leg")"
-        let move = reference.line(limb.root, joint) / max(simd_length(reference.back), 0.1)
-            - live.line(limb.root, joint) / max(simd_length(live.back), 0.1)
-        let out = live.facing.map { simd_dot(move, $0.left) * (isLeft ? 1 : -1) } ?? 0
-        let forward = live.facing.map { simd_dot(move, $0.front) } ?? 0
-        if abs(move.y) >= max(abs(out), abs(forward)) { return "\(move.y > 0 ? "Raise" : "Lower") \(part)" }
-        if abs(out) >= abs(forward) { return out > 0 ? "Move \(part) outward" : "Bring \(part) inward" }
-        return "Move \(part) \(forward > 0 ? "forward" : "back")"
     }
 
     private static func score(_ parts: [Part]) -> Int {
