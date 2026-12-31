@@ -700,37 +700,51 @@ struct HomeView: View {
         Text(title).font(.poser(20, .semibold)).accessibilityAddTraits(.isHeader)
     }
 
+    private func shelfHeading(_ title: String, @ViewBuilder action: () -> some View) -> some View {
+        HStack {
+            heading(title)
+            Spacer()
+            action()
+        }
+        .frame(minHeight: 44)
+        .padding(.horizontal, 20)
+    }
+
     private var boardShelf: some View {
         VStack(alignment: .leading, spacing: 0) {
-            heading("Boards").padding(.horizontal, 20).padding(.top, 14)
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(bookmarks.boards) { board in
-                        Button { show(board: board) } label: { cover(board).frame(width: 158) }
-                            .buttonStyle(.poser)
-                            .contextMenu { boardMenu(board) }
-                            .transition(.pop(reduceMotion))
-                    }
-                    Button { boardSheet = .new([]) } label: { NewBoardCover().frame(width: 158) }.buttonStyle(.poser)
-                    if bookmarks.boards.isEmpty {
-                        Text("Going somewhere?\nCollect poses for it\nbefore you leave.")
-                            .font(.poser(15)).foregroundStyle(Color.poserSecondary)
-                            .frame(minHeight: 128)
-                    }
+            shelfHeading("Boards") {
+                if !bookmarks.boards.isEmpty {
+                    TextAction("New board") { boardSheet = .new([]) }
                 }
-                .padding(.horizontal, 20)
             }
-            .scrollIndicators(.hidden)
-            .scrollClipDisabled()
-            .padding(.top, 20)
-            if !wallTiles.isEmpty {
-                HStack {
-                    heading("All saved")
-                    Spacer()
-                    TextAction("Select") { select(true) }.opacity(selecting ? 0 : 1)
+            .padding(.top, 8)
+            if bookmarks.boards.isEmpty {
+                Button { boardSheet = .new([]) } label: { FirstBoardRow() }
+                    .buttonStyle(.poser)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .transition(.opacity)
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(bookmarks.boards) { board in
+                            Button { show(board: board) } label: { cover(board) }
+                                .buttonStyle(.poser)
+                                // As wide as the photos below, so the edges line up.
+                                .containerRelativeFrame(.horizontal) { width, _ in (width - 54) / 2 }
+                                .contextMenu { boardMenu(board) }
+                                .transition(.pop(reduceMotion))
+                        }
+                    }
+                    .padding(.horizontal, 20)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+                .padding(.top, 8)
+            }
+            if !wallTiles.isEmpty {
+                shelfHeading("All saved") { TextAction("Select") { select(true) }.opacity(selecting ? 0 : 1) }
+                    .padding(.top, 16)
             }
         }
         .opacity(selecting ? 0.4 : 1)

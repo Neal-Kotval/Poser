@@ -74,12 +74,31 @@ struct BoardCover: View {
 struct NewBoardCover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            RoundedRectangle(cornerRadius: 20).fill(Color.poserTile)
+            RoundedRectangle(cornerRadius: 20).fill(Color.poserSheetTile)
                 .frame(height: 128)
                 .overlay { Icon(name: "plus", size: 28) }
             Text("New board").font(.poser(17, .semibold))
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Stands where the boards go until there is one.
+struct FirstBoardRow: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            Icon(name: "plus", size: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("New board").font(.poser(17, .semibold))
+                Text("Collect poses for a trip").font(.poser(15)).foregroundStyle(Color.poserSecondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 18).padding(.vertical, 16)
+        .background(Color.poserTile, in: .rect(cornerRadius: 20))
+        .contentShape(.rect(cornerRadius: 20))
         .accessibilityElement(children: .combine)
     }
 }
@@ -122,7 +141,7 @@ struct BoardForm: View {
                     .onSubmit(save)
                     .padding(.horizontal, 18)
                     .frame(minHeight: 56)
-                    .background(Color.poserTile, in: RoundedRectangle(cornerRadius: 18))
+                    .background(Color.poserSheetTile, in: RoundedRectangle(cornerRadius: 18))
                     .contentShape(Rectangle())
                     .onTapGesture { typing = true }
                     .padding(.top, 20)

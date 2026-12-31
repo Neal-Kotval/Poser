@@ -27,6 +27,8 @@ extension Color {
     static let poserLine = tone(0xE7E7E9, 0x2E2E30)
     static let poserToast = tone(0x1C1C1E, 0x2A2A2D)
     static let poserSheet = tone(0xFFFFFF, 0x222224)
+    /// Boxes on a sheet, where a tile would not show in the dark.
+    static let poserSheetTile = tone(0xF2F2F3, 0x323235)
     static let poserAvatar = tone(0xD6E4FF, 0x3A3A3E)
     static let poserPaperTile = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 1, alpha: 0.72) })
     static let poserBlank = tone(0xE8E8EA, 0x2A2A2D)
