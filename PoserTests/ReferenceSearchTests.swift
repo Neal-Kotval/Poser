@@ -144,12 +144,22 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertNotNil(SharedPhotos.folder, "The app can't open the folder the share menu writes to")
     }
 
-    func testOnlyPinterestLinksAreLoaded() {
-        for link in ["https://pin.it/5RssiRohH", "https://www.pinterest.com/pin/1/", "https://br.pinterest.com/pin/1/", "https://pinterest.co.uk/pin/1/"] {
-            XCTAssertNotNil(SharedPhotos.pin(in: Data(link.utf8)), link)
+    func testLinksAreFoundInWhatAppsShare() {
+        XCTAssertEqual(SharedPhotos.page(in: Data("https://pin.it/5RssiRohH".utf8))?.host(), "pin.it")
+        for text in ["http://example.com/1", "file:///photo.jpg", "poser-share://import", "hello", ""] {
+            XCTAssertNil(SharedPhotos.page(in: Data(text.utf8)), text)
         }
-        for link in ["http://pin.it/1", "https://pinterest.com.evil.com/1", "https://notpinterest.com/1", "https://example.com/pin.it", "file:///pin.it", ""] {
-            XCTAssertNil(SharedPhotos.pin(in: Data(link.utf8)), link)
+        XCTAssertEqual(SharedPhotos.page(in: "穿搭分享 http://xhslink.com/a/Bc1，复制本条信息")?.scheme, "https")
+        XCTAssertEqual(SharedPhotos.page(in: "Take a look! 📌 https://pin.it/5RssiRohH ")?.absoluteString, "https://pin.it/5RssiRohH")
+        XCTAssertNil(SharedPhotos.page(in: "write to me@example.com or call 404 555 0100"))
+    }
+
+    func testAppsThatHidePhotosAreKnown() throws {
+        for (link, app) in ["https://www.instagram.com/p/1": "Instagram", "https://vm.tiktok.com/1": "TikTok", "https://v.lemon8-app.com/1": "Lemon8"] {
+            XCTAssertEqual(SharedPhotos.appHidingPhotos(try XCTUnwrap(URL(string: link))), app)
+        }
+        for link in ["https://notinstagram.com/p/1", "https://pin.it/1", "https://tiktok.com.example.com/1"] {
+            XCTAssertNil(SharedPhotos.appHidingPhotos(try XCTUnwrap(URL(string: link))), link)
         }
     }
 

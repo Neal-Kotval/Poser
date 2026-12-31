@@ -20,7 +20,9 @@
                 <integer>10</integer>
                 <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
                 <integer>1</integer>
-                <!-- Pinterest sends a line of text with its link, and iOS hides Poser unless both are allowed. -->
+                <!-- iOS hides Poser unless everything being shared is allowed. Pinterest adds text to its link, and videos can be picked along with photos. -->
+                <key>NSExtensionActivationSupportsMovieWithMaxCount</key>
+                <integer>10</integer>
                 <key>NSExtensionActivationSupportsText</key>
                 <true/>
             </dict>

@@ -1,7 +1,8 @@
+import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
-/// Poser in the share menu. Keeps the photos or the Pinterest link for Poser, then opens it.
+/// Poser in the share menu. Keeps the photos or the link for Poser, then opens it.
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
     private var started = false
@@ -22,9 +23,9 @@ final class ShareViewController: UIViewController {
         spinner.startAnimating()
         view.addSubview(spinner)
         Task {
-            let kept = await keepPhotos()
+            let problem = await keepShared()
             spinner.stopAnimating()
-            guard kept > 0 else { return await finish(saying: "No photo to add", "Poser can use photos, screenshots and Pinterest links. For anything else, share a screenshot.") }
+            if let problem { return await finish(saying: problem.title, problem.message) }
             if await openPoser() {
                 extensionContext?.completeRequest(returningItems: nil)
             } else {
@@ -33,39 +34,72 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func keepPhotos() async -> Int {
-        guard let folder = SharedPhotos.folder else { return 0 }
+    /// Nil when there is something for Poser to open.
+    private func keepShared() async -> (title: String, message: String)? {
+        guard let folder = SharedPhotos.folder else { return ("Couldn’t add this", "Try importing it from inside Poser.") }
         let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
-        var kept = 0
-        for provider in items.flatMap({ $0.attachments ?? [] }) {
-            guard let data = await photo(from: provider) else { continue }
-            do {
-                try SharedPhotos.add(data, to: folder)
-                kept += 1
-            } catch { continue }
-        }
-        guard kept == 0 else { return kept }
-        for provider in items.flatMap({ $0.attachments ?? [] }) where provider.canLoadObject(ofClass: URL.self) {
-            let link: URL? = await withCheckedContinuation { done in
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
+        let providers = items.flatMap { $0.attachments ?? [] }
+        var kept = false
+        for provider in providers where await keepPhoto(from: provider, in: folder) { kept = true }
+        if kept { return nil }
+        var page: URL?
+        for provider in providers where page == nil { page = await link(from: provider) }
+        page = page ?? items.lazy.compactMap { $0.attributedContentText?.string }.compactMap(SharedPhotos.page(in:)).first
+        if let page {
+            if let app = SharedPhotos.appHidingPhotos(page) {
+                return ("Take a screenshot instead", "\(app) links don’t come with the full photo. Take a screenshot of the post and share that to Poser.")
             }
-            guard let link, SharedPhotos.isPin(link) else { continue }
-            if (try? SharedPhotos.add(Data(link.absoluteString.utf8), to: folder)) != nil { return 1 }
+            if (try? SharedPhotos.add(Data(page.absoluteString.utf8), to: folder)) != nil { return nil }
         }
-        return 0
+        if providers.contains(where: { $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier) }) {
+            return ("Take a screenshot instead", "Pause the video on the pose you like, take a screenshot and share that to Poser.")
+        }
+        return ("No photo to add", "Poser can use photos, screenshots and links to posts.")
     }
 
-    /// The original file when there is one. A fresh screenshot may only exist as an image in memory.
-    private func photo(from provider: NSItemProvider) async -> Data? {
+    /// The original file when there is one, copied without opening it, since a share extension gets little memory.
+    /// A fresh screenshot may only exist as an image in memory.
+    private func keepPhoto(from provider: NSItemProvider, in folder: URL) async -> Bool {
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            let data: Data? = await withCheckedContinuation { done in
-                _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in done.resume(returning: data) }
+            let copied = await withCheckedContinuation { done in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { file, _ in
+                    done.resume(returning: file.map { Self.copyPhoto($0, to: folder) } ?? false)
+                }
             }
-            if let data, UIImage(data: data) != nil { return data }
+            if copied { return true }
+            let image: Data? = await withCheckedContinuation { done in
+                provider.loadItem(forTypeIdentifier: UTType.image.identifier) { item, _ in done.resume(returning: (item as? UIImage)?.pngData()) }
+            }
+            if let image { return (try? SharedPhotos.add(image, to: folder)) != nil }
         }
-        guard provider.canLoadObject(ofClass: UIImage.self) else { return nil }
+        if provider.canLoadObject(ofClass: UIImage.self) {
+            let image: Data? = await withCheckedContinuation { done in
+                _ = provider.loadObject(ofClass: UIImage.self) { image, _ in done.resume(returning: (image as? UIImage)?.pngData()) }
+            }
+            if let image { return (try? SharedPhotos.add(image, to: folder)) != nil }
+        }
+        guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier), let file = await url(from: provider) else { return false }
+        return Self.copyPhoto(file, to: folder)
+    }
+
+    private static func copyPhoto(_ file: URL, to folder: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceCopyPropertiesAtIndex(source, 0, nil) != nil else { return false }
+        return (try? SharedPhotos.add(file, to: folder)) != nil
+    }
+
+    private func link(from provider: NSItemProvider) async -> URL? {
+        if let url = await url(from: provider), let page = SharedPhotos.secure(url) { return page }
+        guard provider.canLoadObject(ofClass: String.self) else { return nil }
+        let text: String? = await withCheckedContinuation { done in
+            _ = provider.loadObject(ofClass: String.self) { text, _ in done.resume(returning: text) }
+        }
+        return text.flatMap(SharedPhotos.page(in:))
+    }
+
+    private func url(from provider: NSItemProvider) async -> URL? {
+        guard provider.canLoadObject(ofClass: URL.self) else { return nil }
         return await withCheckedContinuation { done in
-            _ = provider.loadObject(ofClass: UIImage.self) { image, _ in done.resume(returning: (image as? UIImage)?.pngData()) }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
         }
     }
 

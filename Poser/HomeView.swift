@@ -2618,8 +2618,8 @@ struct HomeView: View {
         try await Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(at: file) }
             var data = try Data(contentsOf: file)
-            if let pin = SharedPhotos.pin(in: data) {
-                guard let photo = await photo(ofPin: pin) else { throw PinFailed() }
+            if let page = SharedPhotos.page(in: data) {
+                guard let photo = await photo(at: page) else { throw LinkFailed() }
                 data = photo
             }
             guard let image = UIImage(data: data) else { throw InspirationStoreError.imageEncodingFailed }
@@ -2627,18 +2627,26 @@ struct HomeView: View {
         }.value
     }
 
-    private struct PinFailed: Error {}
+    private struct LinkFailed: Error {}
 
     /// The picture on the link's preview card, the same one Messages shows.
-    @MainActor private static func photo(ofPin link: URL) async -> Data? {
-        let provider = LPMetadataProvider()
-        provider.timeout = 15
-        // A deleted pin leads to Pinterest's front page, which has a picture too.
-        guard let page = try? await provider.startFetchingMetadata(for: link), let url = page.url, SharedPhotos.isPin(url),
-              url.pathComponents.contains("pin"), let picture = page.imageProvider else { return nil }
-        return await withCheckedContinuation { done in
-            _ = picture.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in done.resume(returning: data) }
+    @MainActor private static func photo(at link: URL) async -> Data? {
+        var photo: Data?
+        if UTType(filenameExtension: link.pathExtension)?.conforms(to: .image) == true {
+            photo = try? await URLSession.shared.data(for: URLRequest(url: link, timeoutInterval: 15)).0
+        } else {
+            let provider = LPMetadataProvider()
+            provider.timeout = 15
+            // A deleted post leads to the site's front page, which has a picture too.
+            guard let page = try? await provider.startFetchingMetadata(for: link), let url = page.url, url.pathComponents.count > 1,
+                  SharedPhotos.appHidingPhotos(url) == nil, let picture = page.imageProvider else { return nil }
+            photo = await withCheckedContinuation { done in
+                _ = picture.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in done.resume(returning: data) }
+            }
         }
+        // Anything smaller is a thumbnail, too blurry to read a pose from.
+        guard let photo, let size = UIImage(data: photo)?.size, max(size.width, size.height) >= 500 else { return nil }
+        return photo
     }
 
     private func importPhotos(_ photos: [() async throws -> (Data, UIImage)]) async {
@@ -2649,7 +2657,7 @@ struct HomeView: View {
         let picked = ContinuousClock.now
         var imported: [UUID] = []
         var failed = 0
-        var failedPin = false
+        var failedLink = false
         for read in photos {
             do {
                 let (data, image) = try await read()
@@ -2680,7 +2688,7 @@ struct HomeView: View {
             } catch {
                 if Task.isCancelled { return }
                 failed += 1
-                if error is PinFailed { failedPin = true }
+                if error is LinkFailed { failedLink = true }
             }
         }
         if !imported.isEmpty {
@@ -2695,7 +2703,7 @@ struct HomeView: View {
                                                actionTitle: "Undo") { try inspiration.remove(ids: ids) }
         }
         if failed > 0 {
-            error = failedPin ? "That pin’s photo didn’t load. Take a screenshot of the pin and share that instead."
+            error = failedLink ? "That link’s photo didn’t load. Take a screenshot of the post and share that instead."
                 : failed == 1 ? "One photo couldn’t be imported. Try choosing it again."
                 : "\(failed) photos couldn’t be imported. Try choosing them again."
         }

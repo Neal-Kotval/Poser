@@ -1,6 +1,6 @@
 import Foundation
 
-/// Photos and Pinterest links sent from another app's share menu. The share menu runs outside Poser, so they wait in a folder both can open.
+/// Photos and links sent from another app's share menu. The share menu runs outside Poser, so they wait in a folder both can open.
 enum SharedPhotos {
     static let link = URL(string: "poser-share://import")!
 
@@ -14,15 +14,36 @@ enum SharedPhotos {
         try data.write(to: folder.appending(path: UUID().uuidString), options: .atomic)
     }
 
-    /// Pinterest shares a link and never the photo, so Poser loads the photo from it.
-    static func pin(in data: Data) -> URL? {
-        guard data.count < 2048, let url = URL(string: String(decoding: data, as: UTF8.self)), isPin(url) else { return nil }
+    static func add(_ file: URL, to folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: file, to: folder.appending(path: UUID().uuidString))
+    }
+
+    /// Most apps share a link and never the photo. It waits as text, and Poser loads the photo from it.
+    static func page(in data: Data) -> URL? {
+        guard data.count < 4096, let url = URL(string: String(decoding: data, as: UTF8.self)), url.scheme == "https", url.host() != nil else { return nil }
         return url
     }
 
-    static func isPin(_ url: URL) -> Bool {
-        guard url.scheme == "https", let host = url.host()?.lowercased() else { return false }
-        return host == "pin.it" || host.wholeMatch(of: /([a-z]+\.)?pinterest\.(com|[a-z]{2}|com?\.[a-z]{2})/) != nil
+    /// Some apps only share a sentence with the link inside it.
+    static func page(in text: String) -> URL? {
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        let links = detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap(\.url) ?? []
+        return links.lazy.compactMap(secure).first
+    }
+
+    static func secure(_ url: URL) -> URL? {
+        guard ["http", "https"].contains(url.scheme?.lowercased()), url.host() != nil,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        parts.scheme = "https"
+        return parts.url
+    }
+
+    /// Apps whose links only come with a tiny photo, or one with a button on top of the person.
+    static func appHidingPhotos(_ url: URL) -> String? {
+        guard let host = url.host()?.lowercased() else { return nil }
+        return ["instagram.com": "Instagram", "tiktok.com": "TikTok", "lemon8-app.com": "Lemon8"]
+            .first { host == $0.key || host.hasSuffix("." + $0.key) }?.value
     }
 
     /// Oldest first.
