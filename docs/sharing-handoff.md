@@ -44,6 +44,7 @@ Each has its own page in the app. A notice in Poses opens the right one.
 | Taken down | Status `removed` with a reason. The pose and photo are deleted |
 | Can't share anymore | A document in `bans` |
 | Under 18, or sharing switched off while sending | Nothing |
+| Blocked on the phone before sending ([how](content-filter.md)) | Nothing |
 
 Never tell whoever shared a photo that someone in it reported it. With two people in it, that names them. The reasons on the review page are worded for that.
 

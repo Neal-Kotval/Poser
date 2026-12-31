@@ -4,9 +4,9 @@ When someone taps Send on "Add to Poses", the phone checks the photo first (`Pos
 
 It stops clear cases only. The check in `Tools/Review` and a person still look at everything that gets through, and someone with a changed app could skip this one.
 
-## For the blocked page
+## What people see
 
-`SharingStore.send` throws `SharingError.blocked(kind)`, where `kind` is `.nudity`, `.hate` or `.violence`. `SendPose.send()` in `Poser/SharingView.swift` is the only caller. Until the page exists, it shows the text from `SharingError.message`.
+`SharingStore.send` throws `SharingError.blocked(kind)`, where `kind` is `.nudity`, `.hate` or `.violence`. `SendPose` in `Poser/SharingView.swift` then shows its "This photo can’t be shared" page.
 
 ## How it decides
 

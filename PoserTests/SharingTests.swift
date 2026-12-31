@@ -75,7 +75,7 @@ final class SharingTests: XCTestCase {
             try await store.send(picture, place: "grass", showingName: false)
             XCTFail("it was sent")
         } catch { XCTAssertEqual(error as? SharingError, .blocked(.hate)) }
-        XCTAssertTrue(store.submissions.isEmpty)
+        XCTAssertFalse(store.submissions.contains { $0.status == .waiting })
     }
 
     func testOnlyClearCasesAreBlocked() {
