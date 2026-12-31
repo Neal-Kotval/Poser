@@ -646,7 +646,7 @@ struct ShotReviewView: View {
         }
         .overlay(alignment: .top) {
             HStack(alignment: .top, spacing: 10) {
-                ReviewCircle(fromCamera ? "Close review" : "Back to Shots", symbol: fromCamera ? "close" : "back", overPhoto: true) { back() }
+                ReviewCircle(fromCamera ? "Close review" : "Back", symbol: fromCamera ? "close" : "back", overPhoto: true) { back() }
                 ReviewCircle("All takes", symbol: "poses", overPhoto: true) {
                     lift = nil
                     show(.grid)
@@ -843,7 +843,7 @@ struct ShotReviewView: View {
     private func reviewHeader(_ title: String, trailing: String, trailingEnabled: Bool = true,
                               action: @escaping () -> Void) -> some View {
         HStack(spacing: 14) {
-            ReviewCircle(fromCamera ? "Back to camera" : "Back to Shots", symbol: "back", action: back)
+            ReviewCircle(fromCamera ? "Back to camera" : "Back", symbol: "back", action: back)
             Text(title).font(.poser(28, .bold)).tracking(-0.55)
                 .lineLimit(1).minimumScaleFactor(0.4)
                 .accessibilityAddTraits(.isHeader)

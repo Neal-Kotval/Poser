@@ -497,15 +497,18 @@ struct StickerView: View {
     @State private var loaded: UIImage?
 
     var body: some View {
-        Group {
-            if let sticker = asset?.sticker?.image ?? made ?? ImportedStickers.sticker(for: image)?.image {
-                StickerArt(image: sticker).scaledToFit().stickerShadow()
-            } else {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+        // A real container, or the fade between the two would replace any transition the sticker is given.
+        ZStack {
+            Group {
+                if let sticker = asset?.sticker?.image ?? made ?? ImportedStickers.sticker(for: image)?.image {
+                    StickerArt(image: sticker).scaledToFit().stickerShadow()
+                } else {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
             }
+            .transition(.opacity)
         }
-        .transition(.opacity)
         .accessibilityHidden(true)
         .task(id: image) {
             guard asset == nil, loaded !== image else { return }

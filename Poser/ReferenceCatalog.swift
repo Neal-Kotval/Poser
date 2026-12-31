@@ -6,6 +6,8 @@ struct PoseBoard: Codable, Equatable, Identifiable {
     var id = UUID()
     var name: String
     var poses: [String] = []
+    /// Where it is for, which decides the poses offered first. Optional so boards saved without it still open.
+    var places: [String]?
 }
 
 @MainActor
@@ -37,10 +39,12 @@ final class ReferenceLikeStore: ObservableObject {
         defaults.set(data, forKey: Self.boardsKey)
     }
 
+    /// The board used last comes first.
     func add(_ poses: [String], to board: UUID) {
         var updated = boards
         guard let index = updated.firstIndex(where: { $0.id == board }) else { return }
         for pose in poses where !updated[index].poses.contains(pose) { updated[index].poses.append(pose) }
+        updated.insert(updated.remove(at: index), at: 0)
         setBoards(updated)
     }
 
@@ -252,6 +256,7 @@ enum ReferenceCatalog {
     }.map(\.assetName))
 
     private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: everything.map { ($0.id, $0) })
+    static let byName = Dictionary(uniqueKeysWithValues: everything.map { ($0.assetName, $0) })
     static let byPin = Dictionary(uniqueKeysWithValues: items.map { ($0.pin, $0) })
 
     static func asset(id: UUID) -> ReferenceAsset? {

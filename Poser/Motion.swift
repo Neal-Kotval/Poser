@@ -35,6 +35,49 @@ struct JumpFrom: Transition {
     }
 }
 
+/// Comes over from somewhere else on the page at the size it had there. Sideways is steady and the drop springs, which makes the arc.
+struct FliesIn: ViewModifier {
+    @State private var start: CGSize
+    @State private var there = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(from start: CGSize) { _start = State(initialValue: start) }
+
+    func body(content: Content) -> some View {
+        let there = there || reduceMotion || start == .zero
+        content
+            .scaleEffect(there ? 1 : 3)
+            .offset(y: there ? 0 : start.height)
+            .animation(.spring(duration: 0.5, bounce: 0.2), value: there)
+            .offset(x: there ? 0 : start.width)
+            .animation(.easeOut(duration: 0.36), value: there)
+            .onAppear { self.there = true }
+    }
+}
+
+/// Pops up a moment after what it sits on.
+private struct Arrives: ViewModifier {
+    let delay: Double
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(shown || reduceMotion ? 1 : 0.5, anchor: .bottom)
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .animation(.poserSlap.delay(delay), value: shown)
+            .onAppear { shown = true }
+    }
+}
+
+/// Tells its content once it is on screen, so what is new on it can come in one after another.
+struct Dealt<Content: View>: View {
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var shown = false
+
+    var body: some View { content(shown).onAppear { shown = true } }
+}
+
 private struct Hop<Trigger: Equatable>: ViewModifier {
     let height: CGFloat
     let trigger: Trigger
@@ -53,6 +96,7 @@ private struct Hop<Trigger: Equatable>: ViewModifier {
 }
 
 extension View {
+    func arrives(after delay: Double) -> some View { modifier(Arrives(delay: delay)) }
     func hops(_ height: CGFloat, when trigger: some Equatable) -> some View { modifier(Hop(height: height, trigger: trigger)) }
 }
 
@@ -729,6 +773,11 @@ extension AnyTransition {
     static func pop(_ reduceMotion: Bool) -> AnyTransition {
         reduceMotion ? .opacity : .asymmetric(insertion: .scale(scale: 0.5, anchor: .bottom).combined(with: .opacity).animation(.poserSlap),
                                               removal: .opacity.animation(.easeOut(duration: 0.08)))
+    }
+
+    /// A mark that says something is picked.
+    static func mark(_ reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity)
     }
 
     /// How the black bars at the bottom come and go.

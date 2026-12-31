@@ -24,6 +24,7 @@
 		8A5B17C7CAB2E10F0F0A3F29 /* Design.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F796CF4EF566BF4C674566A /* Design.swift */; };
 		5C1C0E7A11D24F0B9A3E61D3 /* StickerCutout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */; };
 		D1E2F3A4B5C6071829304A51 /* Motion.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A52 /* Motion.swift */; };
+		D1E2F3A4B5C6071829304B51 /* Boards.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B52 /* Boards.swift */; };
 		D1E2F3A4B5C6071829304A63 /* StickerInk.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A64 /* StickerInk.swift */; };
 		D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A62 /* PeelView.swift */; };
 		D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */; };
@@ -54,6 +55,7 @@
 		5A0C1E7B2D4F6A8B9C0D1E0A /* LiveCoachTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E09 /* LiveCoachTests.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E10 /* ProfileStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */; };
 		D1E2F3A4B5C607182930C381 /* AccountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C382 /* AccountTests.swift */; };
+		D1E2F3A4B5C607182930D381 /* BoardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930D382 /* BoardTests.swift */; };
 		5A4E0C1D2B3A495867700011 /* SharingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700012 /* SharingTests.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E18 /* ReferenceSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */; };
 		FBA5E0C1D2B3A49586770010 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770020 /* FirebaseAuth */; };
@@ -87,6 +89,7 @@
 		2F796CF4EF566BF4C674566A /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design.swift; sourceTree = "<group>"; };
 		5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerCutout.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A52 /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C6071829304B52 /* Boards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Boards.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A64 /* StickerInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerInk.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A62 /* PeelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeelView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerBoard.swift; sourceTree = "<group>"; };
@@ -130,6 +133,7 @@
 		5A0C1E7B2D4F6A8B9C0D1E09 /* LiveCoachTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveCoachTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStoreTests.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C382 /* AccountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountTests.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C607182930D382 /* BoardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardTests.swift; sourceTree = "<group>"; };
 		5A4E0C1D2B3A495867700012 /* SharingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceSearchTests.swift; sourceTree = "<group>"; };
 		FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseAccounts.swift; sourceTree = "<group>"; };
@@ -183,6 +187,7 @@
 				5A0C1E7B2D4F6A8B9C0D1E09 /* LiveCoachTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E0F /* ProfileStoreTests.swift */,
 				D1E2F3A4B5C607182930C382 /* AccountTests.swift */,
+				D1E2F3A4B5C607182930D382 /* BoardTests.swift */,
 				5A4E0C1D2B3A495867700012 /* SharingTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */,
 			);
@@ -203,6 +208,7 @@
 				2F796CF4EF566BF4C674566A /* Design.swift */,
 				5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */,
 				D1E2F3A4B5C6071829304A52 /* Motion.swift */,
+				D1E2F3A4B5C6071829304B52 /* Boards.swift */,
 				D1E2F3A4B5C6071829304A64 /* StickerInk.swift */,
 				D1E2F3A4B5C6071829304A62 /* PeelView.swift */,
 				D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */,
@@ -359,6 +365,7 @@
 				5A0C1E7B2D4F6A8B9C0D1E0A /* LiveCoachTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E10 /* ProfileStoreTests.swift in Sources */,
 				D1E2F3A4B5C607182930C381 /* AccountTests.swift in Sources */,
+				D1E2F3A4B5C607182930D381 /* BoardTests.swift in Sources */,
 				5A4E0C1D2B3A495867700011 /* SharingTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E18 /* ReferenceSearchTests.swift in Sources */,
 			);
@@ -372,6 +379,7 @@
 				8A5B17C7CAB2E10F0F0A3F29 /* Design.swift in Sources */,
 				5C1C0E7A11D24F0B9A3E61D3 /* StickerCutout.swift in Sources */,
 				D1E2F3A4B5C6071829304A51 /* Motion.swift in Sources */,
+				D1E2F3A4B5C6071829304B51 /* Boards.swift in Sources */,
 				D1E2F3A4B5C6071829304A63 /* StickerInk.swift in Sources */,
 				D1E2F3A4B5C6071829304A61 /* PeelView.swift in Sources */,
 				D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */,

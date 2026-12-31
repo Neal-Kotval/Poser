@@ -17,6 +17,8 @@ struct CompletedShot: Codable, Identifiable, Equatable {
     var pair: [Body3D]?
     /// Which of the two the sticker is of, or both.
     var peeled: Int?
+    /// The board it was shot from.
+    var board: UUID?
     var isDuo: Bool { pair != nil }
     var poseID: UUID { referenceID ?? id }
 }
@@ -131,6 +133,13 @@ final class ShootStore: ObservableObject {
     }
     #endif
 
+    /// What was shot of a pose from this board. Older takes of the same pose don't count.
+    func takes(of pose: UUID, on board: UUID) -> ShotPose? {
+        let everyone = BoardShoot.everyone(in: pose)
+        let takes = shots.filter { $0.board == board && everyone.contains($0.poseID) }
+        return takes.isEmpty ? nil : ShotPose(id: pose, takes: takes)
+    }
+
     var outings: [ShotOuting] { ShotOuting.group(shots) }
 
     func pickBest(_ shot: CompletedShot, selected: Bool = true) throws {
@@ -162,7 +171,7 @@ final class ShootStore: ObservableObject {
 
     @discardableResult
     func add(photo: UIImage, reference: UIImage, matchScore: Int? = nil,
-             referenceID: UUID? = nil, createdAt: Date = Date(), pair: [Body3D]? = nil) throws -> CompletedShot {
+             referenceID: UUID? = nil, createdAt: Date = Date(), pair: [Body3D]? = nil, board: UUID? = nil) throws -> CompletedShot {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let id = UUID()
         let photoFilename = "\(id.uuidString)-photo.jpg"
@@ -174,7 +183,7 @@ final class ShootStore: ObservableObject {
             try jpeg(reference).write(to: referenceURL, options: .lockedWithPhone)
             let shot = CompletedShot(id: id, createdAt: createdAt, photoFilename: photoFilename,
                                      referenceFilename: referenceFilename, matchScore: matchScore,
-                                     referenceID: referenceID, pair: pair)
+                                     referenceID: referenceID, pair: pair, board: board)
             let updated = ([shot] + shots).sorted { $0.createdAt > $1.createdAt }
             try persist(updated)
             keepOriginal(photo, for: shot)

@@ -810,14 +810,6 @@ final class PreviewView: UIView {
     }
 }
 
-/// Tells its content once it is on screen, so every new row of photos flies in.
-private struct Dealt<Content: View>: View {
-    @ViewBuilder let content: (Bool) -> Content
-    @State private var shown = false
-
-    var body: some View { content(shown).onAppear { shown = true } }
-}
-
 struct ShootView: View {
     @EnvironmentObject private var shoots: ShootStore
     @EnvironmentObject private var inspiration: InspirationStore
@@ -859,18 +851,23 @@ struct ShootView: View {
     @State private var focusMark: FocusMark?
     @State private var pinchStart: CGFloat?
 
+    /// The board this was opened from.
+    private let board: BoardShoot?
+    @State private var swapsOnBoard = true
+    @Namespace private var tabLine
     private let waiting: Bool
     private let onBrowse: () -> Void
     /// Goes up when something else needs the screen.
     private let interruptions: Int
     private let onClose: (UUID?) -> Void
 
-    init(pose: PoseChoice?, scanImage: UIImage?, camera: CameraModel? = nil, waiting: Bool = false, interruptions: Int = 0, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+    init(pose: PoseChoice?, scanImage: UIImage?, board: BoardShoot? = nil, camera: CameraModel? = nil, waiting: Bool = false, interruptions: Int = 0, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+        self.board = board
         self.waiting = waiting
         _camera = StateObject(wrappedValue: camera ?? CameraModel())
         _introducing = State(initialValue: waiting)
         _pose = State(initialValue: pose)
-        _isDuo = State(initialValue: pose?.isDuo ?? UserDefaults.standard.bool(forKey: SoloDuoSwitch.key))
+        _isDuo = State(initialValue: pose?.isDuo ?? board?.isDuo ?? UserDefaults.standard.bool(forKey: SoloDuoSwitch.key))
         _scene = State(initialValue: scanImage)
         _isScanning = State(initialValue: scanImage != nil)
         self.onBrowse = onBrowse
@@ -938,7 +935,7 @@ struct ShootView: View {
         .preferredColorScheme(.dark)
         .environment(\.colorScheme, .dark)
         .task(id: pose?.id) {
-            nextPose = swapOptions.first { $0.id != pose?.id }
+            nextPose = upNext
             let ready = camera.preparation
             camera.preparation = nil
             if let ready, ready.id == pose?.id {
@@ -1368,9 +1365,13 @@ struct ShootView: View {
                 Group {
                     if let nextPose, let image = nextPose.preview() {
                         StickerView(image: image, asset: ReferenceCatalog.asset(id: nextPose.id)).id(nextPose.id)
+                            .transition(.pop(reduceMotion))
                     }
                 }
                 .frame(width: 80, height: 66)
+                .animation(reduceMotion ? .poserFade : .poserSlap, value: nextPose?.id)
+                // Shows where to go next once there is a take of this one.
+                .hops(board == nil ? 0 : 10, when: pile.count)
                 Text("Swap pose").font(.poser(13, .medium)).multilineTextAlignment(.center)
             }
             .frame(minWidth: 46, minHeight: 76)
@@ -1383,11 +1384,14 @@ struct ShootView: View {
 
     private var swapSheet: some View {
         VStack(spacing: 14) {
-            if offersDuo {
+            if let board { boardTabs(board).padding(.top, 24) }
+            if onBoard {
+                EmptyView()
+            } else if offersDuo {
                 soloDuo
                     .padding(.horizontal, 24)
-                    .padding(.top, 24)
-            } else {
+                    .padding(.top, board == nil ? 24 : 0)
+            } else if board == nil {
                 Text("Swap pose")
                     .font(.poser(20, .semibold))
                     .accessibilityAddTraits(.isHeader)
@@ -1395,12 +1399,13 @@ struct ShootView: View {
             }
             ZStack {
                 ScrollView {
-                    if swapOptions.isEmpty {
+                    let options = onBoard ? boardOptions : swapOptions
+                    if options.isEmpty {
                         PigeonPair(look: .peck, height: 112).padding(.top, 70)
                         message("No duo poses yet", "Add a photo of two people in Poses.").frame(maxWidth: .infinity)
                     }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 28) {
-                        ForEach(swapOptions) { option in
+                        ForEach(options) { option in
                             poseButton(option)
                         }
                     }
@@ -1408,7 +1413,7 @@ struct ShootView: View {
                     .padding(.top, 22)
                     .padding(.bottom, 20)
                 }
-                .id(isDuo)
+                .id("\(isDuo)\(onBoard)")
                 .transition(.page(reduceMotion))
             }
         }
@@ -1419,20 +1424,66 @@ struct ShootView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var onBoard: Bool { board != nil && swapsOnBoard }
+
+    private func boardTabs(_ board: BoardShoot) -> some View {
+        HStack(spacing: 22) {
+            ForEach([true, false], id: \.self) { own in
+                let selected = swapsOnBoard == own
+                Button {
+                    withAnimation(reduceMotion ? .poserFade : .poserRise) { swapsOnBoard = own }
+                } label: {
+                    Text(own ? board.name : "More poses").font(.poser(17, selected ? .semibold : .medium)).lineLimit(1)
+                        .foregroundStyle(selected ? .white : Color.poserSecondary)
+                        .padding(.vertical, 4)
+                        .overlay(alignment: .bottom) {
+                            if selected { Capsule().fill(.white).matchedGeometryEffect(id: "tab", in: tabLine).frame(height: 2) }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.poser)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+    }
+
+    private func isShot(_ pose: UUID) -> Bool {
+        board.map { shoots.takes(of: pose, on: $0.id) != nil } ?? false
+    }
+
+    /// What is left to shoot comes first, starting with what fits this place if it was scanned.
+    private var boardOptions: [PoseOption] {
+        let poses = board?.poses ?? []
+        let fitting = matches.map(\.id).filter(poses.contains)
+        let ordered = fitting + poses.filter { !fitting.contains($0) }
+        return (ordered.filter { !isShot($0) } + ordered.filter(isShot)).compactMap(option(for:))
+    }
+
+    private var upNext: PoseOption? {
+        boardOptions.first { !isShot($0.id) && !BoardShoot.everyone(in: $0.id).contains(pose?.id ?? $0.id) }
+            ?? swapOptions.first { $0.id != pose?.id }
+    }
+
     private var offersDuo: Bool { SoloDuoSwitch.isOffered(with: inspiration.items) }
 
     private var soloDuo: some View {
         SoloDuoSwitch(isDuo: isDuo, size: 28) { duo in
             UserDefaults.standard.set(duo, forKey: SoloDuoSwitch.key)
             withAnimation(reduceMotion ? .poserFade : .poserRise) { isDuo = duo }
-            nextPose = swapOptions.first { $0.id != pose?.id }
+            nextPose = upNext
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var fitting: [PoseOption] {
-        ReferenceCatalog.withEveryone(matches.map(\.id)).lazy.compactMap(option(for:)).filter { !offersDuo || $0.isDuo == isDuo }.prefix(24).map { $0 }
+        let ids = ReferenceCatalog.withEveryone(matches.map(\.id))
+        return (ids.filter(isLeftOnBoard) + ids.filter { !isLeftOnBoard($0) }).lazy.compactMap(option(for:)).filter { !offersDuo || $0.isDuo == isDuo }.prefix(24).map { $0 }
     }
+
+    private func isLeftOnBoard(_ pose: UUID) -> Bool { board?.poses.contains(pose) == true && !isShot(pose) }
 
     private func results(_ image: UIImage, top: CGFloat) -> some View {
         let fitting = isScanning ? [] : fitting
@@ -1562,6 +1613,9 @@ struct ShootView: View {
             return PoseOption(id: id, title: asset.pose?.capitalized ?? "Reference pose", isDuo: asset.isDuo,
                               preview: { asset.preview }, fullImage: { asset.image ?? asset.preview })
         }
+        if let shared = sharing.pose(id), let choice = sharing.choice(for: shared) {
+            return PoseOption(id: id, title: shared.title, isDuo: choice.isDuo, pair: choice.pair, preview: { choice.image }, fullImage: { choice.image })
+        }
         guard let item = inspiration.items.first(where: { $0.id == id }) else { return nil }
         return PoseOption(id: id, title: item.title, isDuo: item.isDuo, pair: item.pair, preview: { inspiration.image(for: item) },
                           fullImage: { inspiration.poseImage(for: item) })
@@ -1588,6 +1642,15 @@ struct ShootView: View {
         } label: {
             if let preview = option.preview() {
                 ReferencePhoto(image: preview, asset: ReferenceCatalog.asset(id: option.id))
+                    .overlay(alignment: .bottomLeading) {
+                        if let board, isLeftOnBoard(option.id) {
+                            Text(board.name).font(.poser(13, .semibold)).foregroundStyle(.black).lineLimit(1)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(.white, in: .capsule)
+                                .arrives(after: 0.4)
+                                .padding(8)
+                        }
+                    }
                     .frame(maxWidth: 300).frame(height: 300, alignment: .bottom)
                     .contentShape(.rect)
             }
@@ -1612,9 +1675,20 @@ struct ShootView: View {
             .overlay(alignment: .topTrailing) {
                 if pose?.id == option.id { PickedMark() }
             }
+            .overlay(alignment: .bottom) {
+                if onBoard, isShot(option.id) {
+                    HStack(spacing: 4) {
+                        Icon(name: "check", size: 14)
+                        Text("Shot").font(.poser(13, .semibold))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .foregroundStyle(.black)
+                    .background(.white, in: .capsule)
+                }
+            }
         }
         .buttonStyle(.poser)
-        .accessibilityLabel(option.title)
+        .accessibilityLabel(onBoard && isShot(option.id) ? "\(option.title), shot" : option.title)
         .accessibilityAddTraits(pose?.id == option.id ? .isSelected : [])
     }
 
@@ -1676,7 +1750,8 @@ struct ShootView: View {
     private func save(_ take: PendingTake) -> Bool {
         do {
             let shot = try shoots.add(photo: take.image, reference: take.reference.image,
-                                      referenceID: take.reference.id, createdAt: take.date, pair: take.reference.pair)
+                                      referenceID: take.reference.id, createdAt: take.date, pair: take.reference.pair,
+                                      board: board.flatMap { $0.has(take.reference.id) ? $0.id : nil })
             if reduceMotion {
                 withAnimation(.easeOut(duration: 0.15)) { pile.insert(shot, at: 0) }
             } else {
@@ -1724,6 +1799,9 @@ struct ShootView: View {
                 }
             }
             if index % 16 == 15 { await Task.yield() }
+        }
+        for case let pose? in board?.poses.map(sharing.pose) ?? [] {
+            if let photo = sharing.image(for: pose.id) { candidates.append(SceneCandidate(id: pose.id, image: photo.resized(maxDimension: 320))) }
         }
         let result = await ReferenceSearch.sceneMatches(for: image, inspiration: candidates, limit: .max)
         guard !Task.isCancelled else { return }
