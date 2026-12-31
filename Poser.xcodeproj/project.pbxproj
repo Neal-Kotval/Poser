@@ -64,6 +64,8 @@
 		5A4E0C1D2B3A495867700003 /* FirebaseSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700004 /* FirebaseSharing.swift */; };
 		5A4E0C1D2B3A495867700001 /* Sharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700002 /* Sharing.swift */; };
 		FBA5E0C1D2B3A49586770003 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */; };
+		5C2EE45407A1B2C3D4E5F6A1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5C2EE45407A1B2C3D4E5F6A2 /* PrivacyInfo.xcprivacy */; };
+		5C2EE45407A1B2C3D4E5F6B1 /* Libraries-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 5C2EE45407A1B2C3D4E5F6B2 /* Libraries-LICENSE.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -135,6 +137,8 @@
 		5A4E0C1D2B3A495867700004 /* FirebaseSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseSharing.swift; sourceTree = "<group>"; };
 		5A4E0C1D2B3A495867700002 /* Sharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sharing.swift; sourceTree = "<group>"; };
 		FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
+		5C2EE45407A1B2C3D4E5F6A2 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		5C2EE45407A1B2C3D4E5F6B2 /* Libraries-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Libraries-LICENSE.txt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -221,6 +225,8 @@
 				7B0D3F1A2C4E5D6F80912A42 /* BodyReader.swift */,
 				7B0D3F1A2C4E5D6F80912A44 /* BodyPose.mlpackage */,
 				7B0D3F1A2C4E5D6F80912A46 /* BodyPose-LICENSE.txt */,
+				5C2EE45407A1B2C3D4E5F6B2 /* Libraries-LICENSE.txt */,
+				5C2EE45407A1B2C3D4E5F6A2 /* PrivacyInfo.xcprivacy */,
 				8CFBB70FB62CEEB43C5F311C /* PoseTutorial.swift */,
 				46C68AD11200E562CDB98023 /* ReferenceCatalog.swift */,
 				68D5B9FF7614FDB4BCB283B7 /* SceneMatcher.swift */,
@@ -332,6 +338,8 @@
 				113D6761988EB0B77F608C21 /* Fonts in Resources */,
 				A17D91B2C3D4E5F60718293A /* PinterestLibrary in Resources */,
 				7B0D3F1A2C4E5D6F80912A45 /* BodyPose-LICENSE.txt in Resources */,
+				5C2EE45407A1B2C3D4E5F6B1 /* Libraries-LICENSE.txt in Resources */,
+				5C2EE45407A1B2C3D4E5F6A1 /* PrivacyInfo.xcprivacy in Resources */,
 				7B0D3F1A2C4E5D6F80912A53 /* BodyModels in Resources */,
 				D1E2F3A4B5C6071829304A53 /* Pigeon in Resources */,
 			);
@@ -424,7 +432,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.nealkotval.Poser;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -439,7 +447,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.nealkotval.PoserTests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Poser.app/Poser";
 			};
 			name = Debug;
@@ -455,7 +463,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.nealkotval.PoserTests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Poser.app/Poser";
 			};
 			name = Release;
@@ -514,11 +522,14 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Poser uses the camera to scan your surroundings and guide your shot.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Poser saves photos you capture to your library.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Poser uses a photo you select as a reference.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -527,7 +538,7 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -579,11 +590,14 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Poser uses the camera to scan your surroundings and guide your shot.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Poser saves photos you capture to your library.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Poser uses a photo you select as a reference.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -591,7 +605,7 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -608,7 +622,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.nealkotval.Poser;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};

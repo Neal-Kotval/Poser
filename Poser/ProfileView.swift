@@ -1523,10 +1523,11 @@ private struct StickerSheetPreview: View {
 }
 
 enum DeletionSummary {
-    static func text(shots: Int, saved: Int, pending: Int, signedIn: Bool = false, othersHidden: Bool = false) -> String {
+    static func text(shots: Int, saved: Int, boards: Int = 0, pending: Int, signedIn: Bool = false, othersHidden: Bool = false) -> String {
         var parts: [String] = []
         if shots > 0 { parts.append(shots == 1 ? "1 shot" : "\(shots) shots") }
         if saved > 0 { parts.append(saved == 1 ? "1 saved pose" : "\(saved) saved poses") }
+        if boards > 0 { parts.append(boards == 1 ? "1 board" : "\(boards) boards") }
         if pending > 0 { parts.append(pending == 1 ? "1 photo that needs a look" : "\(pending) photos that need a look") }
         parts.append(signedIn ? "your picture and stickers" : "your name, picture and stickers")
         let account = signedIn ? " You’ll still have your account." : othersHidden ? " Photos in an account that’s logged out stay too." : ""
@@ -1550,6 +1551,11 @@ private struct PoserSettings: View {
     @State private var joining = false
     @State private var leaving = false
     @State private var problem: String?
+
+    private static let licenses = [("BodyPose-LICENSE", ""), ("Libraries-LICENSE", ""), ("OFL", "Fonts")]
+        .compactMap { name, folder in Bundle.main.url(forResource: name, withExtension: "txt", subdirectory: folder) }
+        .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+        .joined(separator: "\n\n\n")
 
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
     private var storage: String { ByteCountFormatter.string(fromByteCount: store.storageSize(), countStyle: .file) }
@@ -1621,6 +1627,7 @@ private struct PoserSettings: View {
                     SettingsText(title: "Privacy policy",
                                  text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. Making one doesn’t upload your photos. Each account has its own shots, saved poses, stickers and profile on this phone, hidden while it’s logged out. Delete everything only removes what you can see, so log in to an account first to remove its photos. You can delete your account in Settings, and its photos stay on this phone." : "")\(sharing.on ? " Photos you add to Poses are stored there too, without where they were taken, and shown to everyone once they have been checked, first by software running on GitHub, which doesn’t keep them, and then by a person. Before you share, Apple asks if we can know whether you’re 18 or older. We don’t get your birthday or store the answer. You can remove them any time, and deleting your account removes them all. If you report a photo, we keep what you write so we can handle it." : "")")
                 } label: { SettingsLink("Privacy policy") }
+                NavigationLink { SettingsText(title: "Licenses", text: Self.licenses) } label: { SettingsLink("Licenses") }
 
                 VStack(spacing: 2) {
                     SleepyPigeon(height: 84)
@@ -1646,7 +1653,7 @@ private struct PoserSettings: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive, action: clear)
         } message: {
-            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, pending: inspiration.pending.count, signedIn: accounts.account != nil, othersHidden: accounts.hidden != .nothing))
+            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, boards: likes.boards.count, pending: inspiration.pending.count, signedIn: accounts.account != nil, othersHidden: accounts.hidden != .nothing))
         }
         .alert("Some data couldn’t be deleted", isPresented: $failed) {
             Button("OK", role: .cancel) {}

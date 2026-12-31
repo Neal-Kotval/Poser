@@ -1,7 +1,4 @@
-The body poses in PinterestLibrary/bodies.json were made with SAM 3D Body by Meta. BodyPose.mlpackage is
-InstantHMR medium-commercial by Mohamed Adjel, Kahina Chalabi and Vincent Bonnet, converted to Core ML and
-compressed to 8 bits. Both are used under the SAM License below. They contain parts of Meta's Momentum Human
-Rig (MHR), which is under the Apache License 2.0, also below.
+Poser reads body poses with SAM 3D Body by Meta and InstantHMR medium-commercial by Mohamed Adjel, Kahina Chalabi and Vincent Bonnet. Both were converted to Core ML, and InstantHMR was compressed to 8 bits. The poses of the photos that come with Poser were made with SAM 3D Body. Both models are used under the SAM License below. They contain parts of Meta's Momentum Human Rig (MHR), which is under the Apache License 2.0, also below.
 
 SAM License
 Last Updated: November 19, 2025

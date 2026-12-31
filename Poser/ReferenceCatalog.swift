@@ -1,24 +1,56 @@
 import Foundation
 import UIKit
 
+/// Saved poses put together for a trip or a day out. A pose that leaves Saved stops showing here too.
+struct PoseBoard: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    var poses: [String] = []
+}
+
 @MainActor
 final class ReferenceLikeStore: ObservableObject {
     @Published private(set) var likedIDs: Set<String>
+    @Published private(set) var boards: [PoseBoard]
     private let defaults: UserDefaults
     static let key = "poser.referenceLikes.v1"
+    static let boardsKey = "poser.boards.v1"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         likedIDs = Set(defaults.stringArray(forKey: Self.key) ?? [])
+        boards = Self.boards(in: defaults, key: Self.boardsKey)
     }
 
-    func reload() { likedIDs = Set(defaults.stringArray(forKey: Self.key) ?? []) }
+    func reload() {
+        likedIDs = Set(defaults.stringArray(forKey: Self.key) ?? [])
+        boards = Self.boards(in: defaults, key: Self.boardsKey)
+    }
+
+    static func boards(in defaults: UserDefaults, key: String) -> [PoseBoard] {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([PoseBoard].self, from: $0) } ?? []
+    }
+
+    func setBoards(_ boards: [PoseBoard]) {
+        guard let data = try? JSONEncoder().encode(boards) else { return }
+        self.boards = boards
+        defaults.set(data, forKey: Self.boardsKey)
+    }
+
+    func add(_ poses: [String], to board: UUID) {
+        var updated = boards
+        guard let index = updated.firstIndex(where: { $0.id == board }) else { return }
+        for pose in poses where !updated[index].poses.contains(pose) { updated[index].poses.append(pose) }
+        setBoards(updated)
+    }
 
     func isLiked(_ referenceID: String) -> Bool { likedIDs.contains(referenceID) }
 
     func clearSaved() {
         likedIDs = []
+        boards = []
         defaults.removeObject(forKey: Self.key)
+        defaults.removeObject(forKey: Self.boardsKey)
     }
 
     func toggle(_ referenceID: String) {

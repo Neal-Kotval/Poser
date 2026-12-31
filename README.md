@@ -86,6 +86,6 @@ Next:
 
 1. Test live coaching ([what to check](docs/live-coaching.md#pick-up-here)), scene matching, the finishing tip, light tips, speed, and heat on a real iPhone, then fix what shows up.
 2. [Finish turning on shared poses](docs/sharing-handoff.md#left-to-do-before-sharing-goes-on).
-3. Prepare for release: add privacy details, set version and iPad settings, set up the App Store listing, and hide the pose percentage.
+3. Prepare for release: set up the App Store listing, with privacy answers that match `Poser/PrivacyInfo.xcprivacy`, and raise `CURRENT_PROJECT_VERSION` for every upload. The app is iPhone only for now.
 
 **The bundled photos are ours or from Dupe Photos,** used with written permission ([details](ReferenceCollection/dupe/README.md)). The Pinterest photos came out on December 30, 2026, but are still in this repository's history.

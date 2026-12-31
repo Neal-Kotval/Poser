@@ -125,6 +125,14 @@ struct HomeView: View {
             case .shared(let pose): pose.id.uuidString
             }
         }
+
+        var boardName: String { savedName ?? id.uuidString }
+    }
+
+    private struct BoardNaming {
+        /// Nil for a new board.
+        var board: PoseBoard?
+        var tiles: [PoseTile] = []
     }
 
     private struct Review: Identifiable {
@@ -170,6 +178,8 @@ struct HomeView: View {
     @SceneStorage("poser.tab") private var destination: Destination = .poses
     /// Empty until they switch places, so a new launch opens on the first place they picked.
     @SceneStorage("poser.place") private var openPlace = ""
+    /// The board open in Saved, or empty for everything.
+    @SceneStorage("poser.board") private var openBoard = ""
     @SceneStorage("poser.isSearching") private var searching = false
     @SceneStorage("poser.searchQuery") private var query = ""
     @SceneStorage("poser.poseAnchor") private var poseAnchor: String?
@@ -208,6 +218,10 @@ struct HomeView: View {
     @State private var hold = CardHold()
     @State private var selecting = false
     @State private var selection: Set<UUID> = []
+    /// The board that poses are being picked for.
+    @State private var filling: PoseBoard?
+    @State private var naming: BoardNaming?
+    @State private var boardName = ""
     @State private var shownCover: UUID?
     @State private var choosingPhotos = false
     @State private var importing: Task<Void, Never>?
@@ -299,6 +313,7 @@ struct HomeView: View {
         nonmutating set { openPlace = newValue }
     }
     private var isSaved: Bool { placeID == "saved" }
+    private var board: PoseBoard? { isSaved ? bookmarks.boards.first { $0.id.uuidString == openBoard } : nil }
     private var offersDuo: Bool { SoloDuoSwitch.isOffered(with: inspiration.items) }
     private var isDuo: Bool { offersDuo && choseDuo }
     private var recent: [String] { (try? JSONDecoder().decode([String].self, from: recentData)) ?? [] }
@@ -549,6 +564,7 @@ struct HomeView: View {
                 }
             }
             if !searching { placeRail.transition(.opacity.animation(.easeOut(duration: 0.1))) }
+            if !searching, isSaved, !selecting, !savedTiles.isEmpty || !bookmarks.boards.isEmpty { boardRow.transition(.opacity) }
             ZStack {
                 if searching {
                     searchContent.transition(pageRise)
@@ -560,9 +576,7 @@ struct HomeView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if selecting {
                 if !selection.isEmpty {
-                    FilledAction(selection.count == 1 ? "Remove 1 pose" : "Remove \(selection.count) poses", fill: .poserDeleteFill) {
-                        remove(wallTiles.filter { selection.contains($0.id) })
-                    }
+                    selectionActions
                     .padding(.horizontal, 20)
                     .padding(.bottom, 8)
                     .transition(.bar(reduceMotion))
@@ -577,6 +591,146 @@ struct HomeView: View {
         .sensoryFeedback(.selection, trigger: selection)
         .onChange(of: placeID) { select(false) }
         .onChange(of: destination) { select(false) }
+        .alert(naming?.board == nil ? "New board" : "Rename board", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }), presenting: naming) { item in
+            TextField("Italy, summer", text: $boardName)
+            Button("Cancel", role: .cancel) {}
+            Button(item.board == nil ? "Create" : "Save") { nameBoard(item) }
+        }
+    }
+
+    private var boardRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                boardChip("All", picked: board == nil) { show(board: nil) }
+                ForEach(bookmarks.boards) { item in
+                    if item.id == board?.id {
+                        Menu {
+                            Button("Rename") { name(BoardNaming(board: item)) }
+                            Button("Delete board", image: .iconTrash, role: .destructive) { delete(item) }.tint(.poserDelete)
+                        } label: {
+                            boardLabel(item.name, icon: "more", picked: true)
+                        }
+                        .buttonStyle(.poser)
+                        .accessibilityLabel("\(item.name), board options")
+                        .accessibilityAddTraits(.isSelected)
+                    } else {
+                        boardChip(item.name, picked: false) { show(board: item) }
+                    }
+                }
+                Button { name(BoardNaming()) } label: { boardLabel("New board", icon: "plus", picked: false) }.buttonStyle(.poser)
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollIndicators(.hidden)
+        .padding(.vertical, 4)
+    }
+
+    private func boardChip(_ title: String, picked: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { boardLabel(title, picked: picked) }
+            .buttonStyle(.poser)
+            .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
+    private func boardLabel(_ title: String, icon: String? = nil, picked: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.poser(15, .medium)).lineLimit(1)
+            if let icon { Icon(name: icon, size: 16) }
+        }
+        .fixedSize()
+        .padding(.horizontal, 15)
+        .frame(minHeight: 44)
+        .foregroundStyle(picked ? .white : Color.poserInk)
+        .background(picked ? Color.poserBlue : .poserTile, in: Capsule())
+        .contentShape(Capsule())
+    }
+
+    @ViewBuilder private var selectionActions: some View {
+        let picked = wallTiles.filter { selection.contains($0.id) }
+        if let filling {
+            FilledAction("Add \(picked.count) to \(filling.name)") { add(picked, to: filling) }
+        } else {
+            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Menu { boardChoices(for: picked) } label: { FilledActionLabel(title: "Add to board", quiet: true) }
+                    .buttonStyle(.poser)
+                if let board {
+                    FilledAction("Remove") { take(picked, off: board) }
+                } else {
+                    FilledAction(picked.count == 1 ? "Remove 1 pose" : "Remove \(picked.count) poses", fill: .poserDeleteFill) { remove(picked) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func boardChoices(for tiles: [PoseTile]) -> some View {
+        ForEach(bookmarks.boards.filter { $0.id != board?.id }) { item in
+            Button(item.name) { add(tiles, to: item) }
+        }
+        Button("New board", image: .iconPlus) { name(BoardNaming(tiles: tiles)) }
+    }
+
+    private func show(board: PoseBoard?) {
+        poseAnchor = nil
+        dropLink()
+        select(false)
+        withAnimation(reduceMotion ? .poserFade : .poserRise) { openBoard = board?.id.uuidString ?? "" }
+    }
+
+    private func name(_ item: BoardNaming) {
+        boardName = item.board?.name ?? ""
+        naming = item
+    }
+
+    private func nameBoard(_ item: BoardNaming) {
+        let name = String(boardName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30))
+        guard !name.isEmpty else { return }
+        var boards = bookmarks.boards
+        if let index = boards.firstIndex(where: { $0.id == item.board?.id }) {
+            boards[index].name = name
+            bookmarks.setBoards(boards)
+        } else {
+            let new = PoseBoard(name: name)
+            bookmarks.setBoards(boards + [new])
+            if item.tiles.isEmpty { show(board: new) } else { add(item.tiles, to: new) }
+        }
+    }
+
+    private func add(_ tiles: [PoseTile], to board: PoseBoard) {
+        withAnimation(reduceMotion ? .poserFade : .poserRise) {
+            for name in tiles.compactMap(\.savedName) { bookmarks.setSaved(name, true) }
+            bookmarks.add(tiles.map(\.boardName), to: board.id)
+        }
+        if filling != nil { return show(board: board) }
+        select(false)
+        notice = Notice(title: "Added to \(board.name)", actionTitle: "View") {
+            searching = false
+            query = ""
+            placeID = "saved"
+            show(board: board)
+        }
+    }
+
+    private func take(_ tiles: [PoseTile], off board: PoseBoard) {
+        let names = Set(tiles.map(\.boardName))
+        changeBoards("Removed from \(board.name)") { boards in
+            guard let index = boards.firstIndex(where: { $0.id == board.id }) else { return }
+            boards[index].poses.removeAll { names.contains($0) }
+        }
+    }
+
+    private func delete(_ board: PoseBoard) {
+        changeBoards("\(board.name) deleted") { $0.removeAll { $0.id == board.id } }
+    }
+
+    private func changeBoards(_ title: String, _ change: (inout [PoseBoard]) -> Void) {
+        let before = bookmarks.boards
+        var after = before
+        change(&after)
+        select(false)
+        withAnimation(reduceMotion ? .poserFade : .poserRise) { bookmarks.setBoards(after) }
+        notice = Notice(title: title, actionTitle: "Undo") {
+            withAnimation(reduceMotion ? .poserFade : .poserRise) { bookmarks.setBoards(before) }
+        }
     }
 
     private func select(_ on: Bool) {
@@ -584,6 +738,7 @@ struct HomeView: View {
         withAnimation(.poserFade) {
             selecting = on
             selection = []
+            filling = nil
         }
     }
 
@@ -748,7 +903,7 @@ struct HomeView: View {
     }
 
     private var wallTiles: [PoseTile] {
-        if isSaved { return savedTiles.filter { $0.isDuo == isDuo } }
+        if isSaved { return savedTiles.filter { tile in tile.isDuo == isDuo && board?.poses.contains(tile.boardName) != false } }
         let shared = sharing.poses.filter { ($0.duo != nil) == isDuo && (placeID == "all" || $0.place == placeID) }.map { PoseTile(entry: .shared($0)) }
         if placeID == "all" { return shared + ReferenceCatalog.feedItems.filter(\.isDuo).map { PoseTile(entry: .reference($0)) } }
         let tags = Self.places.first(where: { $0.id == placeID }).flatMap { ReferenceCatalog.placeSettings[$0.title] } ?? ["cafe"]
@@ -768,6 +923,8 @@ struct HomeView: View {
             ScrollView {
                 if wallTiles.isEmpty, !isSaved {
                     emptyPlace
+                } else if wallTiles.isEmpty, let board {
+                    empty(board)
                 } else if wallTiles.isEmpty {
                     emptySaved
                 } else {
@@ -775,7 +932,7 @@ struct HomeView: View {
                 }
             }
             .scrollPosition(id: $poseAnchor, anchor: .top)
-            .id("\(placeID)\(isDuo)")
+            .id("\(placeID)\(isDuo)\(board?.id.uuidString ?? "")")
             .transition(pageRise)
         }
         // The switch is kept in UserDefaults, which drops the animation it was changed with.
@@ -813,6 +970,38 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 20)
         .padding(.top, 96)
+        .padding(.bottom, 24)
+    }
+
+    private func empty(_ board: PoseBoard) -> some View {
+        let hasSaved = savedTiles.contains { $0.isDuo == isDuo }
+        let hasOthers = savedTiles.contains { $0.isDuo != isDuo && board.poses.contains($0.boardName) }
+        return VStack(spacing: 9) {
+            Group {
+                if isDuo { PigeonPair(look: .peck, height: 112) } else { PigeonView(.peck, height: 112) }
+            }
+            .padding(.bottom, 19)
+            Text("No \(offersDuo ? isDuo ? "duo " : "solo " : "")poses in \(board.name) yet").font(.poser(22, .semibold)).tracking(-0.4)
+                .accessibilityAddTraits(.isHeader)
+            Text("Hold any pose and tap “Add to board”\(hasSaved ? ",\nor pick from the ones you saved." : ".")")
+                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+            FilledAction(hasSaved ? "Pick from Saved" : "Browse poses") {
+                if hasSaved {
+                    show(board: nil)
+                    select(true)
+                    filling = board
+                } else {
+                    poseAnchor = nil
+                    withAnimation(reduceMotion ? .poserFade : .poserRise) { placeID = favoritePlaces.first ?? "cafe" }
+                }
+            }
+            .padding(.top, 15)
+            if hasOthers { TextAction("See its \(isDuo ? "solo" : "duo") poses", wide: true) { show(duo: !isDuo) } }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.top, 48)
         .padding(.bottom, 24)
     }
 
@@ -944,6 +1133,10 @@ struct HomeView: View {
                         if !selecting {
                             Button(isSaved(tile) ? "Remove from Saved" : "Save pose",
                                    image: isSaved(tile) ? .iconBookmarkOff : .iconBookmark) { toggleSaved(tile) }
+                            if let board {
+                                Button("Remove from \(board.name)", image: .iconClose) { take([tile], off: board) }
+                            }
+                            Menu("Add to board", image: .iconPlus) { boardChoices(for: [tile]) }
                             if case .shared(let pose) = tile.entry, !sharing.isMine(pose) {
                                 if let username = pose.username {
                                     Button("More from @\(username)", image: .iconPoses) { sharer = pose.sharer }
@@ -1001,7 +1194,10 @@ struct HomeView: View {
             searching = false
             query = ""
             poseAnchor = nil
-            withAnimation(motion) { placeID = "saved" }
+            withAnimation(motion) {
+                openBoard = ""
+                placeID = "saved"
+            }
         }
     }
 
@@ -1544,25 +1740,28 @@ struct HomeView: View {
 
     /// Someone from each picked place jumps out from behind its object, and the others make room for them.
     private func placeCrowd(width: CGFloat, height: CGFloat) -> some View {
-        let people = favoritePlaces.compactMap { Self.introPoses[$0]?.first }.compactMap { asset in
-            asset.sticker.map { sticker -> (asset: ReferenceAsset, image: UIImage, size: CGSize) in
-                let aspect = sticker.image.size.width / sticker.image.size.height
-                let tall = height * (aspect > 0.55 ? 0.84 : 1)
-                return (asset, sticker.image, CGSize(width: tall * aspect, height: tall))
-            }
+        // In the order of the buttons, so nobody crosses over. The order they were tapped in decides where Poses opens.
+        let people = Self.places.filter { favoritePlaces.contains($0.id) }.compactMap { place -> (place: String, asset: ReferenceAsset, image: UIImage, size: CGSize)? in
+            guard let asset = Self.introPoses[place.id]?.first, let sticker = asset.sticker else { return nil }
+            let aspect = sticker.image.size.width / sticker.image.size.height
+            let tall = height * (aspect > 0.55 ? 0.84 : 1)
+            return (place.id, asset, sticker.image, CGSize(width: tall * aspect, height: tall))
         }
-        let pigeon = height * 0.46
+        let pigeon = height * (people.isEmpty ? 0.46 : 0.38)
         let total = people.reduce(pigeon * 0.75) { $0 + $1.size.width }
-        let spacing = people.isEmpty ? 0 : min(-6, (width - total) / CGFloat(people.count))
-        let left = (width - total - spacing * CGFloat(people.count)) / 2
-        return HStack(alignment: .bottom, spacing: spacing) {
-            ForEach(Array(people.enumerated()), id: \.element.asset.id) { index, person in
-                let middle = people[..<index].reduce(left + person.size.width / 2) { $0 + $1.size.width + spacing }
-                StickerArt(image: person.image, width: person.size.width)
-                    .stickerShadow()
-                    .frame(width: person.size.width, height: person.size.height)
-                    .tracked("crowd-\(person.asset.assetName)", in: frames)
-                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition(JumpFrom(start: jumpStart(index, to: middle))))
+        let gaps = CGFloat(max(people.count - 1, 0))
+        let spacing = gaps == 0 ? 0 : min(-6, (width - total) / gaps)
+        let left = (width - total - spacing * gaps) / 2
+        return HStack(alignment: .bottom, spacing: 0) {
+            HStack(alignment: .bottom, spacing: spacing) {
+                ForEach(Array(people.enumerated()), id: \.element.asset.id) { index, person in
+                    let middle = people[..<index].reduce(left + person.size.width / 2) { $0 + $1.size.width + spacing }
+                    StickerArt(image: person.image, width: person.size.width)
+                        .stickerShadow()
+                        .frame(width: person.size.width, height: person.size.height)
+                        .tracked("crowd-\(person.asset.assetName)", in: frames)
+                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition(JumpFrom(start: jumpStart(person.place, to: middle))))
+                }
             }
             PerchSpot(page: Intro.places.rawValue, height: pigeon, perch: perch, hopping: true)
         }
@@ -1571,9 +1770,8 @@ struct HomeView: View {
         .accessibilityHidden(true)
     }
 
-    private func jumpStart(_ index: Int, to middle: CGFloat) -> CGSize {
-        guard favoritePlaces.indices.contains(index), let crowd = frames["crowd"],
-              let object = frames["object-\(favoritePlaces[index])"] else { return CGSize(width: 0, height: 60) }
+    private func jumpStart(_ place: String, to middle: CGFloat) -> CGSize {
+        guard let crowd = frames["crowd"], let object = frames["object-\(place)"] else { return CGSize(width: 0, height: 60) }
         return CGSize(width: object.midX - crowd.minX - middle, height: object.maxY - crowd.maxY)
     }
 

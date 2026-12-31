@@ -71,7 +71,7 @@ import Foundation
     private static let openKey = "poser.openAccount"
     private static let searches = "poser.recentSearches"
     /// Settings that each account has its own of.
-    private static let kept = [ReferenceLikeStore.key, searches, SharingStore.blockedKey, SharingStore.hiddenKey]
+    private static let kept = [ReferenceLikeStore.key, ReferenceLikeStore.boardsKey, searches, SharingStore.blockedKey, SharingStore.hiddenKey]
 
     let defaults: UserDefaults
     private let root: URL
@@ -151,6 +151,8 @@ import Foundation
 
         let likes = Set([from, to].flatMap { defaults.stringArray(forKey: key(ReferenceLikeStore.key, of: $0)) ?? [] })
         defaults.set(likes.sorted(), forKey: key(ReferenceLikeStore.key, of: to))
+        let boards = [to, from].flatMap { ReferenceLikeStore.boards(in: defaults, key: key(ReferenceLikeStore.boardsKey, of: $0)) }
+        if !boards.isEmpty { defaults.set(try JSONEncoder().encode(boards), forKey: key(ReferenceLikeStore.boardsKey, of: to)) }
         var searches: [String] = []
         for account in [to, from] {
             let saved = defaults.data(forKey: key(Self.searches, of: account)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
