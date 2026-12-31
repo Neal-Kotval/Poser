@@ -26,17 +26,20 @@ enum ReferenceSearch {
 
     static let poseCategories = [
         PoseCategory(title: "Sitting", aliases: ["seated", "sit"], pins: ["801f1360-4a22-4004-b4aa-8edebcf911c2", "50d5b10a-df5e-4fb6-bd88-88b615f962e8"]),
-        PoseCategory(title: "Standing", aliases: ["stand"], pins: ["6849"]),
+        PoseCategory(title: "Standing", aliases: ["stand"], pins: ["d88e406b-d596-44f3-99c0-dbcf7c8017fc"]),
         PoseCategory(title: "Leaning", aliases: ["lean"], pins: ["3961"]),
         PoseCategory(title: "Facing away", aliases: ["back to camera", "from behind", "looking away"],
                      pins: ["1991", "3666", "9425", "9226", "0794", "0f22be64-3685-48ae-bdbf-38acbe7447d4", "9ef32161-f6ae-4c85-bf6a-46aeecc58f93",
                            "b9edb1b4-bdee-4ce6-b74d-91bda8142d15", "3fd6e457-1a9d-48d5-a1fe-42ecb069f941", "92fc25e4-5177-474f-9911-3c5b023a6f94",
                            "157d8144-57e3-4d62-861a-7617b176e086", "a6217493-dda9-4a2e-a60f-7e70c5996a9f", "98cec46e-1340-44ac-b5c6-d260c80f37d3",
                            "4d1f0217-7bf8-40b0-b0dc-867fbe304c54", "e237e3ee-85bb-43fe-8b44-afb8340f9aef", "120468fe-80bb-4afd-9d15-e2ee9e4e9771",
-                           "38ac5b03-c290-4b18-827b-54ef94cddc62", "071837c5-7f7f-415b-b19d-65df97e90f30", "305db066-7da9-4ee1-8647-822dffe09cb7"]),
+                           "38ac5b03-c290-4b18-827b-54ef94cddc62", "071837c5-7f7f-415b-b19d-65df97e90f30", "305db066-7da9-4ee1-8647-822dffe09cb7", "80c6d6b4-a374-4a74-8961-002ff75d8890",
+                           "c41ff877-9bff-4931-add1-db54d4521303", "c9993671-0df3-42cb-9327-3e9bd60cb27c", "d19e083e-9be4-4f55-a4be-22aaec821802"]),
         PoseCategory(title: "With a drink", aliases: ["holding a coffee", "coffee", "cup", "drinking"], pins: []),
         PoseCategory(title: "Arms up", aliases: ["raised arm", "arms raised", "hand up"],
-                     pins: ["1058", "0634", "1091", "2263", "8548", "DSC04646", "3889", "87ee36bb-4a42-4257-bac7-e7b5ec6d637c",
+                     pins: ["1091", "8548", "3889", "44a217ce-a352-4f8c-8e72-ae25ef68ca56", "4aa1befa-1509-4e14-97c3-b24587109975",
+                           "51d8fcb0-8e0a-45ca-bf18-8016a2678d9d", "8c5956dd-9807-4aa5-82be-30b1be10f1e4", "fb7200d6-5fb8-422d-8861-56e40c37fd86",
+                           "87ee36bb-4a42-4257-bac7-e7b5ec6d637c",
                            "54d6f9a8-3831-4d7d-9ade-c888ce667092", "d91fc9a3-a2f9-4094-9392-9cb6c292ee02", "d63d986c-5f27-45fb-b894-b9636e5c8c8e"])
     ]
 
@@ -509,7 +512,7 @@ struct ImportInspection {
     }
 
     let photo: UIImage
-    let people: [Person]
+    private(set) var people: [Person]
     let selections: [Int: UIImage]
     let stickers: [Int: Sticker]
     var sceneLabels: [String: Double] = [:]
@@ -530,6 +533,15 @@ struct ImportInspection {
 
     private static func hidesLegs(_ body: Body3D, in box: CGRect) -> Bool {
         ![PoseJoint.leftKnee, .rightKnee].contains { body.visible[$0].map(box.contains) == true }
+    }
+
+    /// Someone's own photo. A screenshot is cropped to the photo in it, unless that leaves nobody to copy.
+    static func inspect(_ image: UIImage, from data: Data, includeStickers: Bool) async throws -> ImportInspection {
+        let photo = await Task.detached(priority: .userInitiated) { Screenshot.photo(in: data) }.value
+        if let photo, let found = try? await inspect(UIImage(cgImage: photo), includeStickers: includeStickers), !found.people.isEmpty {
+            return found
+        }
+        return try await inspect(image, includeStickers: includeStickers)
     }
 
     static func inspect(_ image: UIImage, includeStickers: Bool) async throws -> ImportInspection {
@@ -558,7 +570,7 @@ struct ImportInspection {
                         stickers[person.id] = Sticker(image: UIImage(cgImage: made.image), frame: made.frame, source: bounds.size)
                     }
                     if people.count > 1 {
-                        let background = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18)).cropped(to: bounds)
+                        let background = CIImage(color: CIColor(red: Body3D.blank, green: Body3D.blank, blue: Body3D.blank)).cropped(to: bounds)
                         let alone = photo.applyingFilter("CIBlendWithMask", parameters: [
                             kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: mask
                         ])
@@ -568,7 +580,13 @@ struct ImportInspection {
                     }
                 }
             }
-            return ImportInspection(photo: normalized, people: people, selections: selections, stickers: stickers, sceneLabels: sceneLabels)
+            var result = ImportInspection(photo: normalized, people: people, selections: selections, stickers: stickers, sceneLabels: sceneLabels)
+            let pair = people.indices.filter { result.suggested.contains(people[$0].id) }, cutouts = pair.compactMap { stickers[people[$0].id]?.cutout }
+            if pair.count == 2 {
+                let bodies = BodyReader.together(pair.compactMap { people[$0].body }, cutouts: cutouts, in: CIImage(cgImage: pixels))
+                for (index, body) in zip(pair, bodies) { result.people[index].body = body }
+            }
+            return result
         }.value
     }
 
@@ -588,16 +606,37 @@ struct ImportInspection {
             .map { $0.insetBy(dx: -max(0.035, $0.width * 0.2), dy: -$0.height * 0.11).intersection(CGRect(x: 0, y: 0, width: 1, height: 1)) }
         let spotted = agreed(whole: boxes(whole), upper: boxes(upper), bodies: bodies, faces: boxes(faces),
                              labeled: (labels.results ?? []).contains { $0.identifier == "people" && $0.confidence >= 0.35 })
-        let found = spotted.sorted { $0.height > $1.height }.prefix(6).compactMap { box -> Found? in
-            // Kept without a body, so the person is told the model failed and not that no one is there.
-            guard let body = BodyReader.read(CIImage(cgImage: pixels), person: box) else { return (box, false, nil) }
+        let photo = CIImage(cgImage: pixels), aspect = photo.extent.width / photo.extent.height
+        var found: [Found] = []
+        func add(_ box: CGRect, cutout: BodyReader.Cutout? = nil, facing face: CGRect? = nil) {
+            guard let body = BodyReader.read(photo, person: box, cutout: cutout) else {
+                // Kept without a body, so the person is told the model failed and not that no one is there.
+                if face == nil { found.append((box, false, nil)) }
+                return
+            }
             // The model draws a whole body even for a pair of legs, and then the head and shoulders end up outside the photo.
             let top = [body.head, body.points[.leftShoulder]!, body.points[.rightShoulder]!]
-            guard top.filter(CGRect(x: 0, y: 0, width: 1, height: 1).contains).count >= 2 else { return nil }
-            return (box, hidesLegs(body, in: box), body)
+            guard top.filter(CGRect(x: 0, y: 0, width: 1, height: 1).contains).count >= 2, face?.contains(body.head) != false,
+                  !found.contains(where: { $0.body?.isSamePerson(as: body, aspect: aspect) == true }) else { return }
+            found.append((box, hidesLegs(body, in: box), body))
         }
-        let tallest = found.map(\.box.height).max() ?? 0
-        return (found.filter { $0.box.height >= tallest * 0.5 }.sorted { $0.box.midX < $1.box.midX }, ReferenceSearch.extractLabels(from: labels))
+        for box in spotted.sorted(by: { $0.height > $1.height }).prefix(6) { add(box) }
+        // Two people holding each other can look like one, but then a face is left over. The outline says which of them to read.
+        let taken = found.compactMap(\.body).compactMap { body in
+            boxes(faces).filter { $0.contains(body.head) }
+                .min { hypot($0.midX - body.head.x, $0.midY - body.head.y) < hypot($1.midX - body.head.x, $1.midY - body.head.y) }
+        }
+        for face in boxes(faces) where found.count < 6 && !taken.contains(face) {
+            let middle = CGPoint(x: face.midX, y: face.midY)
+            guard let spot = spotted.first(where: { $0.contains(middle) }),
+                  let cutout = PersonMasks.cutout(at: middle, in: photo, using: handler) else { continue }
+            add(CGRect(x: face.midX - face.width * 1.5, y: face.minY, width: face.width * 3, height: spot.maxY - face.minY),
+                cutout: cutout, facing: face)
+        }
+        // By their build, since a hug can hide one of them from the chest down.
+        func size(_ person: Found) -> CGFloat { person.body?.pointsPerMeter ?? person.box.height / 1.7 }
+        let largest = found.map(size).max() ?? 0
+        return (found.filter { size($0) >= largest * 0.5 }.sorted { $0.box.midX < $1.box.midX }, ReferenceSearch.extractLabels(from: labels))
     }
 
     /// Where at least two of Vision's detectors see a person. Each one alone is fooled by dogs, clocks or fire hydrants.
@@ -675,7 +714,7 @@ struct ImportInspection {
                     mask = mask.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: gap)
                         .applyingFilter("CIMorphologyMinimum", parameters: gap).cropped(to: bounds)
                 }
-                let gray = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18)).cropped(to: bounds)
+                let gray = CIImage(color: CIColor(red: Body3D.blank, green: Body3D.blank, blue: Body3D.blank)).cropped(to: bounds)
                 let alone = photo.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: gray, kCIInputMaskImageKey: mask])
                 guard let kept = context.createCGImage(alone, from: bounds) else { return nil }
                 let box = found.dropFirst().reduce(found.first?.box) { $0?.union($1.box) }
@@ -693,6 +732,13 @@ struct ImportInspection {
         let bounds = CGRect(x: person.box.minX * width, y: person.box.minY * height,
                             width: person.box.width * width, height: person.box.height * height)
         return pixels.cropping(to: bounds.integral).map { UIImage(cgImage: $0) } ?? photo
+    }
+}
+
+extension Sticker {
+    /// What the body model takes.
+    var cutout: BodyReader.Cutout? {
+        image.cgImage.map { .init(image: CIImage(cgImage: $0), frame: frame.applying(CGAffineTransform(scaleX: 1 / source.width, y: 1 / source.height))) }
     }
 }
 
@@ -725,6 +771,19 @@ enum PersonMasks {
             guard let best = votes.max(by: { $0.value < $1.value }), best.value * 2 >= points.count else { return nil }
             return best.key
         }
+    }
+
+    /// Whoever Vision sees there, on their own.
+    static func cutout(at point: CGPoint, in photo: CIImage, using handler: VNImageRequestHandler) -> BodyReader.Cutout? {
+        let persons = VNGeneratePersonInstanceMaskRequest()
+        VisionRunner.perform(persons, on: handler)
+        guard let found = persons.results?.first, let label = Labels(found)?[point], label > 0,
+              let mask = try? found.generateScaledMaskForImage(forInstances: IndexSet(integer: label), from: handler) else { return nil }
+        let alone = photo.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: photo.extent),
+            kCIInputMaskImageKey: fitted(CIImage(cvPixelBuffer: mask), to: photo.extent)
+        ])
+        return BodyReader.Cutout(image: alone, frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     /// The lift has the crisp edges but keeps people who touch in one piece, so each part of it goes to the closest 3D body.

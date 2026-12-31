@@ -207,6 +207,15 @@ final class LiveCoachTests: XCTestCase {
         XCTAssertEqual(LiveSubjectSelector.select(boxes: boxes, targets: pair, previousBoxes: [pair[0], stranger], tapped: CGPoint(x: 0.6, y: 0.4)), [0, 1])
     }
 
+    func testTwoPeopleWhoseFeetAreCutOffAreStillThereAtTheNextLook() throws {
+        let one = try person()
+        let people = [0.0, 0.3].map { right in one.moved { CGPoint(x: $0.x * 1.5 - 0.4 + right, y: $0.y * 1.5 - 0.1) } }
+        let seen = try people.map { try XCTUnwrap(Pose2DReader.box($0.visible.merging([.nose: $0.head]) { $1 })) }
+        XCTAssertGreaterThan(people[0].box(aspect: 0.75).maxY, 1.2)
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: seen, targets: seen, previousBoxes: people.map { $0.boxInFrame(aspect: 0.75) }), [0, 1])
+        XCTAssertEqual(LiveSubjectSelector.select(boxes: seen, targets: seen, previousBoxes: people.map { $0.box(aspect: 0.75) }), [nil, nil], "the feet the model made up are in the way")
+    }
+
     func testTwoReadingsOfOnePersonAreNotAPair() throws {
         let one = try person(), other = one.moved { CGPoint(x: $0.x + one.pointsPerMeter * 0.3 / 0.75, y: $0.y) }
         XCTAssertTrue(one.isSamePerson(as: one.moved { CGPoint(x: $0.x + 0.01, y: $0.y) }, aspect: 0.75))

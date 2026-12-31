@@ -14,23 +14,26 @@ struct ReferenceStartingSetup {
 
 }
 
+/// The people to copy, drawn together so one of them can stand in front of the other.
 struct PoseFigure: View {
-    let target: Body3D
+    /// From left to right. Nil for someone who already matches.
+    let targets: [Body3D?]
     let live: [PoseJoint: CGPoint]
     let aspect: CGFloat
     let corrections: [PoseJoint]
     let framing: CoachInstruction.Kind
-    /// The one on the right in a duo pose.
-    var isPink = false
+    /// Who the corrections and framing are for.
+    var side = 0
     @Environment(\.displayScale) private var displayScale
     @State private var size = CGSize.zero
     @State private var figure: (image: CGImage, frame: CGRect)?
 
     private struct Drawing: Equatable {
-        let target: Body3D, aspect: CGFloat, size: CGSize, focus: Set<PoseBody.Part>
+        let targets: [Body3D?], aspect: CGFloat, size: CGSize, focus: Set<PoseBody.Part>, side: Int
     }
 
-    private var focus: Set<PoseBody.Part> { Set(corrections.compactMap(PoseBody.part)) }
+    private var target: Body3D? { targets.indices.contains(side) ? targets[side] : nil }
+    private var focus: Set<PoseBody.Part> { target == nil ? [] : Set(corrections.compactMap(PoseBody.part)) }
 
     var body: some View {
         ZStack {
@@ -46,16 +49,17 @@ struct PoseFigure: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
-        .task(id: Drawing(target: target, aspect: aspect, size: size, focus: focus)) { await draw() }
+        .task(id: Drawing(targets: targets, aspect: aspect, size: size, focus: focus, side: side)) { await draw() }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
     private func draw() async {
         guard size.width > 0, size.height > 0 else { return }
-        let body = target.moved(by: project), focus = focus, isPink = isPink, size = size, scale = displayScale
+        let shown = targets.indices.filter { targets[$0] != nil }, people = shown.compactMap { targets[$0]?.moved(by: project) }
+        let focus = focus, fixing = shown.firstIndex(of: side) ?? 0, pink = Set(shown.indices.filter { shown[$0] == 1 }), size = size, scale = displayScale
         let drawn = await Task.detached(priority: .userInitiated) {
-            PoseBodyRenderer.shared?.render(PoseBody(body), focus: focus, isPink: isPink, in: size, scale: scale)
+            PoseBodyRenderer.shared?.render(people, focus: focus, of: fixing, pink: pink, in: size, scale: scale)
         }.value
         guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.16)) { figure = drawn }
@@ -78,6 +82,7 @@ struct PoseFigure: View {
                 line.addLines(path)
                 context.stroke(line, with: .color(.white), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
             }
+            guard let target else { return }
             context.addFilter(.shadow(color: .black.opacity(0.5), radius: 3, y: 2))
             let shoulders: [PoseJoint] = [.leftShoulder, .rightShoulder], hips: [PoseJoint] = [.leftHip, .rightHip]
 

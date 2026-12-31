@@ -465,7 +465,7 @@ final class LiveFrameAnalyzer {
         places = readings.indices.map { index in
             let old = places.indices.contains(index) ? places[index] : nil
             // An outline can include whoever stands behind them, so the body says where they are.
-            let box = readings[index].body.flatMap { body in readings[index].frameAspect.map { body.box(aspect: $0) } } ?? readings[index].subjectBox
+            let box = readings[index].body.flatMap { body in readings[index].frameAspect.map { body.boxInFrame(aspect: $0) } } ?? readings[index].subjectBox
             return box.map { ($0, now) } ?? old.flatMap { readings.count > 1 && now.timeIntervalSince($0.time) < 1 ? $0 : nil }
         }
     }

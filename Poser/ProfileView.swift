@@ -384,8 +384,8 @@ struct ShotReviewView: View {
     @State private var lift: Lift?
     /// Who gets peeled out of a duo shot, until it is pulled off and saved.
     @State private var side: Int?
-    @State private var middle: CGFloat = 0
-    @State private var splitFailed = false
+    /// Between the two in a duo shot. Nil when they are too close to peel one alone.
+    @State private var gap: Sticker?
     @State private var plain = false
     @State private var tiles: [UUID: CGRect] = [:]
     @State private var dragged: Set<UUID> = []
@@ -393,7 +393,8 @@ struct ShotReviewView: View {
     @State private var frames = ScreenFrames()
     @State private var flight: TakeFlight?
     /// Everything under the photo. Only grows, so the photo holds still while the line under it changes.
-    @State private var footer: CGFloat = 264
+    /// Starts over at a new width: zooming in from a small tile squeezes everything tall for a moment.
+    @State private var footer = CGSize(width: 0, height: 264)
 
     private enum ReviewSurface { case take, grid }
 
@@ -458,7 +459,14 @@ struct ShotReviewView: View {
         .onAppear(perform: start)
         .onChange(of: currentPose?.best.id) { _, cover in if let cover { onShow(cover) } }
         .onChange(of: active) { lift = nil }
-        .onChange(of: lift == nil) { _, isOff in if isOff { splitFailed = false } else { side = currentShot?.peeled } }
+        .onChange(of: lift == nil) { _, isOff in if isOff { gap = nil } else { side = currentShot?.peeled } }
+        .task(id: lift == .ready && gap == nil ? currentShot?.id : nil) {
+            guard lift == .ready, let shot = currentShot, shot.isDuo else { return }
+            let found = await StickerRenderer.gap(at: store.photoURL(for: shot))
+            guard !Task.isCancelled else { return }
+            if found == nil, side != nil { peel(nil) }
+            withAnimation(.poserFade) { gap = found }
+        }
         .onDisappear { if !deleted.isEmpty { store.finishDeletion() } }
         // Logging in from here can put this day's shots away.
         .sheet(item: $sharedTake, onDismiss: { if currentOuting == nil { onClose() } }) { take in
@@ -522,14 +530,19 @@ struct ShotReviewView: View {
                             .id(title)
                             .transition(reduceMotion || shot.isBest != true || lift != nil ? .opacity : .asymmetric(insertion: .scale(scale: 1.25).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.08))))
                             .accessibilityHidden(title == " ")
-                        if shot.isDuo, lift == .ready {
-                            Text(splitFailed ? "Couldn’t cut out just one of them." : side == nil ? "Tap one of them to peel just them." : "Tap the photo to peel both.")
+                        // Keeps its line on a day with duo shots, so the photo holds still when it shows.
+                        if dayShots.contains(where: \.isDuo) {
+                            let hint = !shot.isDuo || lift != .ready || gap == nil ? " "
+                                : side == nil ? "Tap one of them to peel just them." : "Tap the photo to peel both."
+                            Text(hint)
                                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
                                 .multilineTextAlignment(.center)
                                 .padding(.top, -6)
+                                .id(hint)
                                 .transition(.opacity)
+                                .accessibilityHidden(hint == " ")
                                 .accessibilityActions {
-                                    if side == nil, !splitFailed {
+                                    if side == nil {
                                         Button("Peel the one on the left") { peel(0) }
                                         Button("Peel the one on the right") { peel(1) }
                                     } else if side != nil {
@@ -559,7 +572,10 @@ struct ShotReviewView: View {
                     }
                     .padding(.top, 18)
                     .padding(.bottom, 34)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footer = max(footer, $0.rounded(.down)) }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        let height = size.height.rounded(.down)
+                        footer = CGSize(width: size.width, height: size.width == footer.width ? max(footer.height, height) : height)
+                    }
                     .animation(reduceMotion ? .poserFade : .poserRise, value: shot.id)
                 }
             }
@@ -576,18 +592,21 @@ struct ShotReviewView: View {
                                pose: store.reference(for: shot))
     }
 
-    private func photoHeight(_ screen: CGFloat) -> CGFloat { max(245, screen - footer) }
+    private func photoHeight(_ screen: CGFloat) -> CGFloat { max(245, screen - footer.height) }
 
     private func takePhoto(_ shot: CompletedShot, pose: ShotPose, top: CGFloat, screen: CGSize) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 10) {
                 ForEach(dayShots) { take in
-                    TakePage(shot: take, url: store.stickerURL(for: aimed(take)), isSticker: lift == .ready && take.id == shot.id) { middle = $0 }
+                    TakePage(shot: take, url: store.stickerURL(for: aimed(take)), isSticker: lift == .ready && take.id == shot.id)
                         .containerRelativeFrame([.horizontal, .vertical])
                         .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                         .contentShape(Rectangle())
                         .onTapGesture { tap in
-                            if take.isDuo, lift == .ready, !splitFailed { peel(side == nil ? (tap.x < middle ? 0 : 1) : nil) }
+                            if let gap, take.id == shot.id, lift == .ready {
+                                let middle = gap.place(in: CGRect(x: 0, y: 0, width: screen.width, height: photoHeight(screen.height))).midX
+                                peel(side == nil ? (tap.x < middle ? 0 : 1) : nil)
+                            }
                             else { withAnimation(.poserFade) { plain.toggle() } }
                         }
                         .onLongPressGesture { if lift == nil { toggleLift() } }
@@ -599,6 +618,8 @@ struct ShotReviewView: View {
         .scrollPosition(id: Binding(get: { active }, set: { if let id = $0 { active = id } }))
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        // A new width leaves it scrolled to where another photo is now, so it starts over at the right one.
+        .id(screen.width)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             guard !frame.isEmpty else { return }
             if flight != nil, flight?.to == nil { flight?.to = frame }
@@ -610,7 +631,7 @@ struct ShotReviewView: View {
             if lift != nil, lift != .failed, !paging, flight == nil, pulled == nil {
                 PeelCorner(shot: aimed(shot), url: store.stickerURL(for: aimed(shot)), size: screen, photoHeight: photoHeight(screen.height), top: top) { ready in
                     if !ready, side != nil {
-                        splitFailed = true
+                        gap = nil
                         side = nil
                     } else {
                         withAnimation(.poserFade) { lift = ready ? .ready : .failed }
@@ -690,6 +711,7 @@ struct ShotReviewView: View {
             }
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .scrollClipDisabled()
             .onChange(of: id, initial: true) {
                 if reduceMotion { reader.scrollTo(id, anchor: .center) }
@@ -981,8 +1003,6 @@ private struct TakePage: View {
     let shot: CompletedShot
     let url: URL
     let isSticker: Bool
-    /// Between the two people in a duo shot.
-    let onMiddle: (CGFloat) -> Void
     @EnvironmentObject private var store: ShootStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sticker: Sticker?
@@ -999,7 +1019,6 @@ private struct TakePage: View {
                         .frame(width: place.width, height: place.height)
                         .position(x: place.midX, y: place.midY)
                         .transition(reduceMotion ? .opacity : .scale(scale: 1.02).combined(with: .opacity))
-                        .onAppear { onMiddle(place.midX) }
                 }
             }
         }

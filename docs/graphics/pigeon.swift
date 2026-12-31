@@ -112,11 +112,28 @@ let solo: [String: Clip] = [
 ]
 let proud: [String: Float] = ["bare": 1, "tilt": 20, "hx": 0.16, "hy": 0.37, "nod": 10, "arc": 1, "w1": 118, "w2": 104, "px": -0.02, "py": -0.03]
 let duo: [String: Clip] = [
-    "land": Clip(base: stand.merging(["bare": 1]) { $1 }, length: 1.25, keys: solo["land"]!.keys),
-    "cheer": Clip(base: stand.merging(proud) { $1 }, length: 1.6, keys: [
-        "w1": [(0, 118), (0.4, 126), (0.8, 118), (1.6, 118)], "nod": [(0, 10), (0.4, 14), (0.8, 10), (1.6, 10)], "sy": [(0, 1), (0.4, 1.025), (0.8, 1), (1.2, 1.015), (1.6, 1)]])
+    "peck": Clip(base: pecking.merging(["bare": 1]) { $1 }, length: 3.2, keys: solo["peck"]!.keys),
+    "land": Clip(base: stand.merging(["bare": 1]) { $1 }, length: 1.5, keys: solo["land"]!.keys),
+    // From standing to the start of the cheer.
+    "raise": Clip(base: stand.merging(["bare": 1]) { $1 }, length: 0.6, keys: [
+        "w1": [(0, 202), (0.12, 216), (0.36, 104), (0.48, 122), (0.6, 118)], "w2": [(0, 202), (0.12, 216), (0.36, 92), (0.48, 108), (0.6, 104)],
+        "tilt": [(0.10, 12), (0.38, 21), (0.6, 20)], "hx": [(0.10, 0.12), (0.38, 0.16)], "hy": [(0, 0.35), (0.12, 0.33), (0.36, 0.385), (0.6, 0.37)],
+        "px": [(0.12, 0.12), (0.36, -0.02)], "py": [(0.12, -0.12), (0.36, -0.03)], "nod": [(0, 0), (0.12, -6), (0.38, 14), (0.6, 10)],
+        "eye": [(0.08, 1), (0.16, 0.08)], "arc": [(0.20, 0), (0.22, 1)],
+        "sy": [(0, 1), (0.12, 0.92), (0.34, 1.07), (0.47, 0.975), (0.6, 1)], "sx": [(0, 1), (0.12, 1.06), (0.34, 0.96), (0.47, 1.015), (0.6, 1)]]),
+    "cheer": Clip(base: stand.merging(proud) { $1 }, length: 2.0, keys: [
+        "w1": [(0, 118), (0.16, 94), (0.34, 140), (0.52, 94), (0.70, 140), (0.92, 114), (1.1, 118)], "w2": [(0, 104), (0.16, 82), (0.34, 124), (0.52, 82), (0.70, 124), (0.92, 100), (1.1, 104)],
+        "roll": [(0, 0), (0.25, 3), (0.60, -3), (0.90, 1), (1.1, 0)], "nod": [(0, 10), (0.25, 16), (0.60, 6), (0.95, 12), (1.1, 10)],
+        "sy": [(0, 1), (0.10, 0.965), (0.25, 1.035), (0.43, 0.965), (0.60, 1.035), (0.80, 0.985), (1.0, 1), (1.5, 1.018), (2.0, 1)],
+        "sx": [(0, 1), (0.10, 1.025), (0.25, 0.98), (0.43, 1.025), (0.60, 0.98), (0.80, 1.01), (1.0, 1)]])
 ]
-let clips = ["blue", "pink"].reduce(into: solo) { all, color in for (name, clip) in duo { all["\(color)-\(name)"] = clip } }
+let clips = ["blue", "pink"].reduce(into: solo) { all, color in
+    for (name, clip) in duo {
+        // They loop side by side, so pink pecks a beat later or they look like a mirror.
+        let late: Float = color == "pink" && name == "peck" ? 0.8 : 0
+        all["\(color)-\(name)"] = Clip(base: clip.base, length: clip.length, keys: clip.keys.mapValues { $0.map { ($0.0 + late, $0.1) } })
+    }
+}
 
 func build(_ g: (String) -> Float) -> [Part] {
     var parts: [Part] = []
@@ -316,7 +333,8 @@ for (name, c) in clips.sorted(by: { $0.key < $1.key }) where wanted.isEmpty || w
     func value(_ k: String, _ t: Float) -> Float { c.keys[k].map { track($0, t) } ?? c.base[k]! }
     func frame(_ t: Float) -> [UInt8] { sticker(draw(build { value($0, t) }, value("view", t))) { value($0, t) } }
     let times = (0..<Int((c.length * fps).rounded())).map { Float($0) / fps }
-    let stand = bounds([frame(rest[name] ?? 0)])
+    // The duo's clips follow each other, so all of them are measured by the same standing bird.
+    let stand = duo.keys.contains { name.hasSuffix("-" + $0) } ? bounds([{ let g = duo["land"]!.base; return sticker(draw(build { g[$0]! }, g["view"]!)) { g[$0]! } }()]) : bounds([frame(rest[name] ?? 0)])
     var kept: [[UInt8]] = [], order: [Int] = []
     for t in times { autoreleasepool {
         let f = frame(t)

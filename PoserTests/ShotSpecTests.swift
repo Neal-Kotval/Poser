@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 import simd
 import UIKit
@@ -402,9 +403,83 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(body.joints[.leftWrist]!.z, 0.35)
         XCTAssertNil(Body3D(values: Array(standing.dropLast())))
 
-        let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render(body, focus: [.leftArm], in: CGSize(width: 340, height: 420), scale: 2))
+        let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render([placed], focus: [.leftArm], in: CGSize(width: 340, height: 420), scale: 2))
         XCTAssertEqual(CGFloat(drawn.image.width), drawn.frame.width * 2, accuracy: 0.01)
         XCTAssertLessThan(drawn.frame.maxY, 420)
+    }
+
+    func testWhoeverThePhotoShowsInFrontCoversTheOther() throws {
+        let one = try XCTUnwrap(Body3D(values: standing))
+        // The same person a little to the right and slightly smaller, so size says they are behind.
+        let other = one.moved { CGPoint(x: $0.x * 0.97 + 0.08, y: $0.y * 0.97) }
+        let size = CGSize(width: 300, height: 400)
+        func photo(_ parts: [(UIColor, CGRect)]) -> UIImage {
+            UIGraphicsImageRenderer(size: size).image { context in
+                UIColor(white: Body3D.blank, alpha: 1).setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                for (color, area) in parts { color.setFill(); context.fill(area) }
+            }
+        }
+        let left = CGRect(x: 60, y: 60, width: 150, height: 320), right = CGRect(x: 120, y: 60, width: 160, height: 320)
+        let hidden = CGRect(x: 60, y: 60, width: 60, height: 320), hiddenRight = CGRect(x: 210, y: 60, width: 70, height: 320)
+        let rightInFront = Body3D.sideBySide([one, other], alone: [photo([(.blue, hidden)]), photo([(.red, right)])])
+        let leftInFront = Body3D.sideBySide([one, other], alone: [photo([(.blue, left)]), photo([(.red, hiddenRight)])])
+        XCTAssertGreaterThan(try XCTUnwrap(rightInFront[1].ahead), try XCTUnwrap(leftInFront[1].ahead))
+
+        /// Whether pink is what shows in the middle of where the two chests overlap.
+        func isPink(_ pair: [Body3D]) throws -> Bool {
+            let placed = pair.map { $0.moved { CGPoint(x: $0.x * size.width, y: $0.y * size.height) } }
+            let drawn = try XCTUnwrap(PoseBodyRenderer.shared?.render(placed, pink: [1], in: size, scale: 1))
+            let spot = CGPoint(x: (placed[0].middle.x + placed[1].middle.x) / 2 - drawn.frame.minX, y: placed[0].middle.y - drawn.frame.minY)
+            let bytes = try XCTUnwrap(drawn.image.dataProvider?.data as Data?), index = Int(spot.y) * drawn.image.bytesPerRow + Int(spot.x) * 4
+            return bytes[index] > bytes[index + 2]
+        }
+        XCTAssertTrue(try isPink(rightInFront))
+        XCTAssertFalse(try isPink(leftInFront))
+    }
+
+    func testAFewStrayPixelsDoNotBringSomeoneFartherAwayForward() throws {
+        let one = try XCTUnwrap(Body3D(values: standing)), other = one.moved { CGPoint(x: $0.x * 0.82 + 0.13, y: $0.y * 0.82 + 0.05) }
+        func alone(_ area: CGRect) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400)).image { context in
+                UIColor(white: Body3D.blank, alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+                UIColor.red.setFill()
+                context.fill(area)
+            }
+        }
+        let blank = alone(.zero), middle = CGPoint(x: (one.middle.x + other.middle.x) / 2 * 300, y: one.middle.y * 400)
+        func ahead(_ side: CGFloat) throws -> Float {
+            try XCTUnwrap(Body3D.sideBySide([one, other], alone: [blank, alone(CGRect(x: middle.x - side / 2, y: middle.y - side / 2, width: side, height: side))])[1].ahead)
+        }
+        XCTAssertLessThan(try ahead(15), -0.4)
+        XCTAssertGreaterThan(try ahead(60), -0.2, "but the photo wins when it clearly shows them in front")
+    }
+
+    func testAHandOnSomeoneIsInFrontOfThemAndBelongsToOnePerson() throws {
+        let one = try XCTUnwrap(Body3D(values: standing)), other = one.moved { CGPoint(x: $0.x + 0.1, y: $0.y) }
+        let blank = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400)).image { context in
+            UIColor(white: Body3D.blank, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+        }
+        func ahead(_ hands: [[PoseJoint: CGPoint]]) throws -> Float {
+            try XCTUnwrap(Body3D.sideBySide([one, other], alone: [blank, blank], hands: hands)[1].ahead)
+        }
+        XCTAssertEqual(try ahead([[:], [:]]), 0, accuracy: 0.03)
+        XCTAssertGreaterThan(try ahead([[:], [.rightWrist: other.points[.rightWrist]!]]), 0.03, "their hand is on the left one's hip")
+    }
+
+    func testAHandFarFromEveryWristGoesToTheArmItMostLikelyBelongsTo() throws {
+        let one = try XCTUnwrap(Body3D(values: standing)), other = one.moved { CGPoint(x: $0.x + 0.2, y: $0.y) }
+        func missed(_ spot: CGPoint, _ side: VNChirality = .unknown, seen: [Body3D] = []) -> [[PoseJoint: CGPoint]] {
+            HandReader.missed([(wrist: spot, middle: spot, side: side)], by: [one, other], seen: seen.map(\.points), aspect: 0.75)
+        }
+        XCTAssertEqual(missed(other.points[.leftWrist]!), [[:], [:]], "that arm is right already")
+        let shoulder = one.points[.leftShoulder]!
+        XCTAssertEqual(missed(shoulder), [[.leftWrist: shoulder], [:]])
+        XCTAssertEqual(missed(shoulder, .right).flatMap(\.keys), [.rightWrist], "a right hand")
+        XCTAssertEqual(missed(shoulder, .left, seen: [one]), [[:], [.leftWrist: shoulder]], "Vision sees both of the first one's arms where they are")
+        XCTAssertEqual(missed(CGPoint(x: 0.5, y: -2)), [[:], [:]], "out of everyone's reach")
     }
 
     func testLegsAreOnlyDrawnWhenThePhotoShowsSome() throws {
@@ -415,6 +490,31 @@ final class ShotSpecTests: XCTestCase {
         XCTAssertEqual(atTable.backShown, 0.75, accuracy: 0.06)
         XCTAssertFalse(PoseBody(atTable).tubes.contains { $0.part == .leftLeg || $0.part == .rightLeg })
         XCTAssertEqual(body.trimmed { _ in false }, body, "an outline of someone else changes nothing")
+    }
+
+    func testLimbsEndWhereThePhotoStopsShowingThem() throws {
+        let body = try XCTUnwrap(Body3D(values: standing))
+        func lowest(_ drawn: PoseBody, _ part: PoseBody.Part) throws -> Float {
+            try XCTUnwrap(drawn.tubes.filter { $0.part == part }.map { -min($0.a.y, $0.b.y) * drawn.pointsPerMeter }.max())
+        }
+        let cropped = body.trimmed { $0.y < 0.75 }
+        XCTAssertEqual(try lowest(PoseBody(body), .leftLeg), 0.88, accuracy: 0.01)
+        XCTAssertEqual(try lowest(PoseBody(cropped), .leftLeg), 0.75, accuracy: 0.03)
+        XCTAssertEqual(try lowest(PoseBody(cropped, showing: [.leftLeg]), .leftLeg), 0.88, accuracy: 0.01, "a leg to fix is drawn whole")
+        XCTAssertFalse(PoseBody(body.trimmed { $0.y < 0.6 }).tubes.contains { $0.part == .leftLeg }, "no stumps")
+
+        func outline(from left: CGFloat) -> [CGPoint] {
+            [CGPoint(x: left, y: 0.1), CGPoint(x: 0.7, y: 0.1), CGPoint(x: 0.7, y: 0.95), CGPoint(x: left, y: 0.95)]
+        }
+        func hasRightArm(_ seen: Set<PoseJoint>?, hands: [PoseJoint: CGPoint] = [:], from left: CGFloat) -> Bool {
+            let shown = body.withoutHiddenArm(seen: seen, hands: hands, outline: outline(from: left), aspect: 0.75)
+            return PoseBody(shown).tubes.contains { $0.part == .rightArm }
+        }
+        XCTAssertFalse(hasRightArm([.leftElbow], from: 0.42), "nothing but background there")
+        XCTAssertFalse(hasRightArm(nil, hands: [.leftWrist: CGPoint(x: 0.55, y: 0.4)], from: 0.42))
+        XCTAssertTrue(hasRightArm([.leftElbow], from: 0.3), "it is on the person")
+        XCTAssertTrue(hasRightArm([.leftElbow, .rightWrist], from: 0.42), "Vision sees it")
+        XCTAssertTrue(hasRightArm([], from: 0.42), "Vision saw neither arm, so that says nothing")
     }
 
     func testBodyUsesVisionsSidesAndSpotsAnotherPerson() throws {
@@ -510,7 +610,7 @@ final class ShotSpecTests: XCTestCase {
 
     func testThePhoneReadsABodyFromAPhoto() throws {
         // A library photo whose pose is known, read as if it had been imported.
-        let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == "own-6849" }), known = try XCTUnwrap(asset.body)
+        let asset = try XCTUnwrap(ReferenceCatalog.items.first { $0.assetName == "dupe-eda677e5-2d68-4c64-adaf-800c7c83556f" }), known = try XCTUnwrap(asset.body)
         let photo = try XCTUnwrap(asset.image?.uprightCIImage), aspect = photo.extent.width / photo.extent.height
         let xs = known.visible.values.map(\.x), ys = known.visible.values.map(\.y) + [known.head.y]
         let person = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!).insetBy(dx: -0.03, dy: -0.04)

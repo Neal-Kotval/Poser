@@ -59,16 +59,39 @@ enum BodyReader {
         }
     }
 
-    static func closely(_ photo: CIImage, person: CGRect, cutout: Cutout? = nil, with models: Large) -> Body3D? {
+    /// Two people who may be touching. The model often misses an arm that goes around someone, but it finds the arm when told where
+    /// the hand is. So when a hand in the photo is far from every wrist, whoever it most likely belongs to is read again.
+    static func together(_ bodies: [Body3D], cutouts: [Cutout], in photo: CIImage, with models: Large? = nil) -> [Body3D] {
+        guard bodies.count == 2, cutouts.count == 2 else { return bodies }
+        let handler = VNImageRequestHandler(ciImage: photo), seen = VNDetectHumanBodyPoseRequest()
+        VisionRunner.perform(seen, on: handler)
+        let hands = HandReader.found(using: handler)
+        let missed = HandReader.missed(hands, by: bodies, seen: (seen.results ?? []).map(Pose2DReader.points), aspect: photo.extent.width / photo.extent.height)
+        guard missed.contains(where: { !$0.isEmpty }) else { return bodies }
+        return lock.withLock {
+            guard let models = models ?? Large() else { return bodies }
+            return bodies.indices.map { index in
+                guard !missed[index].isEmpty else { return bodies[index] }
+                // The other arm stays where it was.
+                let wrists = bodies[index].points.filter { [.leftWrist, .rightWrist].contains($0.key) }.merging(missed[index]) { $1 }
+                let area = missed[index].values.reduce(cutouts[index].frame) { $0.union(CGRect(origin: $1, size: .zero)) }
+                return closely(photo, person: area, cutout: cutouts[index], around: area, wrists: wrists, with: models) ?? bodies[index]
+            }
+        }
+    }
+
+    /// `wrists` is where their hands are known to be. The model puts them there, even when they are someone else's.
+    static func closely(_ photo: CIImage, person: CGRect, cutout: Cutout? = nil, around area: CGRect? = nil,
+                        wrists: [PoseJoint: CGPoint] = [:], with models: Large) -> Body3D? {
         let width = photo.extent.width, height = photo.extent.height
-        var box = (cutout?.frame ?? person).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        var box = (area ?? cutout?.frame ?? person).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
             .applying(CGAffineTransform(scaleX: width, y: height))
         var reading: Reading?
         for _ in 0..<4 {
             guard box.width > 8, box.height > 8 else { break }
             let crop = Crop(photo: photo.extent.size, center: CGPoint(x: box.midX, y: box.midY),
                             side: 1.25 * max(box.height, box.width / 0.75), focal: hypot(width, height))
-            guard let next = look(photo, crop, cutout, models.features, models.joints) else { break }
+            guard let next = look(photo, crop, cutout, wrists, models) else { break }
             reading = next
             // The person can be tiny in the box, so look closer until it fits.
             let body = next.box
@@ -80,18 +103,24 @@ enum BodyReader {
         return reading?.body
     }
 
-    private static func look(_ photo: CIImage, _ crop: Crop, _ cutout: Cutout?, _ features: MLModel, _ joints: MLModel) -> Reading? {
+    private static func look(_ photo: CIImage, _ crop: Crop, _ cutout: Cutout?, _ wrists: [PoseJoint: CGPoint], _ models: Large) -> Reading? {
         guard let picture = render(photo, crop, pixels: 512),
-              let seen = try? features.prediction(from: MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: picture)])),
+              let seen = try? models.features.prediction(from: MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: picture)])),
               let found = seen.featureValue(for: "features") else { return nil }
         let mask = cutout.flatMap { outline($0, photo.extent, crop) }
+        let hints = [PoseJoint.leftWrist, .rightWrist].flatMap { wrist -> [Float] in
+            guard let place = wrists[wrist] else { return [0, 0, 0] }
+            let x = (place.x * crop.photo.width - crop.corner.x) / crop.side, y = (place.y * crop.photo.height - crop.corner.y) / crop.side
+            return (0...1).contains(x) && (0...1).contains(y) ? [Float(x), Float(y), 1] : [0, 0, 0]
+        }
         let values: [String: Any] = [
             "features": found,
             "mask": MLMultiArray(MLShapedArray<Float>(scalars: mask ?? [Float](repeating: 0, count: 512 * 512), shape: [1, 1, 512, 512])),
             "masked": MLMultiArray(MLShapedArray<Float>(scalars: [mask == nil ? 0 : 1], shape: [1, 1, 1, 1])),
-            "view": MLMultiArray(MLShapedArray<Float>(scalars: [Float(crop.offset.x), Float(crop.offset.y), Float(crop.side / crop.focal)], shape: [1, 3]))
+            "view": MLMultiArray(MLShapedArray<Float>(scalars: [Float(crop.offset.x), Float(crop.offset.y), Float(crop.side / crop.focal)], shape: [1, 3])),
+            "wrists": MLMultiArray(MLShapedArray<Float>(scalars: hints, shape: [1, 2, 3]))
         ]
-        guard let input = try? MLDictionaryFeatureProvider(dictionary: values), let output = try? joints.prediction(from: input) else { return nil }
+        guard let input = try? MLDictionaryFeatureProvider(dictionary: values), let output = try? models.joints.prediction(from: input) else { return nil }
         return Reading(output, crop)
     }
 
@@ -209,47 +238,116 @@ enum BodyReader {
 enum HandReader {
     private static let knuckles: [VNHumanHandPoseObservation.JointName] = [.indexMCP, .middleMCP, .ringMCP, .littleMCP]
 
-    /// The middle of each hand, for each body by the wrist it belongs to.
-    static func hands(of bodies: [Body3D], aspect: CGFloat, using handler: VNImageRequestHandler) -> [[PoseJoint: CGPoint]] {
-        guard !bodies.isEmpty else { return [] }
+    typealias Hand = (wrist: CGPoint?, middle: CGPoint, side: VNChirality)
+    /// Farther from a wrist than this, in torso lengths, it isn't their hand.
+    private static let reach: CGFloat = 0.3
+
+    /// `part` has a top-left origin.
+    static func found(in part: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), using handler: VNImageRequestHandler) -> [Hand] {
         let request = VNDetectHumanHandPoseRequest()
+        request.regionOfInterest = CGRect(x: part.minX, y: 1 - part.maxY, width: part.width, height: part.height)
         // Room for the people around them.
         request.maximumHandCount = 6
         VisionRunner.perform(request, on: handler)
-        let torsos = bodies.map { length(of: $0, aspect: aspect) }
-        var found: [(gap: CGFloat, person: Int, wrist: PoseJoint, index: Int, hand: CGPoint)] = []
-        for (index, observation) in (request.results ?? []).enumerated() {
+        return (request.results ?? []).compactMap { observation in
             let points = ((try? observation.recognizedPoints(.all)) ?? [:]).filter { $0.value.confidence > 0.3 }
-                .mapValues { CGPoint(x: $0.location.x, y: 1 - $0.location.y) }
+                .mapValues { CGPoint(x: part.minX + $0.location.x * part.width, y: part.maxY - $0.location.y * part.height) }
             let spots = knuckles.compactMap { points[$0] }
-            guard spots.count >= 2 else { continue }
-            let hand = CGPoint(x: spots.map(\.x).reduce(0, +) / CGFloat(spots.count), y: spots.map(\.y).reduce(0, +) / CGFloat(spots.count))
+            guard spots.count >= 2 else { return nil }
+            return (points[.wrist], CGPoint(x: spots.map(\.x).reduce(0, +) / CGFloat(spots.count), y: spots.map(\.y).reduce(0, +) / CGFloat(spots.count)), observation.chirality)
+        }
+    }
+
+    /// The middle of each hand, for each body by the wrist it belongs to. `closely` also looks around each wrist that has none.
+    static func hands(of bodies: [Body3D], aspect: CGFloat, closely: Bool = false, using handler: VNImageRequestHandler) -> [[PoseJoint: CGPoint]] {
+        guard !bodies.isEmpty else { return [] }
+        var found = found(using: handler)
+        if closely {
+            let known = matches(found, to: bodies, aspect: aspect)
             for (person, body) in bodies.enumerated() {
-                for wrist in [PoseJoint.leftWrist, .rightWrist] {
-                    let place = body.points[wrist]!
-                    let gap = [points[.wrist] ?? hand, hand].map { hypot(($0.x - place.x) * aspect, $0.y - place.y) }.min()! / torsos[person]
-                    if gap < 0.3 { found.append((gap, person, wrist, index, hand)) }
+                for wrist in [PoseJoint.leftWrist, .rightWrist] where !known.contains(where: { $0.person == person && $0.wrist == wrist }) {
+                    guard let part = around(wrist, of: body, aspect: aspect) else { continue }
+                    let same = length(of: body, aspect: aspect) * 0.15
+                    for hand in Self.found(in: part, using: handler) {
+                        // The same hand can turn up again, and it belongs to only one of them. Up close its wrist is more exact.
+                        let again = found.firstIndex { hypot(($0.middle.x - hand.middle.x) * aspect, $0.middle.y - hand.middle.y) < same }
+                        guard let again else { found.append(hand); continue }
+                        if !known.contains(where: { $0.hand == again }) { found[again] = hand }
+                    }
                 }
             }
         }
-        var hands = [[PoseJoint: CGPoint]](repeating: [:], count: bodies.count), used: Set<Int> = []
-        for match in found.sorted(by: { $0.gap < $1.gap }) where hands[match.person][match.wrist] == nil && !used.contains(match.index) {
-            hands[match.person][match.wrist] = match.hand
-            used.insert(match.index)
-        }
+        var hands = [[PoseJoint: CGPoint]](repeating: [:], count: bodies.count)
+        for match in matches(found, to: bodies, aspect: aspect) { hands[match.person][match.wrist] = found[match.hand].middle }
         return hands
+    }
+
+    /// Hands too far from any wrist to be explained, by the arm each most likely belongs to. An arm that Vision, which looks on its
+    /// own, has in the same place is right already. `seen` is everyone Vision found.
+    static func missed(_ hands: [Hand], by bodies: [Body3D], seen: [[PoseJoint: CGPoint]], aspect: CGFloat) -> [[PoseJoint: CGPoint]] {
+        let settled = bodies.map { body in
+            let room = length(of: body, aspect: aspect) * reach
+            return Set([(PoseJoint.leftElbow, PoseJoint.leftWrist), (.rightElbow, .rightWrist)].filter { elbow, wrist in
+                seen.contains { person in
+                    // Vision sometimes calls the left arm the right one.
+                    [(elbow, wrist), (elbow.mirrored, wrist.mirrored)].contains { names in
+                        [(names.0, elbow), (names.1, wrist)].allSatisfy { name, joint in
+                            person[name].map { hypot(($0.x - body.points[joint]!.x) * aspect, $0.y - body.points[joint]!.y) < room } ?? false
+                        }
+                    }
+                }
+            }.map(\.1))
+        }
+        var missed = [[PoseJoint: CGPoint]](repeating: [:], count: bodies.count)
+        // About as far as a wrong arm can be off.
+        for match in matches(hands, to: bodies, aspect: aspect, within: 1.6, settled: settled)
+        where match.gap > reach {
+            missed[match.person][match.wrist] = hands[match.hand].wrist ?? hands[match.hand].middle
+        }
+        return missed
+    }
+
+    private typealias Match = (gap: CGFloat, person: Int, wrist: PoseJoint, hand: Int)
+
+    private static func matches(_ hands: [Hand], to bodies: [Body3D], aspect: CGFloat, within limit: CGFloat = reach,
+                                settled: [Set<PoseJoint>] = []) -> [Match] {
+        let torsos = bodies.map { length(of: $0, aspect: aspect) }
+        var near: [Match] = []
+        for (index, hand) in hands.enumerated() {
+            for (person, body) in bodies.enumerated() {
+                for wrist in [PoseJoint.leftWrist, .rightWrist] {
+                    let place = body.points[wrist]!
+                    let gap = [hand.wrist ?? hand.middle, hand.middle].map { hypot(($0.x - place.x) * aspect, $0.y - place.y) }.min()! / torsos[person]
+                    if gap < reach || (gap < limit && !settled[person].contains(wrist)) { near.append((gap, person, wrist, index)) }
+                }
+            }
+        }
+        var kept: [Match] = []
+        // Up close the distance says enough. Farther away a left hand rarely belongs to a right arm.
+        func cost(_ match: Match) -> CGFloat {
+            match.gap + (match.gap > reach && hands[match.hand].side == (match.wrist == .leftWrist ? .right : .left) ? 1 : 0)
+        }
+        for match in near.sorted(by: { cost($0) < cost($1) })
+        where !kept.contains(where: { $0.hand == match.hand || ($0.person == match.person && $0.wrist == match.wrist) }) {
+            kept.append(match)
+        }
+        return kept
     }
 
     /// A closer look, which finds small and dark hands that the whole picture misses.
     static func shows(_ wrist: PoseJoint, of body: Body3D, aspect: CGFloat, using handler: VNImageRequestHandler) -> Bool {
-        let place = body.points[wrist]!, reach = length(of: body, aspect: aspect) * 0.6
-        let part = CGRect(x: place.x - reach / aspect, y: 1 - place.y - reach, width: reach * 2 / aspect, height: reach * 2)
-            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard part.width > 0.02, part.height > 0.02 else { return false }
+        guard let part = around(wrist, of: body, aspect: aspect) else { return false }
         let request = VNDetectHumanHandPoseRequest()
-        request.regionOfInterest = part
+        request.regionOfInterest = CGRect(x: part.minX, y: 1 - part.maxY, width: part.width, height: part.height)
         VisionRunner.perform(request, on: handler)
         return request.results?.isEmpty == false
+    }
+
+    private static func around(_ wrist: PoseJoint, of body: Body3D, aspect: CGFloat) -> CGRect? {
+        let place = body.points[wrist]!, reach = length(of: body, aspect: aspect) * 0.6
+        let part = CGRect(x: place.x - reach / aspect, y: place.y - reach, width: reach * 2 / aspect, height: reach * 2)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        return part.width > 0.02 && part.height > 0.02 ? part : nil
     }
 
     private static func length(of body: Body3D, aspect: CGFloat) -> CGFloat {

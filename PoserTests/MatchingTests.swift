@@ -3,6 +3,36 @@ import UIKit
 @testable import Poser
 
 final class MatchingTests: XCTestCase {
+    func testPersonalPhotosAreSpacedAcrossEachPlace() {
+        for settings in ReferenceCatalog.placeSettings.values {
+            let ranked = ReferenceCatalog.items.filter { !$0.isDuo && settings.contains($0.setting ?? "") }
+            let mixed = ReferenceCatalog.spacingPersonalPhotos(ranked)
+            XCTAssertEqual(mixed.count, ranked.count)
+            for personal in [true, false] {
+                let group = { (photo: ReferenceAsset) in photo.assetName.hasPrefix("own-") == personal }
+                XCTAssertEqual(mixed.filter(group).map(\.id), ranked.filter(group).map(\.id))
+            }
+            let positions = mixed.indices.filter { mixed[$0].assetName.hasPrefix("own-") }
+            guard !positions.isEmpty else { continue }
+            let interval = Double(mixed.count) / Double(positions.count)
+            for (i, position) in positions.enumerated() {
+                XCTAssertEqual(Double(position) + 0.5, (Double(i) + 0.5) * interval, accuracy: 0.501)
+            }
+        }
+    }
+
+    func testHiddenPhotosStayAvailableByIDButLeaveSuggestions() {
+        let hidden = ReferenceCatalog.hidden
+        let saved = ReferenceCatalog.everything.filter { hidden.contains($0.assetName) }
+        XCTAssertEqual(Set(saved.map(\.assetName)), hidden)
+        for photo in saved {
+            XCTAssertEqual(ReferenceCatalog.asset(id: photo.id)?.assetName, photo.assetName)
+            XCTAssertNil(ReferenceCatalog.byPin[photo.pin])
+        }
+        XCTAssertTrue(hidden.isDisjoint(with: ReferenceCatalog.feedItems.map(\.assetName)))
+        XCTAssertTrue(hidden.isDisjoint(with: ReferenceSearch.poseCategories.flatMap(\.references).map(\.assetName)))
+    }
+
     @MainActor func testImportedCutoutIsSavedWithItsPhoto() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -286,13 +316,15 @@ final class MatchingTests: XCTestCase {
     }
 
     func testBundledPairsAreReady() throws {
+        let bundled = ReferenceCatalog.everything.filter(\.isDuo)
+        XCTAssertEqual(Set(bundled.map(\.assetName)), Set(BundledPeople.photos.keys))
         let pairs = ReferenceCatalog.items.filter(\.isDuo)
-        XCTAssertEqual(pairs.count, BundledPeople.photos.count)
+        XCTAssertEqual(Set(pairs.map(\.assetName)), Set(BundledPeople.photos.keys).subtracting(ReferenceCatalog.hidden))
         XCTAssertTrue(ReferenceCatalog.hasDuo)
         for (place, settings) in ReferenceCatalog.placeSettings {
             XCTAssertTrue(pairs.contains { settings.contains($0.setting ?? "") }, "No duo pose for \(place)")
         }
-        for photo in pairs {
+        for photo in bundled {
             let pair = try XCTUnwrap(photo.pair, photo.assetName)
             XCTAssertLessThan(pair[0].head.x, pair[1].head.x, "left person first in \(photo.assetName)")
             XCTAssertEqual(photo.pairAlone?.count, 2, photo.assetName)
@@ -764,7 +796,7 @@ final class MatchingTests: XCTestCase {
     }
 
     @MainActor func testSimilarPosesComeFromEveryPlaceAndSkipTheLikedOnes() throws {
-        let liked = try ["6849", "50d5b10a-df5e-4fb6-bd88-88b615f962e8"].map { try XCTUnwrap(ReferenceCatalog.byPin[$0]) }
+        let liked = try ["d88e406b-d596-44f3-99c0-dbcf7c8017fc", "50d5b10a-df5e-4fb6-bd88-88b615f962e8"].map { try XCTUnwrap(ReferenceCatalog.byPin[$0]) }
         let similar = ReferenceCatalog.similar(to: liked)
         XCTAssertFalse(similar.isEmpty)
         XCTAssertTrue(Set(similar.map(\.id)).isDisjoint(with: liked.map(\.id)))

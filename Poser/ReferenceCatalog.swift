@@ -201,9 +201,17 @@ enum ReferenceCatalog {
         }
     }()
 
+    static let hidden: Set<String> = {
+        guard let url = Bundle.main.url(forResource: "hidden", withExtension: "json", subdirectory: "PinterestLibrary"),
+              let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode(Set<String>.self, from: data)) ?? []
+    }()
+
     /// The poses worth suggesting. Photos where the person is too small to cut out are hard to copy, too.
     /// A photo of two people is in here once.
-    static let items = everything.filter { BundledStickers.frames[$0.assetName] != nil && $0.sharedPhoto == nil }
+    static let items = everything.filter {
+        !hidden.contains($0.assetName) && BundledStickers.frames[$0.assetName] != nil && $0.sharedPhoto == nil
+    }
     static let hasDuo = items.contains(where: \.isDuo)
     /// Pairs that are wider than they are tall.
     static let wide = Set(items.filter { asset in
@@ -212,7 +220,7 @@ enum ReferenceCatalog {
     }.map(\.assetName))
 
     private static let itemsByID: [UUID: ReferenceAsset] = Dictionary(uniqueKeysWithValues: everything.map { ($0.id, $0) })
-    static let byPin = Dictionary(uniqueKeysWithValues: everything.map { ($0.pin, $0) })
+    static let byPin = Dictionary(uniqueKeysWithValues: items.map { ($0.pin, $0) })
 
     static func asset(id: UUID) -> ReferenceAsset? {
         itemsByID[id]
@@ -243,6 +251,21 @@ enum ReferenceCatalog {
     // Mix once per launch, so taps, filtering, and re-rendering never reshuffle
     // the feed beneath the user.
     static let feedItems = diversified(items)
+
+    static func spacingPersonalPhotos(_ ranked: [ReferenceAsset]) -> [ReferenceAsset] {
+        let personal = ranked.filter { $0.assetName.hasPrefix("own-") }
+        guard !personal.isEmpty, personal.count < ranked.count else { return ranked }
+        let others = ranked.filter { !$0.assetName.hasPrefix("own-") }
+        var used = 0
+        return ranked.indices.map { index in
+            let target = ((index + 1) * personal.count + ranked.count / 2) / ranked.count
+            if used < target {
+                defer { used += 1 }
+                return personal[used]
+            }
+            return others[index - used]
+        }
+    }
 
     private struct FeedGroup: Hashable {
         let setting: String

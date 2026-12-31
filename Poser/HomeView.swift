@@ -201,6 +201,9 @@ struct HomeView: View {
     @State private var error: String?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var replacementPhotos: [PhotosPickerItem] = []
+    /// Sent from another app's share menu, waiting for the screen to be free.
+    @State private var sharedPhotos: [URL] = []
+    @State private var cameraInterruptions = 0
     @State private var importBusy = false
     @State private var hold = CardHold()
     @State private var selecting = false
@@ -239,18 +242,18 @@ struct HomeView: View {
         ("water", "Water", "boat")
     ]
     // Everyone here has a cutout sharp enough to fill the space it gets.
-    private static let introAssets = ["801f1360-4a22-4004-b4aa-8edebcf911c2", "6849",
-                                      "e320ca81-ac8d-4189-8532-f8f59b51b8cf", "00103f7f-f206-4de0-8cf1-0a827135c69f",
-                                      "85cc29a6-19bc-45fd-88d8-75be4fd3e9aa", "50d5b10a-df5e-4fb6-bd88-88b615f962e8"]
+    private static let introAssets = ["e8a6fd9d-aca0-4f99-8126-69688a3ba681", "eda677e5-2d68-4c64-adaf-800c7c83556f",
+                                      "5968a713-22bd-4d3b-8b40-08ba5b5be128", "369adbba-eea2-4f2e-947d-02dbe8fe6651",
+                                      "50d5b10a-df5e-4fb6-bd88-88b615f962e8", "cd496714-2d25-41fe-904d-ec74190dd42b"]
         .compactMap { ReferenceCatalog.byPin[$0] }
     private static let crowd: [(asset: ReferenceAsset, x: CGFloat, y: CGFloat, height: CGFloat)] =
-        [("85cc29a6-19bc-45fd-88d8-75be4fd3e9aa", -22, 74, 300),
-         ("e320ca81-ac8d-4189-8532-f8f59b51b8cf", 98, 58, 316),
-         ("00103f7f-f206-4de0-8cf1-0a827135c69f", 196, 60, 316),
-         ("04405309-6a85-4b0b-b40c-20a222579b1b", 298, 84, 300),
-         ("801f1360-4a22-4004-b4aa-8edebcf911c2", -12, 274, 340),
-         ("50d5b10a-df5e-4fb6-bd88-88b615f962e8", 218, 272, 340),
-         ("6849", 131, 240, 372)]
+        [("17bd2783-3bf5-4411-a195-b7d04f64fc83", -39, 70, 290),
+         ("5968a713-22bd-4d3b-8b40-08ba5b5be128", 84, 52, 325),
+         ("cd496714-2d25-41fe-904d-ec74190dd42b", 179, 60, 300),
+         ("369adbba-eea2-4f2e-947d-02dbe8fe6651", 273, 62, 325),
+         ("e8a6fd9d-aca0-4f99-8126-69688a3ba681", -16, 276, 328),
+         ("50d5b10a-df5e-4fb6-bd88-88b615f962e8", 222, 280, 330),
+         ("eda677e5-2d68-4c64-adaf-800c7c83556f", 129, 240, 372)]
         .compactMap { pin, x, y, height in ReferenceCatalog.byPin[pin].map { ($0, x, y, height) } }
     /// The first person stands in for the place on the places question, so they need a clean full-body cutout.
     private static let introPoses: [String: [ReferenceAsset]] = [
@@ -260,7 +263,7 @@ struct HomeView: View {
                  "b8dfe2da-16f7-4eaa-95d1-80bd81a8c8aa", "17bd2783-3bf5-4411-a195-b7d04f64fc83",
                  "1124de9e-4757-4548-8a8a-038798b9333d"],
         "street": ["00103f7f-f206-4de0-8cf1-0a827135c69f", "e320ca81-ac8d-4189-8532-f8f59b51b8cf",
-                   "50d5b10a-df5e-4fb6-bd88-88b615f962e8", "6849",
+                   "50d5b10a-df5e-4fb6-bd88-88b615f962e8", "eda677e5-2d68-4c64-adaf-800c7c83556f",
                    "21e6ae69-41f4-4554-8797-b5e3ad30c924", "c5151aba-ee15-4297-af8b-85146af1f9fb",
                    "4cf36109-cbca-422e-b03f-cc74e92fec10", "514627d0-54da-4c9b-9ef5-02d47069a0e4",
                    "3666"],
@@ -415,8 +418,14 @@ struct HomeView: View {
             pickedPhotos = []
             // A photo stuck downloading must not block the next import.
             importing?.cancel()
-            importing = Task { await importPhotos(photos) }
+            importing = Task { await importPhotos(photos.map { photo in { try await readPhoto(photo) } }) }
         }
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            sharedPhotos.append(url)
+            makeRoomForImport()
+        }
+        .onChange(of: canImportShared) { _, can in if can { importShared() } }
         .onChange(of: replacementPhotos) { _, photos in
             guard let photo = photos.first, let review else { return }
             replacementPhotos = []
@@ -578,11 +587,7 @@ struct HomeView: View {
         }
     }
 
-    /// The new page rises in while the old one gets out of the way.
-    private var pageRise: AnyTransition {
-        .asymmetric(insertion: reduceMotion ? .opacity : .offset(y: 28).combined(with: .opacity),
-                    removal: .opacity.animation(.easeOut(duration: 0.1)))
-    }
+    private var pageRise: AnyTransition { .page(reduceMotion) }
 
     /// The old text is gone before the stretching field reaches it.
     private var headerSwap: AnyTransition {
@@ -592,20 +597,23 @@ struct HomeView: View {
     private var posesHeader: some View {
         HStack(spacing: 0) {
             if offersDuo, !selecting {
-                SoloDuoSwitch(isDuo: isDuo, onChange: show(duo:)).zIndex(1)
+                SoloDuoSwitch(isDuo: isDuo, onChange: show(duo:)).transition(headerSwap).zIndex(1)
             } else {
                 Text(selecting ? "\(selection.count) selected" : "Poses")
                     .font(.poser(34, .bold))
                     .tracking(-0.7)
                     .lineLimit(1).minimumScaleFactor(0.4)
                     .accessibilityAddTraits(.isHeader)
+                    .transition(headerSwap)
                     .zIndex(1)
             }
             if isDuo {
                 // On Saved, "Select" needs the room, and so do big letters.
                 if !isSaved, !textSize.isAccessibilitySize {
                     PigeonPair(look: .stand, height: 52, lands: pinkLands)
-                        .transition(headerSwap)
+                        .hops(6, when: placeID)
+                        .onDisappear { pinkLands = false }
+                        .transition(.pop(reduceMotion))
                         .padding(.leading, 12)
                 }
             } else if let art = Self.places.first(where: { $0.id == placeID })?.art {
@@ -616,8 +624,7 @@ struct HomeView: View {
                     .rotationEffect(.degrees(-4))
                     .stickerShadow()
                     .id(art)
-                    .transition(reduceMotion ? .opacity : .asymmetric(insertion: .scale(scale: 0.5, anchor: .bottom).combined(with: .opacity).animation(.poserSlap),
-                                                                      removal: .opacity.animation(.easeOut(duration: 0.08))))
+                    .transition(.pop(reduceMotion))
                     .padding(.leading, 20)
                     .accessibilityHidden(true)
             }
@@ -752,34 +759,27 @@ struct HomeView: View {
         let featuredIDs = Set(featured.map(\.id))
         let here = ReferenceCatalog.items.filter { !$0.isDuo && tags.contains($0.setting ?? "") && !featuredIDs.contains($0.id) }
         let rest = here.filter(\.isSharp) + here.filter { !$0.isSharp }
-        return shared + (featured + rest).map { PoseTile(entry: .reference($0)) }
+        return shared + ReferenceCatalog.spacingPersonalPhotos(featured + rest).map { PoseTile(entry: .reference($0)) }
     }
 
     private var poseWall: some View {
-        ScrollView {
-            if wallTiles.isEmpty, !isSaved {
-                emptyPlace
-            } else if wallTiles.isEmpty {
-                VStack(spacing: 9) {
-                    Text(isDuo ? "No saved duo poses yet" : "No saved poses yet").font(.poser(22, .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Tap the bookmark on a pose to save it,\nor add one of your photos.")
-                        .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-                        .multilineTextAlignment(.center)
-                    TextAction("Browse poses") {
-                        poseAnchor = nil
-                        placeID = favoritePlaces.first ?? "cafe"
-                    }
+        // Around the scroll view alone, or the new wall would not rise.
+        ZStack {
+            ScrollView {
+                if wallTiles.isEmpty, !isSaved {
+                    emptyPlace
+                } else if wallTiles.isEmpty {
+                    emptySaved
+                } else {
+                    wall(wallTiles, saved: isSaved)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(32)
-            } else {
-                wall(wallTiles, saved: isSaved)
             }
-            if isSaved, offersDuo, !selecting { otherSaved }
+            .scrollPosition(id: $poseAnchor, anchor: .top)
+            .id("\(placeID)\(isDuo)")
+            .transition(pageRise)
         }
-        .scrollPosition(id: $poseAnchor, anchor: .top)
-        .id("\(placeID)\(isDuo)")
+        // The switch is kept in UserDefaults, which drops the animation it was changed with.
+        .animation(reduceMotion ? .poserFade : .poserRise, value: isDuo)
         .overlay(alignment: .top) {
             if importBusy, !showingReview {
                 ProgressView("Reading photos…")
@@ -793,14 +793,27 @@ struct HomeView: View {
         }
     }
 
-    /// So nobody thinks the poses they saved for the other side are gone.
-    @ViewBuilder private var otherSaved: some View {
-        let count = savedTiles.count { $0.isDuo != isDuo }
-        if count > 0 {
-            TextAction("\(count) saved \(isDuo ? "solo" : "duo") \(count == 1 ? "pose" : "poses")", wide: true) { show(duo: !isDuo) }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 24)
+    private var emptySaved: some View {
+        VStack(spacing: 9) {
+            Group {
+                if isDuo { PigeonPair(look: .peck, height: 112) } else { PigeonView(.peck, height: 112) }
+            }
+            .padding(.bottom, 19)
+            Text(isDuo ? "No saved duo poses yet" : "No saved poses yet").font(.poser(22, .semibold)).tracking(-0.4)
+                .accessibilityAddTraits(.isHeader)
+            Text("Tap the bookmark on a pose to save it,\nor add one of your photos.")
+                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+            FilledAction("Browse poses") {
+                poseAnchor = nil
+                withAnimation(reduceMotion ? .poserFade : .poserRise) { placeID = favoritePlaces.first ?? "cafe" }
+            }
+            .padding(.top, 15)
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.top, 96)
+        .padding(.bottom, 24)
     }
 
     private var emptyPlace: some View {
@@ -1934,7 +1947,7 @@ struct HomeView: View {
     }
 
     private func camera(_ next: Launch, waiting: Bool = false) -> some View {
-        ShootView(pose: next.pose, scanImage: next.scanImage, camera: next.camera, waiting: waiting, onBrowse: {
+        ShootView(pose: next.pose, scanImage: next.scanImage, camera: next.camera, waiting: waiting, interruptions: cameraInterruptions, onBrowse: {
             launch = nil
             if destination != .poses || !searching { showPoses() }
         }, onClose: { shotID in
@@ -2000,7 +2013,41 @@ struct HomeView: View {
         }
     }
 
-    private func importPhotos(_ photos: [PhotosPickerItem]) async {
+    private var canImportShared: Bool {
+        !sharedPhotos.isEmpty && !importBusy && !isOnboarding && !choosingPhotos && !showingReview && !showingProfile && !showingShared
+            && launch == nil && permission == nil && openedShot == nil && peeledShot == nil && reported == nil && sharer == nil
+    }
+
+    /// Screens where something could be half written stay open, and the import starts once they close.
+    private func makeRoomForImport() {
+        choosingPhotos = false
+        openedShot = nil
+        sharer = nil
+        showingShared = false
+        if showingReview { closeReview() }
+        if let launch {
+            if launch.handsOver, !handedOver { withoutSlide { self.launch = nil } } else { cameraInterruptions += 1 }
+        }
+    }
+
+    private func importShared() {
+        let files = sharedPhotos
+        sharedPhotos = []
+        showPoses()
+        importing = Task { await importPhotos(files.map { file in { try await Self.readFile(file) } }) }
+    }
+
+    /// The file is Poser's own copy, so it goes once it has been read.
+    private static func readFile(_ file: URL) async throws -> (Data, UIImage) {
+        try await Task.detached(priority: .userInitiated) {
+            defer { try? FileManager.default.removeItem(at: file) }
+            let data = try Data(contentsOf: file)
+            guard let image = UIImage(data: data) else { throw InspirationStoreError.imageEncodingFailed }
+            return (data, image)
+        }.value
+    }
+
+    private func importPhotos(_ photos: [() async throws -> (Data, UIImage)]) async {
         importBusy = true
         defer { if !Task.isCancelled { importBusy = false } }
         let generation = inspiration.clearGeneration
@@ -2008,11 +2055,11 @@ struct HomeView: View {
         let picked = ContinuousClock.now
         var imported: [UUID] = []
         var failed = 0
-        for photo in photos.prefix(10) {
+        for read in photos {
             do {
-                let (data, image) = try await readPhoto(photo)
+                let (data, image) = try await read()
                 guard !Task.isCancelled else { return }
-                let inspection = try? await ImportInspection.inspect(image, includeStickers: quick)
+                let inspection = try? await ImportInspection.inspect(image, from: data, includeStickers: quick)
                 guard !Task.isCancelled, generation == inspiration.clearGeneration else { return }
                 let needsReview = quick || inspection?.people.count != 1 || inspection?.people.first?.topHalf == true
                 let item = try inspiration.add(inspection?.photo ?? image, source: .photoLibrary,
@@ -2069,7 +2116,7 @@ struct HomeView: View {
         defer { importBusy = false }
         do {
             let (data, image) = try await readPhoto(photo)
-            let result = try? await ImportInspection.inspect(image, includeStickers: true)
+            let result = try? await ImportInspection.inspect(image, from: data, includeStickers: true)
             guard let old = previous.item, inspiration.pending.contains(where: { $0.id == old.id }) else { return }
             let item = try inspiration.add(result?.photo ?? image, source: .photoLibrary, originalData: data,
                                            needsReview: true, replacing: old, sceneLabels: result?.sceneLabels)
@@ -2210,7 +2257,8 @@ struct HomeView: View {
 
         /// Who they tapped. Nil until then, so the suggestion shows.
         @State private var picked: Set<Int>?
-        @State private var together: Sticker?
+        /// The two who are picked, cut out as one.
+        @State private var pairing: (ids: [Int], sticker: Sticker)?
         @State private var textHeight: CGFloat = 27
         @State private var buttonsHeight: CGFloat = 108
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2226,6 +2274,7 @@ struct HomeView: View {
         /// The only one who is picked.
         private var person: ImportInspection.Person? { chosen.count == 1 ? chosen.first : nil }
         private var isPair: Bool { chosen.count == 2 }
+        private var together: Sticker? { isPair && pairing?.ids == chosen.map(\.id) ? pairing?.sticker : nil }
         /// Someone whose cutout failed can only be copied together with the other one.
         private var canSplit: Bool { chosen.allSatisfy { review.inspect?.stickers[$0.id] != nil } }
 
@@ -2294,14 +2343,17 @@ struct HomeView: View {
                 }
                 Text(title)
                     .font(.poser(22, .semibold))
+                    .contentTransition(.opacity)
                     .accessibilityAddTraits(.isHeader)
                 // Keeps its line while switching between people, so nothing moves.
                 if let detail = detail ?? (allowsPairs || people.contains(where: \.topHalf) ? " " : nil) {
                     Text(detail)
                         .font(.poser(17))
+                        .contentTransition(.opacity)
                         .foregroundStyle(Color.poserSecondary)
                 }
             }
+            .animation(.poserFade, value: chosen.map(\.id))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 20)
         }
@@ -2391,7 +2443,7 @@ struct HomeView: View {
                 ForEach(people) { found in
                     let chosen = chosen.contains { $0.id == found.id }
                     let width = found.box.width * frame.width, height = found.box.height * frame.height
-                    figure(found, chosen: chosen && !(isPair && together != nil), frame: frame)
+                    figure(found, chosen: chosen, covered: chosen && together != nil, frame: frame)
                         .frame(width: width, height: height)
                         .accessibilityHidden(true)
                         // The picture inside can be as big as the whole photo, and VoiceOver would outline all of it.
@@ -2405,12 +2457,13 @@ struct HomeView: View {
                         .position(x: found.box.midX * frame.width, y: found.box.midY * frame.height)
                         .zIndex(chosen ? 1 : 0)
                 }
-                if isPair, let together {
+                if let together {
                     let scale = frame.width / together.source.width, place = together.frame
                     StickerArt(image: together.image, width: place.width * scale)
                         .frame(width: place.width * scale, height: place.height * scale)
                         .stickerShadow()
                         .position(x: place.midX * scale, y: place.midY * scale)
+                        .id(pairing?.ids)
                         .transition(.opacity)
                         .accessibilityHidden(true)
                         .zIndex(2)
@@ -2418,9 +2471,9 @@ struct HomeView: View {
             }
             // Two cutouts next to each other would have a white line where they touch.
             .task(id: chosen.map(\.id)) {
-                together = nil
-                guard isPair, let made = await review.inspect?.together(chosen.map(\.id))?.sticker, !Task.isCancelled else { return }
-                together = made
+                let ids = chosen.map(\.id)
+                guard isPair, pairing?.ids != ids, let made = await review.inspect?.together(ids)?.sticker, !Task.isCancelled else { return }
+                withAnimation(.poserFade) { pairing = (ids, made) }
             }
             .frame(width: frame.width, height: frame.height)
             .contentShape(Rectangle())
@@ -2437,7 +2490,7 @@ struct HomeView: View {
         }
 
         /// The picked person is a sticker. Someone who couldn't be cut out stays lit, fading into the dimmed photo.
-        @ViewBuilder private func figure(_ found: ImportInspection.Person, chosen: Bool, frame: CGRect) -> some View {
+        @ViewBuilder private func figure(_ found: ImportInspection.Person, chosen: Bool, covered: Bool, frame: CGRect) -> some View {
             let width = found.box.width * frame.width
             if let sticker = review.inspect?.stickers[found.id] {
                 let scale = frame.width / sticker.source.width, place = sticker.frame
@@ -2446,7 +2499,9 @@ struct HomeView: View {
                     .stickerShadow()
                     .offset(x: place.midX * scale - found.box.midX * frame.width, y: place.midY * scale - found.box.midY * frame.height)
                     .scaleEffect(chosen || reduceMotion ? 1 : 0.94)
-                    .opacity(chosen ? 1 : 0)
+                    .opacity(chosen && !covered ? 1 : 0)
+                    // Stays until the shared cutout has faded in over it, and is back before that one fades out.
+                    .animation(covered ? .poserFade.delay(0.2) : nil, value: covered)
             } else {
                 let height = found.box.height * frame.height, soft = min(width, height) * 0.12
                 Image(uiImage: review.photo).resizable()
@@ -2454,7 +2509,8 @@ struct HomeView: View {
                     .offset(x: frame.width * (0.5 - found.box.midX), y: frame.height * (0.5 - found.box.midY))
                     .frame(width: width + soft * 4, height: height + soft * 4)
                     .mask { RoundedRectangle(cornerRadius: width * 0.4).padding(soft * 1.5).blur(radius: soft) }
-                    .opacity(chosen ? 1 : 0)
+                    .opacity(chosen && !covered ? 1 : 0)
+                    .animation(covered ? .poserFade.delay(0.2) : nil, value: covered)
             }
         }
 

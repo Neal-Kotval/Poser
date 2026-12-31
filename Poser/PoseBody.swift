@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Metal
+import UIKit
 import simd
 
 /// The whole person in a photo, including the joints that are hidden or outside it.
@@ -9,6 +10,8 @@ struct Body3D: Codable, Equatable {
     static let joints: [PoseJoint] = [.leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist,
                                       .leftHip, .rightHip, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
     static let valueCount = 40
+    /// The gray that covers everyone else in a photo of one person. `sideBySide` looks for it.
+    static let blank: CGFloat = 0.18
 
     /// In photo coordinates, with a top-left origin.
     private(set) var points: [PoseJoint: CGPoint] = [:]
@@ -23,6 +26,11 @@ struct Body3D: Codable, Equatable {
     /// Hips whose leg the photo doesn't show at all, and how much of the back is left when both are gone.
     private(set) var hiddenLegs: Set<PoseJoint> = []
     private(set) var backShown: Float = 1
+    /// How much of a limb to draw, by its shoulder or hip: 1 ends at the elbow or knee. Whole when missing. The model always makes up a
+    /// whole body, so this leaves out what isn't in the photo. The coach still compares all of it.
+    private(set) var limbShown: [PoseJoint: Float]?
+    /// How many meters closer to the camera they are than the person on their left, in a duo pose. See `sideBySide`.
+    private(set) var ahead: Float?
 
     /// Joint and head coordinates, scale, then an optional right-to-left ear vector.
     init?(values: [Double]) {
@@ -80,7 +88,7 @@ struct Body3D: Codable, Equatable {
         return (scale, CGSize(width: other.head.x - head.x * scale, height: other.head.y - head.y * scale))
     }
 
-    /// Leaves out legs behind a table or outside a mirror, since those are only a guess.
+    /// Leaves out legs behind a table or outside a mirror, since those are only a guess, and ends limbs where the photo does.
     func trimmed(to onPerson: (CGPoint) -> Bool) -> Body3D {
         func shown(_ a: CGPoint, _ b: CGPoint, from start: CGFloat = 0) -> [CGFloat] {
             stride(from: start, through: 1, by: 0.05).filter { onPerson(CGPoint(x: a.x + (b.x - a.x) * $0, y: a.y + (b.y - a.y) * $0)) }
@@ -89,6 +97,16 @@ struct Body3D: Codable, Equatable {
         let upper = visible.filter { Self.joints.prefix(6).contains($0.key) }
         guard upper.values.filter(onPerson).count * 2 >= upper.count, !upper.isEmpty else { return self }
         var copy = self
+        for limb in PoseBody.limbs {
+            let isArm = limb.joints[0] == .leftShoulder || limb.joints[0] == .rightShoulder, spots = limb.joints.map { points[$0]! }
+            // Hands and thin sleeves are easily missing from an outline, so arms only end at the edge of the photo.
+            let last = Array(stride(from: CGFloat(0), through: 2, by: 0.05)).last { along in
+                let (a, b, share) = along < 1 ? (spots[0], spots[1], along) : (spots[1], spots[2], along - 1)
+                let spot = CGPoint(x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share)
+                return isArm ? (0...1).contains(spot.x) && (0...1).contains(spot.y) : onPerson(spot)
+            } ?? 0
+            if last < 1.8 { copy.limbShown = (copy.limbShown ?? [:]).merging([limb.joints[0]: Float(last)]) { min($0, $1) } }
+        }
         for (hip, knee, ankle) in [(PoseJoint.leftHip, PoseJoint.leftKnee, PoseJoint.leftAnkle), (.rightHip, .rightKnee, .rightAnkle)] {
             let thigh = shown(points[hip]!, points[knee]!, from: 0.3), shin = shown(points[knee]!, points[ankle]!)
             if thigh.count + shin.count < 3 { copy.hiddenLegs.insert(hip) }
@@ -100,6 +118,60 @@ struct Body3D: Codable, Equatable {
             copy.backShown = Float(max(0.35, shown(middle(.leftShoulder, .rightShoulder), middle(.leftHip, .rightHip)).last ?? 1))
         }
         return copy
+    }
+
+    /// Leaves out an arm that is behind their own body, like the far one from the side, or where the photo has only background. Vision has
+    /// to miss it as well, since a sleeve at their side can be read as behind them. When it misses both, it just didn't see them well.
+    func withoutHiddenArm(seen: Set<PoseJoint>?, hands: [PoseJoint: CGPoint]?, outline: [CGPoint], aspect: CGFloat) -> Body3D {
+        let missed = [[PoseJoint.leftShoulder, .leftElbow, .leftWrist], [.rightShoulder, .rightElbow, .rightWrist]].filter { arm in
+            seen?.contains(arm[1]) != true && seen?.contains(arm[2]) != true && hands?[arm[2]] == nil
+        }
+        let person = CGMutablePath()
+        person.addLines(between: outline.map { CGPoint(x: $0.x * aspect, y: $0.y) })
+        guard missed.count == 1, let arm = missed.first, let part = PoseBody.part(of: arm[0]),
+              PoseBody(moved { CGPoint(x: $0.x * aspect, y: $0.y) }).hidden(part, person: outline.count < 3 ? nil : person) >= 0.3 else { return self }
+        var copy = self
+        copy.limbShown = (limbShown ?? [:]).merging([arm[0]: 0]) { $1 }
+        return copy
+    }
+
+    /// Two people with the right one as far in front of the left one as the photo shows. How big they look says about how far, usually
+    /// within 20 cm, but that can put an arm around someone on the wrong side of them. So where the bodies overlap, the photo has a
+    /// say as well: `alone` has each of them with the other one blanked out. That also says whose legs are behind a table. A cutout often
+    /// gives an arm around someone to the wrong person, but a hand that can be seen on them is in front of them.
+    static func sideBySide(_ pair: [Body3D], alone: [UIImage], hands: [[PoseJoint: CGPoint]] = []) -> [Body3D] {
+        guard pair.count == 2, alone.count == 2, alone[0].size.height > 0 else { return pair }
+        let aspect = alone[0].size.width / alone[0].size.height, height = 160, width = max(1, Int(CGFloat(height) * aspect))
+        let guess = Float(hypot(aspect, 1) * (1 / pair[0].pointsPerMeter - 1 / pair[1].pointsPerMeter))
+        var placed = pair
+        placed[1].ahead = guess
+        guard let left = alone[0].pixels(width, height), let right = alone[1].pixels(width, height) else { return placed }
+        func shows(_ image: [UInt8], _ index: Int) -> Bool { (0..<3).contains { abs(Int(image[index * 4 + $0]) - Int(blank * 255)) > 7 } }
+        for (side, image) in [left, right].enumerated() {
+            placed[side] = placed[side].trimmed { point in
+                guard (0..<1).contains(point.x), (0..<1).contains(point.y) else { return false }
+                return shows(image, Int(point.y * CGFloat(height)) * width + Int(point.x * CGFloat(width)))
+            }
+        }
+        let scene = PoseBody.scene(placed.map { $0.moved { CGPoint(x: $0.x * CGFloat(width), y: $0.y * CGFloat(height)) } })
+        /// How much further forward the right one would have to be to cover the left one here, and whether the photo shows them doing so.
+        var spots: [(needed: Float, isCovered: Bool, size: Float)] = []
+        let area = 1 / (scene[0].pointsPerMeter * scene[0].pointsPerMeter), handSize: Float = 0.04
+        for index in 0..<width * height where shows(left, index) != shows(right, index) {
+            let spot = CGPoint(x: CGFloat(index % width) + 0.5, y: CGFloat(index / width) + 0.5)
+            if let a = scene[0].front(at: spot), let b = scene[1].front(at: spot) { spots.append((a - b, shows(right, index), area)) }
+        }
+        for (side, wrist) in hands.enumerated().flatMap({ side, found in found.keys.map { (side, $0) } }) {
+            let place = placed[side].points[wrist]!, spot = CGPoint(x: place.x * CGFloat(width), y: place.y * CGFloat(height))
+            if let a = scene[0].front(at: spot), let b = scene[1].front(at: spot) { spots.append((a - b, side == 1, handSize)) }
+        }
+        // Cutouts are at their worst where people touch, so a few stray pixels can't outweigh a clear difference in size. A close call
+        // counts for less, because depths are a few centimeters off. Both weights come from photos marked by hand, see docs/duo.md.
+        func cost(_ shift: Float) -> Float {
+            spots.reduce(0.05 * shift * shift) { $0 + $1.size / (1 + exp(($1.isCovered ? shift - $1.needed : $1.needed - shift) / 0.02)) }
+        }
+        placed[1].ahead = guess + stride(from: Float(-1.5), through: 1.5, by: 0.02).map { ($0, cost($0)) }.min { $0.1 < $1.1 }!.0
+        return placed
     }
 
     /// Of the torso.
@@ -115,8 +187,13 @@ struct Body3D: Codable, Equatable {
             .insetBy(dx: -room / aspect, dy: -room)
     }
 
+    /// The part of it inside the photo. The model makes up whatever is cut off, and nothing else that finds people does.
+    func boxInFrame(aspect: CGFloat) -> CGRect {
+        box(aspect: aspect).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
     static func isWide(_ bodies: [Body3D], aspect: CGFloat) -> Bool {
-        let boxes = bodies.map { $0.box(aspect: aspect).intersection(CGRect(x: 0, y: 0, width: 1, height: 1)) }
+        let boxes = bodies.map { $0.boxInFrame(aspect: aspect) }
         let whole = boxes.dropFirst().reduce(boxes.first ?? .zero) { $0.union($1) }
         return whole.width * aspect > whole.height
     }
@@ -211,6 +288,7 @@ struct Body3D: Codable, Equatable {
             (swapped.depth[left], swapped.depth[right]) = (depth[right], depth[left])
         }
         swapped.ears = ears.map { -$0 }
+        swapped.limbShown = limbShown.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.mirrored, $0.value) }) }
         swapped.hiddenLegs = Set(hiddenLegs.map { $0 == .leftHip ? .rightHip : .leftHip })
         return swapped.miss(seen, aspect: aspect) < miss(seen, aspect: aspect) ? swapped : self
     }
@@ -485,26 +563,79 @@ struct PoseBody {
         var joints: [PoseJoint] { PoseBody.limbs.first { $0.part == self }?.joints ?? [] }
     }
     struct Tube {
-        let a, b: SIMD3<Float>
-        let radius: Float
+        var a, b: SIMD3<Float>
+        var radius: Float
         let part: Part
         /// Runs smoothly into the torso, like a shoulder. The rest of a limb stays its own shape.
         let melts: Bool
+
+        /// The nearest point along it for a point of the picture, and how far beside it that is.
+        func beside(_ x: Float, _ y: Float) -> (along: Float, distance: Float) {
+            let spot = SIMD2(x, y), start = SIMD2(a.x, a.y), line = SIMD2(b.x, b.y) - start
+            let along = simd_clamp(simd_dot(spot - start, line) / max(simd_length_squared(line), 1e-8), 0, 1)
+            return (along, simd_distance(spot, start + line * along))
+        }
+
+        /// Clearly in front of it.
+        func covers(_ spot: SIMD3<Float>) -> Bool {
+            let (along, distance) = beside(spot.x, spot.y)
+            return distance < radius && simd_mix(a.z, b.z, along) > spot.z + 0.02
+        }
     }
 
     /// Meters, with Y up and Z toward the camera.
     private(set) var tubes: [Tube] = []
     let joints: [PoseJoint: SIMD3<Float>]
-    let pointsPerMeter: Float
+    private(set) var pointsPerMeter: Float
 
-    private static let limbs: [(part: Part, joints: [PoseJoint])] = [
+    /// Everyone in one space, at the scale of the first one.
+    static func scene(_ people: [Body3D], showing focus: Set<Part> = [], of fixing: Int = 0) -> [PoseBody] {
+        people.enumerated().map { side, person in
+            var body = PoseBody(person, showing: side == fixing ? focus : [])
+            let shared = Float(people[0].pointsPerMeter), size = body.pointsPerMeter / shared, ahead = SIMD3(0, 0, person.ahead ?? 0)
+            body.pointsPerMeter = shared
+            for index in body.tubes.indices {
+                body.tubes[index].a = body.tubes[index].a * size + ahead
+                body.tubes[index].b = body.tubes[index].b * size + ahead
+                body.tubes[index].radius *= size
+            }
+            return body
+        }
+    }
+
+    /// How near the camera the skin is at a point of the picture. Nil next to the body.
+    func front(at point: CGPoint) -> Float? {
+        return tubes.compactMap { tube in
+            let (along, distance) = tube.beside(Float(point.x) / pointsPerMeter, -Float(point.y) / pointsPerMeter)
+            let room = tube.radius * tube.radius - distance * distance
+            return room < 0 ? nil : simd_mix(tube.a.z, tube.b.z, along) + room.squareRoot()
+        }.max()
+    }
+
+    /// How much of a limb is behind the rest of the body or off the person.
+    func hidden(_ part: Part, person: CGPath?) -> Float {
+        let rest = tubes.filter { $0.part != part }
+        var hidden: Float = 0, whole: Float = 0
+        for tube in tubes where tube.part == part {
+            for step in 0..<4 {
+                let spot = simd_mix(tube.a, tube.b, SIMD3(repeating: (Float(step) + 0.5) / 4)), length = simd_distance(tube.a, tube.b)
+                whole += length
+                let point = CGPoint(x: CGFloat(spot.x * pointsPerMeter), y: CGFloat(-spot.y * pointsPerMeter))
+                if rest.contains(where: { $0.covers(spot) }) || person?.contains(point) == false { hidden += length }
+            }
+        }
+        return whole > 0 ? hidden / whole : 0
+    }
+
+    fileprivate static let limbs: [(part: Part, joints: [PoseJoint])] = [
         (.leftArm, [.leftShoulder, .leftElbow, .leftWrist]), (.rightArm, [.rightShoulder, .rightElbow, .rightWrist]),
         (.leftLeg, [.leftHip, .leftKnee, .leftAnkle]), (.rightLeg, [.rightHip, .rightKnee, .rightAnkle])
     ]
 
     static func part(of joint: PoseJoint) -> Part? { limbs.first { $0.joints.contains(joint) }?.part }
 
-    init(_ body: Body3D) {
+    /// What to fix is always drawn, or there would be nothing to point at.
+    init(_ body: Body3D, showing focus: Set<Part> = []) {
         let scale = Float(body.pointsPerMeter)
         pointsPerMeter = scale
         func place(_ point: CGPoint, _ depth: Float) -> SIMD3<Float> {
@@ -534,29 +665,57 @@ struct PoseBody {
             var end = p[limb.joints[2]]!
             if arm, simd_distance(end, bend) > 0.02 { end += simd_normalize(end - bend) * 0.05 }
             let into = simd_mix(bend, start, SIMD3(repeating: 0.32)), out = simd_mix(bend, end, SIMD3(repeating: 0.32))
-            var last = simd_mix(start, into, SIMD3(repeating: 0.4))
-            add(start, last, radius, limb.part, melts: true)
+            var path = [(along: Float(0.272), spot: simd_mix(start, into, SIMD3(repeating: 0.4)))]
             for step in 0...8 {
-                let t = SIMD3(repeating: Float(step) / 8)
-                let next = simd_mix(simd_mix(into, bend, t), simd_mix(bend, out, t), t)
-                add(last, next, radius, limb.part)
+                let share = Float(step) / 8, t = SIMD3(repeating: share)
+                path.append((0.68 + 0.64 * share, simd_mix(simd_mix(into, bend, t), simd_mix(bend, out, t), t)))
+            }
+            path.append((2, end))
+            let length = focus.contains(limb.part) ? 2 : body.limbShown?[limb.joints[0]] ?? 2
+            // Less than that is only a stump.
+            guard length >= 0.6 else { continue }
+            var last = (along: Float(0), spot: start)
+            for next in path where last.along < length {
+                let share = min(1, (length - last.along) / (next.along - last.along))
+                add(last.spot, simd_mix(last.spot, next.spot, SIMD3(repeating: share)), radius, limb.part, melts: last.along == 0)
                 last = next
             }
-            add(last, end, radius, limb.part)
         }
     }
 }
 
-/// Draws a `PoseBody` once into an image. The body only changes with the pose or the part to fix, so nothing
+private extension UIImage {
+    /// Red, green, blue and alpha, from the top left.
+    func pixels(_ width: Int, _ height: Int) -> [UInt8]? {
+        var values = [UInt8](repeating: 0, count: width * height * 4)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let context = CGContext(
+            data: &values, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(context)
+        draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+        UIGraphicsPopContext()
+        return values
+    }
+}
+
+/// Draws one or two people once into an image, in one space so the nearer one covers the other. They only change with the pose or the part to fix, so nothing
 /// runs while the camera is moving.
 final class PoseBodyRenderer: @unchecked Sendable {
     static let shared = PoseBodyRenderer()
 
     private struct Uniforms {
         var origin: SIMD2<Float>, size: SIMD2<UInt32>
-        var pixelsPerMeter: Float, front: Float, back: Float
-        /// One bit for each part.
-        var focus: UInt32, count: UInt32, pink: UInt32
+        var pixelsPerMeter: Float
+        /// One bit for each part of the person to fix.
+        var focus: UInt32, fixing: UInt32
+        /// How many tubes are the first person's, and how many there are.
+        var split: UInt32, count: UInt32
+        /// One bit for each person.
+        var pink: UInt32
+        /// Of each person.
+        var front: SIMD2<Float>, back: SIMD2<Float>
     }
 
     private let queue: MTLCommandQueue
@@ -574,14 +733,18 @@ final class PoseBodyRenderer: @unchecked Sendable {
     static func warmUp() {
         Task.detached(priority: .utility) {
             guard let body = Body3D(values: (0..<Body3D.valueCount).map { Double($0 % 7) }) else { return }
-            _ = shared?.render(PoseBody(body), focus: [], in: CGSize(width: 32, height: 32), scale: 1)
+            _ = shared?.render([body], in: CGSize(width: 32, height: 32), scale: 1)
         }
     }
 
-    /// The image and where it goes, both in the coordinates the body was built from.
-    func render(_ body: PoseBody, focus: Set<PoseBody.Part>, isPink: Bool = false, in size: CGSize, scale: CGFloat) -> (image: CGImage, frame: CGRect)? {
-        let meters = CGFloat(body.pointsPerMeter)
-        let bounds = body.tubes.reduce(CGRect.null) { box, tube in
+    /// The image and where it goes, both in the coordinates the people were built from. `focus` is what to fix on one of them, and
+    /// `pink` says who isn't blue.
+    func render(_ people: [Body3D], focus: Set<PoseBody.Part> = [], of fixing: Int = 0, pink: Set<Int> = [],
+                in size: CGSize, scale: CGFloat) -> (image: CGImage, frame: CGRect)? {
+        guard (1...2).contains(people.count) else { return nil }
+        let bodies = PoseBody.scene(people, showing: focus, of: fixing), all = bodies.flatMap(\.tubes)
+        let meters = CGFloat(bodies[0].pointsPerMeter)
+        let bounds = all.reduce(CGRect.null) { box, tube in
             [tube.a, tube.b].reduce(box) {
                 $0.union(CGRect(x: CGFloat($1.x), y: CGFloat(-$1.y), width: 0, height: 0)
                     .insetBy(dx: -CGFloat(tube.radius + 0.03), dy: -CGFloat(tube.radius + 0.03)))
@@ -593,11 +756,14 @@ final class PoseBodyRenderer: @unchecked Sendable {
         guard !area.isEmpty, area.width.isFinite, area.height.isFinite else { return nil }
         let width = Int(area.width), height = Int(area.height)
 
-        let tubes = body.tubes.flatMap { [SIMD4($0.a, $0.radius), SIMD4($0.b, $0.part.rawValue + ($0.melts ? 0.5 : 0))] }
-        let depths = body.tubes.flatMap { [$0.a.z + $0.radius, $0.b.z + $0.radius, $0.a.z - $0.radius, $0.b.z - $0.radius] }
+        let tubes = all.flatMap { [SIMD4($0.a, $0.radius), SIMD4($0.b, $0.part.rawValue + ($0.melts ? 0.5 : 0))] }
+        let ranges = [bodies[0], bodies.last!].map { body in
+            (front: body.tubes.map { max($0.a.z, $0.b.z) + $0.radius }.max()! + 0.03, back: body.tubes.map { min($0.a.z, $0.b.z) - $0.radius }.min()! - 0.03)
+        }
         var uniforms = Uniforms(origin: SIMD2(Float(area.minX), Float(area.minY)), size: SIMD2(UInt32(width), UInt32(height)),
-                                pixelsPerMeter: Float(pixels), front: depths.max()! + 0.03, back: depths.min()! - 0.03,
-                                focus: focus.reduce(0) { $0 | 1 << UInt32($1.rawValue) }, count: UInt32(body.tubes.count), pink: isPink ? 1 : 0)
+                                pixelsPerMeter: Float(pixels), focus: focus.reduce(0) { $0 | 1 << UInt32($1.rawValue) }, fixing: UInt32(fixing),
+                                split: UInt32(bodies[0].tubes.count), count: UInt32(all.count), pink: pink.reduce(0) { $0 | 1 << UInt32($1) },
+                                front: SIMD2(ranges[0].front, ranges[1].front), back: SIMD2(ranges[0].back, ranges[1].back))
         guard let output = queue.device.makeBuffer(length: width * height * 4, options: .storageModeShared),
               let input = queue.device.makeBuffer(bytes: tubes, length: tubes.count * MemoryLayout<SIMD4<Float>>.stride),
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
@@ -625,7 +791,7 @@ final class PoseBodyRenderer: @unchecked Sendable {
     using namespace metal;
 
     struct Tube { float4 a; float4 b; }; // a.w is the radius, b.w the part, plus a half where it melts into the torso
-    struct Uniforms { float2 origin; uint2 size; float pixels; float front; float back; uint focus; uint count; uint pink; };
+    struct Uniforms { float2 origin; uint2 size; float pixels; uint focus; uint fixing; uint split; uint count; uint pink; float2 front; float2 back; };
 
     float capsule(float3 p, float3 a, float3 b, float r) {
         float3 ba = b - a, pa = p - a;
@@ -638,9 +804,9 @@ final class PoseBodyRenderer: @unchecked Sendable {
     }
 
     // Limbs melt into the torso but not into each other, so crossed arms and legs stay readable.
-    float shape(float3 p, constant Tube *tubes, uint count) {
+    float person(float3 p, constant Tube *tubes, uint start, uint end) {
         float d[6] = {9, 9, 9, 9, 9, 9}, roots[6] = {9, 9, 9, 9, 9, 9};
-        for (uint i = 0; i < count; i++) {
+        for (uint i = start; i < end; i++) {
             int part = int(tubes[i].b.w);
             float next = capsule(p, tubes[i].a.xyz, tubes[i].b.xyz, tubes[i].a.w);
             if (fract(tubes[i].b.w) > 0.25) roots[part] = min(roots[part], next);
@@ -649,6 +815,12 @@ final class PoseBodyRenderer: @unchecked Sendable {
         float limbs = 9;
         for (int i = 1; i < 5; i++) limbs = min(limbs, min(d[i], blend(d[0], roots[i], 0.05)));
         return min(min(limbs, d[0]), d[5]);
+    }
+
+    // Two people don't melt into each other either.
+    float shape(float3 p, constant Tube *tubes, constant Uniforms &u) {
+        float first = person(p, tubes, 0, u.split);
+        return u.split < u.count ? min(first, person(p, tubes, u.split, u.count)) : first;
     }
 
     kernel void body(constant Tube *tubes [[buffer(0)]], constant Uniforms &u [[buffer(1)]],
@@ -663,38 +835,39 @@ final class PoseBodyRenderer: @unchecked Sendable {
             gap = min(gap, capsule(float3(at, 0), float3(tubes[i].a.xy, 0), float3(tubes[i].b.xy, 0), tubes[i].a.w));
         if (gap > 0.03) return;
 
-        float3 p = float3(at, u.front);
-        float near = 9, edge = 0.8 / u.pixels;
+        float3 p = float3(at, max(u.front.x, u.front.y)), closest = p;
+        float near = 9, edge = 0.8 / u.pixels, back = min(u.back.x, u.back.y);
         bool hit = false;
-        for (int i = 0; i < 90 && p.z > u.back; i++) {
-            float d = shape(p, tubes, u.count);
-            near = min(near, d);
+        for (int i = 0; i < 120 && p.z > back; i++) {
+            float d = shape(p, tubes, u);
+            if (d < near) { near = d; closest = p; }
             if (d < 0.0008) { hit = true; break; }
             p.z -= d;
         }
         if (!hit && near >= edge) return;
 
-        bool fixing = u.focus != 0;
-        float3 tint = fixing ? float3(1.15, 1.15, 1.2) : u.pink ? float3(1.25, 0.36, 0.72) : float3(0.28, 0.42, 1.25);
+        uint who = u.split < u.count && person(closest, tubes, u.split, u.count) < person(closest, tubes, 0, u.split) ? 1 : 0;
+        bool fixing = u.focus != 0 && u.fixing == who, pink = (u.pink >> who) & 1;
+        float3 tint = fixing ? float3(1.15, 1.15, 1.2) : pink ? float3(1.25, 0.36, 0.72) : float3(0.28, 0.42, 1.25);
         float base = fixing ? 0.3 : 0.62;
         float3 color = tint;
         float alpha = 1 - near / edge;
         if (hit) {
             float2 e = float2(0.002, 0);
-            float3 n = normalize(float3(shape(p + e.xyy, tubes, u.count) - shape(p - e.xyy, tubes, u.count),
-                                        shape(p + e.yxy, tubes, u.count) - shape(p - e.yxy, tubes, u.count),
-                                        shape(p + e.yyx, tubes, u.count) - shape(p - e.yyx, tubes, u.count)));
+            float3 n = normalize(float3(shape(p + e.xyy, tubes, u) - shape(p - e.xyy, tubes, u),
+                                        shape(p + e.yxy, tubes, u) - shape(p - e.yxy, tubes, u),
+                                        shape(p + e.yyx, tubes, u) - shape(p - e.yyx, tubes, u)));
             float light = max(0.0, dot(n, normalize(float3(-0.5, 0.8, 0.7)))) * 0.55 + 0.5;
             float rim = pow(1 - saturate(n.z), 2.5);
-            float crease = clamp(shape(p + n * 0.05, tubes, u.count) / 0.05, 0.55, 1.0);
+            float crease = clamp(shape(p + n * 0.05, tubes, u) / 0.05, 0.55, 1.0);
             if (fixing) {
                 float mine = 9, others = 9;
-                for (uint i = 0; i < u.count; i++) {
+                for (uint i = who == 0 ? 0 : u.split; i < (who == 0 ? u.split : u.count); i++) {
                     float d = capsule(p, tubes[i].a.xyz, tubes[i].b.xyz, tubes[i].a.w);
                     if ((u.focus >> uint(tubes[i].b.w)) & 1) mine = min(mine, d); else others = min(others, d);
                 }
                 float heat = saturate((others - mine) / 0.03 + 0.5);
-                tint = mix(tint, u.pink ? float3(1.25, 0.30, 0.62) : float3(0.12, 0.78, 1.25), heat);
+                tint = mix(tint, pink ? float3(1.25, 0.30, 0.62) : float3(0.12, 0.78, 1.25), heat);
                 base = mix(base, 0.88, heat);
             }
             // A dark line beside anything clearly in front, and a little more light on what is nearer.
@@ -706,7 +879,7 @@ final class PoseBodyRenderer: @unchecked Sendable {
                 float ahead = mix(tubes[i].a.z, tubes[i].b.z, t) - p.z;
                 line = max(line, smoothstep(0.0, 0.03, ahead) * (1 - smoothstep(0.004, 0.022, beside)));
             }
-            float depth = mix(0.8, 1.15, saturate((p.z - u.back) / max(u.front - u.back, 0.001)));
+            float depth = mix(0.8, 1.15, saturate((p.z - u.back[who]) / max(u.front[who] - u.back[who], 0.001)));
             color = (tint * light * crease * depth + rim * 0.45) * (1 - 0.6 * line);
             alpha = max(base + (1 - base) * rim, line * 0.85);
         }

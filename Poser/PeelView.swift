@@ -320,6 +320,13 @@ private struct PeelCanvas: UIViewRepresentable {
 }
 
 extension Sticker {
+    /// The space between two people, only when it is clear. Whoever touches or covers the other would come off with holes.
+    func gap(to right: Sticker) -> Sticker? {
+        let width = right.frame.minX - frame.maxX
+        guard width >= source.width * 0.02 else { return nil }
+        return Sticker(image: UIImage(), frame: CGRect(x: frame.maxX, y: 0, width: width, height: source.height), source: source)
+    }
+
     /// Where it was in the photo, when the photo fills this frame.
     func place(in area: CGRect) -> CGRect {
         let scale = max(area.width / source.width, area.height / source.height)

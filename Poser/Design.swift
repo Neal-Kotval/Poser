@@ -77,6 +77,7 @@ struct SoloDuoSwitch: View {
     let isDuo: Bool
     var size: CGFloat = 34
     let onChange: (Bool) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Hidden until there is a duo pose to show. Debug builds always have it.
     static func isOffered(with imports: [InspirationItem]) -> Bool {
@@ -103,6 +104,9 @@ struct SoloDuoSwitch: View {
                 .tracking(-size * 0.02)
                 .lineLimit(1).minimumScaleFactor(0.4)
                 .opacity(on ? 1 : 0.45)
+                .animation(.poserFade, value: on)
+                .scaleEffect(on || reduceMotion ? 1 : 0.92, anchor: .leading)
+                .animation(.poserSlap, value: on)
                 .frame(minWidth: 44, minHeight: 46)
                 .contentShape(Rectangle())
         }
@@ -289,7 +293,12 @@ actor StickerRenderer {
         if let task = running[url] { return await task.value }
         let task = Task { () -> Sticker? in
             guard let photo = UIImage(contentsOfFile: url.path) else { return nil }
-            if let side = url.fragment.flatMap(Int.init) { return await one(side, of: photo) }
+            if let side = url.fragment.flatMap(Int.init) {
+                let both = await each(of: photo)
+                // Finding one finds the other, and they are usually asked for together.
+                if let other = Self.side(1 - side, of: url) { shots.setObject(Entry(both?[1 - side]), forKey: other as NSURL) }
+                return both?[side]
+            }
             return await cutout(photo, preferForeground: true)
         }
         running[url] = task
@@ -300,13 +309,24 @@ actor StickerRenderer {
         return sticker
     }
 
-    /// One of the two people in a duo shot, counted from the left.
-    private func one(_ side: Int, of photo: UIImage) async -> Sticker? {
+    /// The two people in a duo shot, from left to right.
+    private func each(of photo: UIImage) async -> [Sticker?]? {
         await waitForTurn()
         defer { endTurn() }
         guard let found = try? await ImportInspection.inspect(photo, includeStickers: true) else { return nil }
         let pair = found.people.sorted { $0.size > $1.size }.prefix(2).sorted { $0.box.midX < $1.box.midX }
-        return pair.count == 2 ? found.stickers[pair[side].id] : nil
+        return pair.count == 2 ? pair.map { found.stickers[$0.id] } : nil
+    }
+
+    static func side(_ side: Int, of url: URL) -> URL? {
+        URL(string: "\(url.absoluteString.prefix { $0 != "#" })#\(side)")
+    }
+
+    /// The empty space between the two people in a duo shot, or nil when they are too close to peel one alone.
+    static func gap(at url: URL) async -> Sticker? {
+        guard let left = side(0, of: url), let right = side(1, of: url),
+              let first = await cutout(at: left), let second = await cutout(at: right) else { return nil }
+        return first.gap(to: second)
     }
 
     fileprivate func render(_ image: UIImage) async -> Sticker? {

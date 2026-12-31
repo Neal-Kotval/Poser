@@ -31,7 +31,7 @@ struct PhotoAnalysis {
     let faceDistanceMeters: Double?
     let subjectBox: CGRect?
     let geometry: ShotGeometry
-    let shotSpec: ShotSpec
+    var shotSpec: ShotSpec
     let summary: String
     let recipe: ShotRecipe
     let light: PhotoLight?
@@ -437,7 +437,8 @@ enum AnalysisService {
             estimate.spec.subjectBox = estimate.spec.subjectBox ?? body.flatMap { Pose2DReader.box($0.visible) }
             let outline = CGMutablePath()
             outline.addLines(between: estimate.spec.silhouette)
-            estimate.spec.body = estimate.spec.silhouette.count < 3 ? body : body?.trimmed { outline.contains($0) }
+            let inPhoto = CGRect(x: 0, y: 0, width: 1, height: 1), hasOutline = estimate.spec.silhouette.count >= 3
+            estimate.spec.body = body?.trimmed { hasOutline ? outline.contains($0) : inPhoto.contains($0) }
             if let body, let person = FrameMapping.boundingBox(of: estimate.spec.silhouette) ?? estimate.spec.subjectBox,
                let quick = BodyReader.quicklySettled(CIImage(cgImage: cgImage).oriented(orientation), person: person),
                quick.miss(body, aspect: uprightAspect) < 0.3 {
@@ -445,6 +446,8 @@ enum AnalysisService {
             }
             estimate.spec.hands = body.map { HandReader.hands(of: [$0], aspect: uprightAspect, using: handler)[0] }
             estimate.spec.seenJoints = pose.flatMap { seen in body.map { Set($0.matched(Pose2DReader.points(seen), aspect: uprightAspect).keys) } }
+            estimate.spec.body = estimate.spec.body?.withoutHiddenArm(seen: estimate.spec.seenJoints, hands: estimate.spec.hands,
+                                                                          outline: estimate.spec.silhouette, aspect: uprightAspect)
             let orientedSize = orientation.swapsDimensions
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)

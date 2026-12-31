@@ -9,6 +9,8 @@ import Foundation
             belongings.shoots.seedDemo()
             belongings.profile.seedDemo()
         }
+        let arguments = ProcessInfo.processInfo.arguments
+        if let option = arguments.firstIndex(of: "-PoserAddDuoShot"), let name = arguments.dropFirst(option + 1).first { belongings.shoots.addDemoDuo(name) }
         #endif
         return belongings
     }()

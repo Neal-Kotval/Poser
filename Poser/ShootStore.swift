@@ -108,6 +108,13 @@ final class ShootStore: ObservableObject {
         }
     }
 
+    /// `-PoserAddDuoShot dupe-…` saves that library photo as a duo shot next to the real ones, to try peeling without a shoot.
+    func addDemoDuo(_ name: String) {
+        guard let item = ReferenceCatalog.everything.first(where: { $0.assetName == name }),
+              let image = item.image ?? item.preview, let pair = item.pair else { return }
+        _ = try? add(photo: image, reference: image, referenceID: item.id, pair: pair)
+    }
+
     private func demoTake(_ reference: UIImage, variation: Int) -> UIImage {
         guard variation > 0 else { return reference }
         let factor = 1 + CGFloat(variation) * 0.045
@@ -343,7 +350,7 @@ final class ShootStore: ObservableObject {
     /// The same photo, but for its sticker. `StickerRenderer` reads who it is of from the end.
     func stickerURL(for shot: CompletedShot) -> URL {
         let url = photoURL(for: shot)
-        return shot.peeled.flatMap { URL(string: "\(url.absoluteString)#\($0)") } ?? url
+        return shot.peeled.flatMap { StickerRenderer.side($0, of: url) } ?? url
     }
 
     func photo(for shot: CompletedShot) -> UIImage? {

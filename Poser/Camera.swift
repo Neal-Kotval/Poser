@@ -31,7 +31,19 @@ enum PoseReadings {
         let alone = if let known { known } else { await ImportInspection.keep([[0], [1]], of: pair, in: photo).map(\.photo) }
         guard alone.count == 2, var left = try? await AnalysisService.analyze(alone[0], body: pair[0]),
               let right = try? await AnalysisService.analyze(alone[1], body: pair[1]) else { return nil }
-        left.partner = right.shotSpec.withSubjectBox(right.subjectBox)
+        var partner = right.shotSpec.withSubjectBox(right.subjectBox)
+        // A hand on the other's shoulder is blanked out with them, so look for hands in the whole photo.
+        let hands = await Task.detached(priority: .userInitiated) {
+            photo.uprightCIImage.map { HandReader.hands(of: pair, aspect: $0.extent.width / $0.extent.height, closely: true, using: VNImageRequestHandler(ciImage: $0)) }
+        }.value ?? [[:], [:]]
+        left.shotSpec.hands = (left.shotSpec.hands ?? [:]).merging(hands[0]) { $1 }
+        partner.hands = (partner.hands ?? [:]).merging(hands[1]) { $1 }
+        let placed = await Task.detached(priority: .userInitiated) { Body3D.sideBySide(pair, alone: alone, hands: hands) }.value
+        left.shotSpec.body = placed[0].withoutHiddenArm(seen: left.shotSpec.seenJoints, hands: left.shotSpec.hands,
+                                                             outline: left.shotSpec.silhouette, aspect: left.shotSpec.imageAspect)
+        partner.body = placed[1].withoutHiddenArm(seen: partner.seenJoints, hands: partner.hands,
+                                                 outline: partner.silhouette, aspect: partner.imageAspect)
+        left.partner = partner
         return left
     }
 
@@ -798,6 +810,14 @@ final class PreviewView: UIView {
     }
 }
 
+/// Tells its content once it is on screen, so every new row of photos flies in.
+private struct Dealt<Content: View>: View {
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var shown = false
+
+    var body: some View { content(shown).onAppear { shown = true } }
+}
+
 struct ShootView: View {
     @EnvironmentObject private var shoots: ShootStore
     @EnvironmentObject private var inspiration: InspirationStore
@@ -826,7 +846,6 @@ struct ShootView: View {
     @State private var presses = 0
     @State private var dropping: Drop?
     @State private var frames = ScreenFrames()
-    @State private var matchesShown = false
     @State private var pending: [PendingTake] = []
     @State private var saveFailed = false
     @State private var confirmDiscard = false
@@ -842,9 +861,11 @@ struct ShootView: View {
 
     private let waiting: Bool
     private let onBrowse: () -> Void
+    /// Goes up when something else needs the screen.
+    private let interruptions: Int
     private let onClose: (UUID?) -> Void
 
-    init(pose: PoseChoice?, scanImage: UIImage?, camera: CameraModel? = nil, waiting: Bool = false, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+    init(pose: PoseChoice?, scanImage: UIImage?, camera: CameraModel? = nil, waiting: Bool = false, interruptions: Int = 0, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
         self.waiting = waiting
         _camera = StateObject(wrappedValue: camera ?? CameraModel())
         _introducing = State(initialValue: waiting)
@@ -853,6 +874,7 @@ struct ShootView: View {
         _scene = State(initialValue: scanImage)
         _isScanning = State(initialValue: scanImage != nil)
         self.onBrowse = onBrowse
+        self.interruptions = interruptions
         self.onClose = onClose
     }
 
@@ -939,6 +961,9 @@ struct ShootView: View {
         }
         .onAppear { updateCamera() }
         .onDisappear { camera.stop() }
+        .onChange(of: interruptions) {
+            if pending.isEmpty { onClose(latestTake?.id) } else { confirmDiscard = true }
+        }
         #if !targetEnvironment(simulator)
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.runtimeErrorNotification, object: camera.session).receive(on: RunLoop.main)) { _ in
             guard showsViewfinder, scenePhase == .active else { return }
@@ -1056,15 +1081,11 @@ struct ShootView: View {
                                 .accessibilityHidden(true)
                         }
                         if pose != nil, !saveFailed {
-                            let fixing = camera.instruction.who == .right ? 1 : 0
-                            ForEach(Array(camera.guides.enumerated()), id: \.offset) { side, guide in
-                                let done = matched || isMatched(side)
-                                PoseFigure(target: guide, live: camera.live, aspect: camera.aspect,
-                                           corrections: side == fixing ? camera.instruction.corrections : [],
-                                           framing: side == fixing ? camera.instruction.kind : .hold, isPink: side == 1)
-                                    .opacity(done ? 0 : 1)
-                                    .animation(.easeOut(duration: 0.16), value: done)
-                            }
+                            PoseFigure(targets: camera.guides.enumerated().map { isMatched($0) && !matched ? nil : $1 }, live: camera.live, aspect: camera.aspect,
+                                       corrections: camera.instruction.corrections, framing: camera.instruction.kind,
+                                       side: camera.instruction.who == .right ? 1 : 0)
+                                .opacity(matched ? 0 : 1)
+                                .animation(.easeOut(duration: 0.16), value: matched)
                                 // The handover draws its own until then.
                                 .opacity(waiting && !reduceMotion ? 0 : 1)
                         }
@@ -1372,19 +1393,23 @@ struct ShootView: View {
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, 34)
             }
-            ScrollView {
-                if swapOptions.isEmpty {
-                    PigeonPair(look: .peck, height: 112).padding(.top, 70)
-                    message("No duo poses yet", "Add a photo of two people in Poses.").frame(maxWidth: .infinity)
-                }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 28) {
-                    ForEach(swapOptions) { option in
-                        poseButton(option)
+            ZStack {
+                ScrollView {
+                    if swapOptions.isEmpty {
+                        PigeonPair(look: .peck, height: 112).padding(.top, 70)
+                        message("No duo poses yet", "Add a photo of two people in Poses.").frame(maxWidth: .infinity)
                     }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 28) {
+                        ForEach(swapOptions) { option in
+                            poseButton(option)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 22)
+                    .padding(.bottom, 20)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 22)
-                .padding(.bottom, 20)
+                .id(isDuo)
+                .transition(.page(reduceMotion))
             }
         }
         .presentationDragIndicator(.visible)
@@ -1399,7 +1424,7 @@ struct ShootView: View {
     private var soloDuo: some View {
         SoloDuoSwitch(isDuo: isDuo, size: 28) { duo in
             UserDefaults.standard.set(duo, forKey: SoloDuoSwitch.key)
-            withAnimation(.poserFade) { isDuo = duo }
+            withAnimation(reduceMotion ? .poserFade : .poserRise) { isDuo = duo }
             nextPose = swapOptions.first { $0.id != pose?.id }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1422,29 +1447,42 @@ struct ShootView: View {
             }
             if isScanning {
                 message("Looking around", "Finding poses that fit this place.").frame(minHeight: 144, alignment: .top)
-            } else if fitting.isEmpty {
-                if isDuo { PigeonPair(look: .peck, height: 112).padding(.top, -66) }
-                else { PigeonView(.peck, height: 128).padding(.top, -74).accessibilityHidden(true) }
-                if offersDuo, !matches.isEmpty { soloDuo.padding(.horizontal, 20).padding(.top, 14) }
-                message(isDuo ? "No duo poses fit this place yet" : "Nothing fits this place yet", "Try another angle, or\npick any pose you like.")
-                    .frame(minHeight: 162, alignment: .top)
-                buttons("Scan again", action: scanAgain)
             } else {
-                Color.clear.frame(height: offersDuo ? 418 : 358)
-                    .overlay(alignment: .top) { if offersDuo { soloDuo.padding(.horizontal, 20).padding(.top, 12) } }
+                if fitting.isEmpty {
+                    Group {
+                        if isDuo { PigeonPair(look: .peck, height: 112).padding(.top, -66) }
+                        else { PigeonView(.peck, height: 128).padding(.top, -74).accessibilityHidden(true) }
+                    }
+                    .zIndex(1)
+                    .transition(.page(reduceMotion))
+                }
+                // One switch for both, so it glides to its new place.
+                if offersDuo, !matches.isEmpty { soloDuo.padding(.horizontal, 20).padding(.top, fitting.isEmpty ? 14 : 12).zIndex(1) }
+                if fitting.isEmpty {
+                    VStack(spacing: 0) {
+                        message(isDuo ? "No duo poses fit this place yet" : "Nothing fits this place yet", "Try another angle, or\npick any pose you like.")
+                            .frame(minHeight: 162, alignment: .top)
+                        buttons("Scan again", action: scanAgain)
+                    }
+                    .transition(.page(reduceMotion))
+                } else {
+                    Color.clear.frame(height: offersDuo ? 360 : 358)
+                }
             }
         }
         .overlay(alignment: .bottom) {
             if !fitting.isEmpty {
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .bottom, spacing: 14) {
-                        ForEach(Array(fitting.enumerated()), id: \.element.id) { index, option in
-                            photoButton(option)
-                                .offset(y: matchesShown || reduceMotion ? 0 : 380)
-                                .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: matchesShown)
+                Dealt { shown in
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .bottom, spacing: 14) {
+                            ForEach(Array(fitting.enumerated()), id: \.element.id) { index, option in
+                                photoButton(option)
+                                    .offset(y: shown || reduceMotion ? 0 : 380)
+                                    .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: shown)
+                            }
                         }
+                        .scrollTargetLayout()
                     }
-                    .scrollTargetLayout()
                 }
                 .contentMargins(.horizontal, 20, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
@@ -1452,8 +1490,8 @@ struct ShootView: View {
                 .scrollClipDisabled()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 42)
-                .onAppear { matchesShown = true }
-                .onDisappear { matchesShown = false }
+                .id(isDuo)
+                .transition(.asymmetric(insertion: reduceMotion ? .opacity : .identity, removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
         }
     }

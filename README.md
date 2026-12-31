@@ -28,6 +28,8 @@ Photos and coaching stay on the phone, except poses someone chooses to share. Sa
 
 ## Run it
 
+The photo library is private. A fresh clone has an empty catalog. For the full feed and photo-dependent tests, restore the authorized `PinterestLibrary` folder into `Poser/` and the optional simulator sample `InspirationPortrait.imageset` into `Poser/Assets.xcassets/` from private storage. Both are ignored by Git. Xcode still includes local assets in builds, so keep unapproved candidates outside the app folder.
+
 - Build with an Xcode that includes the iOS 27 SDK. The app runs on iOS 26 and later; only the finishing tip needs iOS 27 with Apple Intelligence on.
 - Open `Poser.xcodeproj`, choose your own team under Signing & Capabilities, and run on an iPhone. Live coaching needs a real camera; the simulator shows a sample photo.
 
@@ -61,7 +63,7 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 | `Poser/ShotCoach.swift` | Tips after the shot, including the finishing tip (no screen shows them since the redesign) |
 | `Poser/SceneMatcher.swift`, `Poser/ReferenceSearch.swift` | Match a scanned place to references |
 | `Poser/ShotAnalysis.swift`, `Poser/ShotSpec*.swift`, `Poser/ShotGeometry.swift` | Measure pose, light, distance, height, and tilt in a photo |
-| `Poser/PinterestLibrary/` | 241 photos from Dupe Photos (33 of them pairs), 69 of our own, and their labels. Only the folder name is left from Pinterest |
+| `Poser/PinterestLibrary/` | Local reference photos, cutouts, pose data and catalog. Only the folder name is left from Pinterest |
 | `web/`, `firestore.rules` | Review and report pages for shared poses, and who can do what |
 | `Tools/Review/` | Automatic check of shared poses and the email ping, run by GitHub |
 | `Tools/`, `ReferenceCollection/` | Collection and evaluation tools, and where the references came from |
@@ -73,6 +75,7 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 - [How the photo advice works](docs/photo-advice.md): the model, measured results, limits, and what was tried and dropped
 - [Product](PRODUCT.md) and [design system](DESIGN.md)
 - [Live coach evaluation](Tools/ShotCoachEvaluation/README.md) and [pose accuracy evaluation](Tools/PoseEvaluation/README.md)
+- [Building the photo library](docs/photo-guide.md): what a complete one needs, from scratch
 - [Reference library tools](Tools/ReferenceLibrary/README.md) and [Pinterest collection](ReferenceCollection/pinterest/README.md)
 
 ## Status
