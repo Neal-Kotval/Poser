@@ -395,6 +395,9 @@ struct ShotReviewView: View {
     /// Starts over at a new width: zooming in from a small tile squeezes everything tall for a moment.
     @State private var footer = CGSize(width: 0, height: 264)
 
+    /// The lines over the strip. The strip fills their room until peeling needs them.
+    @State private var linesHeight: CGFloat = 27
+
     private enum ReviewSurface { case take, grid }
 
     private struct SharedTake: Identifiable {
@@ -516,37 +519,42 @@ struct ShotReviewView: View {
                         .frame(height: photoHeight(full))
                         .zIndex(1)
                     VStack(spacing: 14) {
-                        let title = switch lift {
-                        case .preparing: "Cutting out the sticker"
-                        case .ready: "Pull the corner to peel"
-                        case .failed: "Couldn’t make a sticker"
-                        case nil: shot.isBest == true ? "Your best take" : pose.closest?.id == shot.id && pose.takes.count > 1 ? "Closest to the pose" : " "
-                        }
-                        Text(title)
-                            .font(.poser(22, .semibold)).tracking(-0.4)
-                            .id(title)
-                            .transition(reduceMotion || shot.isBest != true || lift != nil ? .opacity : .asymmetric(insertion: .scale(scale: 1.25).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.08))))
-                            .accessibilityHidden(title == " ")
-                        // Keeps its line on a day with duo shots, so the photo holds still when it shows.
-                        if dayShots.contains(where: \.isDuo) {
-                            let hint = !shot.isDuo || lift != .ready || gap == nil ? " "
-                                : side == nil ? "Tap one of them to peel just them." : "Tap the photo to peel both."
-                            Text(hint)
-                                .font(.poser(17)).foregroundStyle(Color.poserSecondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.top, -6)
-                                .id(hint)
+                        VStack(spacing: 8) {
+                            let title = switch lift {
+                            case .preparing: "Cutting out the sticker"
+                            case .ready: "Pull the corner to peel"
+                            case .failed: "Couldn’t make a sticker"
+                            case nil: " "
+                            }
+                            Text(title)
+                                .font(.poser(22, .semibold)).tracking(-0.4)
+                                .id(title)
                                 .transition(.opacity)
-                                .accessibilityHidden(hint == " ")
-                                .accessibilityActions {
-                                    if side == nil {
-                                        Button("Peel the one on the left") { peel(0) }
-                                        Button("Peel the one on the right") { peel(1) }
-                                    } else if side != nil {
-                                        Button("Peel both") { peel(nil) }
+                                .accessibilityHidden(title == " ")
+                            // Keeps its line on a day with duo shots, so the photo holds still when it shows.
+                            if dayShots.contains(where: \.isDuo) {
+                                let hint = !shot.isDuo || lift != .ready || gap == nil ? " "
+                                    : side == nil ? "Tap one of them to peel just them." : "Tap the photo to peel both."
+                                Text(hint)
+                                    .font(.poser(17)).foregroundStyle(Color.poserSecondary)
+                                    .multilineTextAlignment(.center)
+                                    .id(hint)
+                                    .transition(.opacity)
+                                    .accessibilityHidden(hint == " ")
+                                    .accessibilityActions {
+                                        if side == nil {
+                                            Button("Peel the one on the left") { peel(0) }
+                                            Button("Peel the one on the right") { peel(1) }
+                                        } else if side != nil {
+                                            Button("Peel both") { peel(nil) }
+                                        }
                                     }
-                                }
+                            }
                         }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { linesHeight = $0 }
+                        .opacity(lift == nil ? 0 : 1)
+                        // Waits for the strip to get out of the way.
+                        .animation(lift == nil ? .easeOut(duration: 0.08) : .easeOut(duration: 0.2).delay(0.12), value: lift == nil)
                         takeStrip(active: shot.id)
                         HStack(spacing: 12) {
                             ReviewCircle("Delete take", symbol: "trash", size: 54) { delete([shot.id]) }
@@ -686,13 +694,23 @@ struct ShotReviewView: View {
     private func takeStrip(active id: UUID) -> some View {
         let shots = dayShots
         let closest = Set((currentOuting?.poses ?? []).filter { $0.takes.count > 1 }.compactMap { $0.closest?.id })
+        return Growing(amount: lift == nil ? 1 : 0) { amount in
+            strip(shots, active: id, closest: closest, grown: amount)
+        }
+        .animation(reduceMotion ? nil : .poserRise, value: lift == nil)
+    }
+
+    private func strip(_ shots: [CompletedShot], active id: UUID, closest: Set<UUID>, grown: CGFloat) -> some View {
+        let room = (linesHeight + 14) * grown
+        // Leaves space under the photos for "Closest".
+        let height = 82 + (min(120, 86 + linesHeight) - 82) * grown
         return ScrollViewReader { reader in
             ScrollView(.horizontal) {
-                LazyHStack(spacing: 6) {
+                HStack(spacing: 6 + 2 * grown) {
                     ForEach(Array(shots.enumerated()), id: \.element.id) { index, shot in
                         Button { withAnimation(reduceMotion ? .poserFade : .poserRise) { active = shot.id } } label: {
                             tile(shot, closest: closest.contains(shot.id), selected: shot.id == id)
-                                .frame(width: shot.id == id ? 62 : 52, height: shot.id == id ? 82 : 70)
+                                .frame(width: height * (shot.id == id ? 0.75 : 0.64), height: height * (shot.id == id ? 1 : 0.85))
                                 .padding(.horizontal, shot.id == id ? 8 : 0)
                         }
                         .buttonStyle(.poser)
@@ -704,7 +722,9 @@ struct ShotReviewView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .frame(height: 96)
+                .frame(height: 96 + room)
+                // Keeps this one in the middle while they all change size.
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in reader.scrollTo(id, anchor: .center) }
             }
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollIndicators(.hidden)
@@ -715,6 +735,7 @@ struct ShotReviewView: View {
                 else { withAnimation(.easeOut(duration: 0.2)) { reader.scrollTo(id, anchor: .center) } }
             }
         }
+        .padding(.top, -room)
     }
 
     private var gridView: some View {
@@ -854,11 +875,14 @@ struct ShotReviewView: View {
     private func tile(_ shot: CompletedShot, closest: Bool, selected: Bool) -> some View {
         Color.poserTile
             .aspectRatio(0.75, contentMode: .fit)
-            .overlay {
-                if let image = store.photoThumbnail(for: shot) { CroppedShot(image: image) }
-            }
+            .overlay { StripPhoto(shot: shot) }
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(alignment: .topTrailing) { if shot.isBest == true { PickedMark().padding(6) } }
+            .overlay(alignment: .topTrailing) {
+                if shot.isBest == true {
+                    PickedMark().padding(6)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 1.6).combined(with: .opacity))
+                }
+            }
             .overlay {
                 // Always there, because a view being removed keeps its old size while the photo shrinks.
                 RoundedRectangle(cornerRadius: selected ? 14.5 : 10)
@@ -868,9 +892,14 @@ struct ShotReviewView: View {
             }
             .overlay(alignment: .bottom) {
                 if closest {
-                    Circle().fill(Color.poserLink).frame(width: 6, height: 6)
-                        .offset(y: selected ? 16 : 12)
-                        .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+                    Text("Closest").font(.poser(13, .medium)).foregroundStyle(Color.poserInk)
+                        .dynamicTypeSize(...DynamicTypeSize.large)
+                        .fixedSize()
+                        .frame(height: 0, alignment: .top)
+                        .offset(y: selected ? 8 : 5)
+                        .opacity(lift == nil ? 1 : 0)
+                        .animation(.easeOut(duration: lift == nil ? 0.2 : 0.08), value: lift == nil)
+                        .transition(.opacity)
                 }
             }
             .accessibilityHidden(true)
@@ -1055,6 +1084,31 @@ func shotDay(_ date: Date) -> String {
         return date.formatted(.dateTime.weekday(.wide))
     }
     return date.formatted(.dateTime.month(.abbreviated).day().year())
+}
+
+/// Lays out every step of a size change, so scrolling can keep up with it.
+private struct Growing<Content: View>: View, Animatable {
+    var amount: CGFloat
+    @ViewBuilder let content: (CGFloat) -> Content
+    var animatableData: CGFloat {
+        get { amount }
+        set { amount = newValue }
+    }
+
+    var body: some View { content(amount) }
+}
+
+/// Only reads the photo once it's in view, because a day can have a lot of them.
+private struct StripPhoto: View {
+    let shot: CompletedShot
+    @EnvironmentObject private var store: ShootStore
+    @State private var seen = false
+
+    var body: some View {
+        Color.clear
+            .overlay { if seen, let image = store.photoThumbnail(for: shot) { CroppedShot(image: image) } }
+            .onScrollVisibilityChange(threshold: 0.01) { if $0 { seen = true } }
+    }
 }
 
 private struct CroppedShot: View {
