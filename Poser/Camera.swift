@@ -945,6 +945,24 @@ struct ShootView: View {
     }
 
     var body: some View {
+        cameraScreen
+            // Both close buttons are in the same spot, so a double tap would close the camera too.
+            .allowsHitTesting(review == nil)
+            .accessibilityHidden(review != nil)
+            // Not a cover, because those slide up from the bottom, and this grows out of the pile.
+            .overlay {
+                if let review {
+                    CompareView(shotID: review.id, pile: frames["pile"].map { CGRect(x: $0.midX - 25.5, y: $0.midY - 33, width: 51, height: 66) }, onNext: nextPose.map { next in {
+                        if let image = next.fullImage() { select(PoseChoice(id: next.id, image: image, pair: next.pair)) }
+                        self.review = nil
+                    } }, onAgain: { select($0); self.review = nil }, onDone: { onClose(latestTake?.id) }, onClose: { self.review = nil })
+                    .accessibilityAddTraits(.isModal)
+                }
+            }
+    }
+
+    /// Apart from `body`, because the compiler gives up on both together when building for a phone.
+    private var cameraScreen: some View {
         GeometryReader { screen in
             Group {
                 if showsScene, let scene {
@@ -1069,19 +1087,6 @@ struct ShootView: View {
                     if self.dropping?.shot != nil { self.dropping = nil }
                 }
                 .id(dropping.press)
-            }
-        }
-        // Both close buttons are in the same spot, so a double tap would close the camera too.
-        .allowsHitTesting(review == nil)
-        .accessibilityHidden(review != nil)
-        // Not a cover, because those slide up from the bottom, and this grows out of the pile.
-        .overlay {
-            if let review {
-                CompareView(shotID: review.id, pile: frames["pile"].map { CGRect(x: $0.midX - 25.5, y: $0.midY - 33, width: 51, height: 66) }, onNext: nextPose.map { next in {
-                    if let image = next.fullImage() { select(PoseChoice(id: next.id, image: image, pair: next.pair)) }
-                    self.review = nil
-                } }, onAgain: { select($0); self.review = nil }, onDone: { onClose(latestTake?.id) }, onClose: { self.review = nil })
-                .accessibilityAddTraits(.isModal)
             }
         }
     }
