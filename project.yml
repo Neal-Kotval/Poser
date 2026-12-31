@@ -11,6 +11,7 @@ settings:
     TARGETED_DEVICE_FAMILY: '1'
     MARKETING_VERSION: '1.0'
     CURRENT_PROJECT_VERSION: '1'
+    APP_GROUP: group.com.nealkotval.Poser
     INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
     INFOPLIST_KEY_NSCameraUsageDescription: Poser uses the camera to scan your surroundings and guide your shot.
     INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Poser uses a photo you select as a reference.
@@ -31,11 +32,13 @@ targets:
           - Fonts
           - PinterestLibrary
           - Info.plist
+      - path: PoserShare/SharedPhotos.swift
       - path: Poser/Fonts
         type: folder
       - path: Poser/PinterestLibrary
         type: folder
     dependencies:
+      - target: PoserShare
       - package: Firebase
         product: FirebaseAuth
       - package: Firebase
@@ -47,10 +50,23 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.nealkotval.Poser
         INFOPLIST_FILE: Poser/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: PoserShare/PoserShare.entitlements
       configs:
         # Free Apple teams may not be able to sign this, and we run Debug builds on our phones with those.
         Release:
           CODE_SIGN_ENTITLEMENTS: Poser/Poser.entitlements
+  PoserShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PoserShare
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nealkotval.Poser.Share
+        INFOPLIST_FILE: PoserShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PoserShare/PoserShare.entitlements
   PoserTests:
     type: bundle.unit-test
     platform: iOS

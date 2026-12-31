@@ -455,7 +455,11 @@ struct HomeView: View {
             }
         }
         .fullScreenCover(isPresented: $showingShared, onDismiss: { newsAbout = nil }) { SharedPoses(symbol: "close", opened: newsAbout) { showingShared = false } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { sharing.arrive() } }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            guard phase == .active else { return }
+            sharing.arrive()
+            findShared()
+        }
         .onChange(of: sharing.decided) { _, pose in
             guard let pose else { return }
             sharing.decided = nil
@@ -474,11 +478,7 @@ struct HomeView: View {
             importing?.cancel()
             importing = Task { await importPhotos(photos.map { photo in { try await readPhoto(photo) } }) }
         }
-        .onOpenURL { url in
-            guard url.isFileURL else { return }
-            sharedPhotos.append(url)
-            makeRoomForImport()
-        }
+        .onOpenURL { url in if url.scheme == SharedPhotos.link.scheme { findShared() } }
         .onChange(of: canImportShared) { _, can in if can { importShared() } }
         .onChange(of: replacementPhotos) { _, photos in
             guard let photo = photos.first, let review else { return }
@@ -2596,14 +2596,22 @@ struct HomeView: View {
         }
     }
 
+    private func findShared() {
+        guard !importBusy, let folder = SharedPhotos.folder else { return }
+        sharedPhotos = SharedPhotos.waiting(in: folder)
+        if !sharedPhotos.isEmpty { makeRoomForImport() }
+    }
+
     private func importShared() {
         let files = sharedPhotos
         sharedPhotos = []
+        // Now and not when the task starts, or opening Poser could find the same photos twice.
+        importBusy = true
         showPoses()
         importing = Task { await importPhotos(files.map { file in { try await Self.readFile(file) } }) }
     }
 
-    /// The file is Poser's own copy, so it goes once it has been read.
+    /// The file is a copy made for Poser, so it goes once it has been read.
     private static func readFile(_ file: URL) async throws -> (Data, UIImage) {
         try await Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(at: file) }

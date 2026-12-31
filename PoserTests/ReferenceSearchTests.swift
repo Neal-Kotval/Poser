@@ -135,6 +135,15 @@ final class ReferenceSearchTests: XCTestCase {
         }
     }
 
+    func testSharedPhotosWaitInOrder() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertEqual(SharedPhotos.waiting(in: folder), [], "Nothing was ever shared")
+        for byte in UInt8(0)..<3 { try SharedPhotos.add(Data([byte]), to: folder) }
+        XCTAssertEqual(try SharedPhotos.waiting(in: folder).map { try Data(contentsOf: $0) }, [Data([0]), Data([1]), Data([2])])
+        XCTAssertNotNil(SharedPhotos.folder, "The app can't open the folder the share menu writes to")
+    }
+
     func testScreenshotIsCroppedToItsPhoto() throws {
         let post = CGRect(x: 0, y: 150, width: 390, height: 480), pin = CGRect(x: 8, y: 110, width: 374, height: 500)
         for (photo, corner, dark) in [(post, 0, false), (post, 0, true), (pin, 24, false), (pin, 24, true)] as [(CGRect, CGFloat, Bool)] {

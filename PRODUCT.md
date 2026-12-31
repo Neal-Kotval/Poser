@@ -28,7 +28,7 @@ Combines on-device live coaching, pose matching, and scene matching with the fam
 ## Capabilities and Constraints
 
 - Bundled catalog of 268 solo and 33 duo reference photos from Dupe Photos and 36 of our own (`ReferenceCatalog`) with setting and pose tags, local text search, and scene matching.
-- Photo library import (up to 10 photos with review sheet, screenshots of other apps cropped to the photo in them), or one photo at a time from the iPhone share menu, into a local inspiration library (`InspirationStore`) with edit/bulk-delete support.
+- Photo library import (up to 10 photos with review sheet, screenshots of other apps cropped to the photo in them), or the iPhone share menu (`PoserShare`), into a local inspiration library (`InspirationStore`) with edit/bulk-delete support.
 - Live camera with a 3D pose figure, one short instruction at a time, and arrows for the limb to fix ([how it works](docs/live-coaching.md)). Tips after the shot and an optional finishing tip (iOS 27 with Apple Intelligence) are built but not shown on any screen since the redesign.
 - Must support Dynamic Type, Reduce Motion, Reduce Transparency fallbacks, and 44pt minimum touch targets. The redesign follows the system look, with a light and dark choice in Settings. The camera is always dark.
 - Dupe photos are used with written permission and carry their creator and source in the catalog. Do not invent creator names or engagement numbers.

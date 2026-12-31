@@ -69,6 +69,10 @@
 		FBA5E0C1D2B3A49586770003 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */; };
 		5C2EE45407A1B2C3D4E5F6A1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5C2EE45407A1B2C3D4E5F6A2 /* PrivacyInfo.xcprivacy */; };
 		5C2EE45407A1B2C3D4E5F6B1 /* Libraries-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 5C2EE45407A1B2C3D4E5F6B2 /* Libraries-LICENSE.txt */; };
+		5AA2E0C1D2B3A49586790001 /* SharedPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790002 /* SharedPhotos.swift */; };
+		5AA2E0C1D2B3A49586790003 /* SharedPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790002 /* SharedPhotos.swift */; };
+		5AA2E0C1D2B3A49586790004 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790005 /* ShareViewController.swift */; };
+		5AA2E0C1D2B3A49586790006 /* PoserShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790007 /* PoserShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -79,7 +83,28 @@
 			remoteGlobalIDString = CE55D0029A88069642405077;
 			remoteInfo = Poser;
 		};
+		5AA2E0C1D2B3A49586790008 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 980EF0AA836D43D9A6FD129A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5AA2E0C1D2B3A49586790009;
+			remoteInfo = PoserShare;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5AA2E0C1D2B3A4958679000A /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5AA2E0C1D2B3A49586790006 /* PoserShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		113D6761988EB0B77F608C22 /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fonts; sourceTree = "<group>"; };
@@ -145,6 +170,11 @@
 		FBA5E0C1D2B3A49586770004 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 		5C2EE45407A1B2C3D4E5F6A2 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		5C2EE45407A1B2C3D4E5F6B2 /* Libraries-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Libraries-LICENSE.txt"; sourceTree = "<group>"; };
+		5AA2E0C1D2B3A49586790002 /* SharedPhotos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedPhotos.swift; sourceTree = "<group>"; };
+		5AA2E0C1D2B3A49586790005 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		5AA2E0C1D2B3A49586790007 /* PoserShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PoserShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5AA2E0C1D2B3A4958679000B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5AA2E0C1D2B3A4958679000C /* PoserShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PoserShare.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -166,6 +196,7 @@
 			children = (
 				EA439CA4C1F6EC46A8193FFE /* Poser.app */,
 				F548E708701ECA3A0885871B /* PoserTests.xctest */,
+				5AA2E0C1D2B3A49586790007 /* PoserShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -174,6 +205,7 @@
 			isa = PBXGroup;
 			children = (
 				DAB6BC63FA6AAFDDA1516A06 /* Poser */,
+				5AA2E0C1D2B3A4958679000D /* PoserShare */,
 				CAB6C401FEBE2E548736F9D3 /* PoserTests */,
 				1851D1961F5A7C411FE552FC /* Products */,
 			);
@@ -254,6 +286,17 @@
 			path = Poser;
 			sourceTree = "<group>";
 		};
+		5AA2E0C1D2B3A4958679000D /* PoserShare */ = {
+			isa = PBXGroup;
+			children = (
+				5AA2E0C1D2B3A49586790005 /* ShareViewController.swift */,
+				5AA2E0C1D2B3A49586790002 /* SharedPhotos.swift */,
+				5AA2E0C1D2B3A4958679000B /* Info.plist */,
+				5AA2E0C1D2B3A4958679000C /* PoserShare.entitlements */,
+			);
+			path = PoserShare;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -280,10 +323,12 @@
 				E28BD4B33BE7AE664D78A479 /* Sources */,
 				F087C6004A88418F2F061C98 /* Resources */,
 				052AD3CCB79F7FB85821C92D /* Frameworks */,
+				5AA2E0C1D2B3A4958679000A /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				5AA2E0C1D2B3A4958679000E /* PBXTargetDependency */,
 			);
 			name = Poser;
 			packageProductDependencies = (
@@ -294,6 +339,21 @@
 			productName = Poser;
 			productReference = EA439CA4C1F6EC46A8193FFE /* Poser.app */;
 			productType = "com.apple.product-type.application";
+		};
+		5AA2E0C1D2B3A49586790009 /* PoserShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5AA2E0C1D2B3A4958679000F /* Build configuration list for PBXNativeTarget "PoserShare" */;
+			buildPhases = (
+				5AA2E0C1D2B3A49586790010 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PoserShare;
+			productName = PoserShare;
+			productReference = 5AA2E0C1D2B3A49586790007 /* PoserShare.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -309,6 +369,10 @@
 						ProvisioningStyle = Automatic;
 					};
 					CE55D0029A88069642405077 = {
+						DevelopmentTeam = GN2A6926JU;
+						ProvisioningStyle = Automatic;
+					};
+					5AA2E0C1D2B3A49586790009 = {
 						DevelopmentTeam = GN2A6926JU;
 						ProvisioningStyle = Automatic;
 					};
@@ -333,6 +397,7 @@
 			targets = (
 				CE55D0029A88069642405077 /* Poser */,
 				22BF5279E746A1C2A486B775 /* PoserTests */,
+				5AA2E0C1D2B3A49586790009 /* PoserShare */,
 			);
 		};
 /* End PBXProject section */
@@ -410,6 +475,7 @@
 				CBB6B0E22B69BE40E1C4464C /* ShootStore.swift in Sources */,
 				9087FDC71C52E1ED6E817C47 /* ShotAnalysis.swift in Sources */,
 				5C2EE45407A1B2C3D4E5F601 /* Screenshot.swift in Sources */,
+				5AA2E0C1D2B3A49586790001 /* SharedPhotos.swift in Sources */,
 				E6115B34E06C018955B1E0A2 /* ShotGeometry.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E02 /* ShotSpec.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E04 /* ShotSpecEstimator.swift in Sources */,
@@ -421,6 +487,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5AA2E0C1D2B3A49586790010 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5AA2E0C1D2B3A49586790004 /* ShareViewController.swift in Sources */,
+				5AA2E0C1D2B3A49586790003 /* SharedPhotos.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -429,6 +504,11 @@
 			target = CE55D0029A88069642405077 /* Poser */;
 			targetProxy = C507BA6C184491DDC256C8FE /* PBXContainerItemProxy */;
 		};
+		5AA2E0C1D2B3A4958679000E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5AA2E0C1D2B3A49586790009 /* PoserShare */;
+			targetProxy = 5AA2E0C1D2B3A49586790008 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -436,6 +516,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = PoserShare/PoserShare.entitlements;
 				INFOPLIST_FILE = Poser/Info.plist;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -484,6 +565,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				APP_GROUP = group.com.nealkotval.Poser;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
@@ -558,6 +640,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				APP_GROUP = group.com.nealkotval.Poser;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
@@ -638,6 +721,44 @@
 			};
 			name = Release;
 		};
+		5AA2E0C1D2B3A49586790011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PoserShare/PoserShare.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = PoserShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.nealkotval.Poser.Share;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		5AA2E0C1D2B3A49586790012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PoserShare/PoserShare.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = PoserShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.nealkotval.Poser.Share;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -664,6 +785,15 @@
 			buildConfigurations = (
 				9143A807890932119B130363 /* Debug */,
 				94A7C43B36B819820CDE67C4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		5AA2E0C1D2B3A4958679000F /* Build configuration list for PBXNativeTarget "PoserShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5AA2E0C1D2B3A49586790011 /* Debug */,
+				5AA2E0C1D2B3A49586790012 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
