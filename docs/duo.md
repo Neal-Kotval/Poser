@@ -20,7 +20,7 @@ Blue is whoever stands on the left and pink is whoever stands on the right, as s
 2. **Own photo:** plus, pick a photo of two people. Both start picked. Tap one to copy just them, tap the other to get both back. The switch moves to Duo when a pair is saved.
 3. **Scan:** same scan. Results follow the switch, which also sits above them.
 4. **Change of plan:** "Swap pose" has the switch too, for when one of them leaves or wants a photo alone. Takes from both stay in the same outing.
-5. **Share it:** the phone reads who is really in the take. Both found goes under Duo, one person left goes under Solo, and a pair it can't read leads back to the takes. Both bodies are sent with the photo, so phones that can't read a touching pair can still copy it. Screens: `docs/share-blocked-screens.png`.
+5. **Share it:** the phone reads who is really in the take. Both found goes under Duo, one person left goes under Solo, and a pair it can't read leads back to the takes. Both bodies are sent with the photo, so phones that can't read a touching pair can still copy it.
 6. **After:** one take, one sticker with both people, side by side says "Our shot".
 
 ## Rules for the screens
