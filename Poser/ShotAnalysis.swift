@@ -40,6 +40,8 @@ struct PhotoAnalysis {
     let torsoJoints: [PoseJoint: CGPoint]
     /// The one on the right, when two people pose together. Everything else is about the one on the left.
     var partner: ShotSpec? = nil
+    /// From left to right.
+    var people: [ShotSpec] { [shotSpec] + [partner].compactMap { $0 } }
 }
 
 /// Where a face points, in degrees. Seen straight on, both are zero.

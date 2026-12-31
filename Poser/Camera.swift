@@ -16,8 +16,10 @@ enum PoseReadings {
         if let known = tasks.first(where: { $0.id == pose.id }) { return known.task }
         let task = Task {
             let asset = ReferenceCatalog.asset(id: pose.id)
-            let result = if let pair = pose.pair { await read(pair, alone: asset?.pairAlone, in: pose.image) }
+            var result = if let pair = pose.pair { await read(pair, alone: asset?.pairAlone, in: pose.image) }
                 else { try? await AnalysisService.analyze(asset?.alone ?? pose.image, body: asset?.body) }
+            result?.shotSpec.tilt = asset?.tilt
+            result?.partner?.tilt = asset?.tilt
             if result == nil { tasks.removeAll { $0.id == pose.id } }
             return result
         }
@@ -45,6 +47,28 @@ enum PoseReadings {
                                                  outline: partner.silhouette, aspect: partner.imageAspect)
         left.partner = partner
         return left
+    }
+
+    private static var takes: [UUID: Task<PhotoAnalysis?, Never>] = [:]
+
+    /// A finished photo, read like the pose it copies. Scoring and comparing both need it.
+    static func take(_ shot: CompletedShot, photo: @autoclosure () -> UIImage?) -> Task<PhotoAnalysis?, Never> {
+        if let known = takes[shot.id] { return known }
+        guard let photo = photo() else { return Task { nil } }
+        let task = Task<PhotoAnalysis?, Never> {
+            let result: PhotoAnalysis?
+            if shot.isDuo {
+                let found = try? await ImportInspection.inspect(photo, includeStickers: false)
+                let pair = found.flatMap { $0.pair(of: Set($0.people.sorted { $0.size > $1.size }.prefix(2).map(\.id))) }
+                result = if let pair { await read(pair, alone: nil, in: photo) } else { nil }
+            } else {
+                result = try? await AnalysisService.analyze(photo)
+            }
+            if result == nil { takes[shot.id] = nil }
+            return result
+        }
+        takes[shot.id] = task
+        return task
     }
 
     private static var details: [(id: UUID, task: Task<PhotoDetails?, Never>)] = []
@@ -284,6 +308,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         return coach
     }
 
+    func retryTips() { coach?.retry() }
+
     private func loseSubject() {
         guard coach != nil, !live.isEmpty || instruction.kind != .findSubject else { return }
         live = [:]
@@ -314,6 +340,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let now = Date()
         let next = coach.update(readings: readings, pitchDegrees: pitch, rollDegrees: roll, now: now)
         for (person, look) in coach.matchedLooks.enumerated() { if let look { closeLooker.lookAgain(after: look, person: person) } }
+        closeLooker.follow(coach.asked)
         let region = coach.visibleRegion
         if frame != coach.frame { frame = coach.frame }
         if let ratio = seen[0].frameAspect, ratio != aspect {
@@ -1007,7 +1034,7 @@ struct ShootView: View {
             }
         }
         .sheet(isPresented: $showSwap) { swapSheet }
-        .fullScreenCover(isPresented: $showReference) {
+        .fullScreenCover(isPresented: $showReference, onDismiss: camera.retryTips) {
             if let pose {
                 PoseReferenceView(image: pose.image, shared: sharing.pose(pose.id)) { choice in
                     showReference = false
@@ -1015,13 +1042,6 @@ struct ShootView: View {
                 }
                 .preferredColorScheme(.dark)
             }
-        }
-        .fullScreenCover(item: $review) { take in
-            ShotReviewView(shotID: take.id, fromCamera: true, onShoot: { choice in
-                select(choice)
-                review = nil
-            }, onClose: { review = nil })
-            .preferredColorScheme(.dark)
         }
         .alert("Couldn’t save to Photos", isPresented: $photosFailed) {
             Button("OK", role: .cancel) { }
@@ -1043,12 +1063,25 @@ struct ShootView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: matched) { _, now in now && !waiting }
         .overlay {
             if let dropping, let from = frames["finder"], let to = frames["pile"] {
-                ShotDrop(photo: dropping.picture, from: from, to: CGRect(x: to.midX - 30, y: to.midY - 39, width: 60, height: 78)) {
+                ShotDrop(photo: dropping.picture, from: from, to: CGRect(x: to.midX - 25.5, y: to.midY - 33, width: 51, height: 66)) {
                     guard self.dropping?.press == dropping.press else { return }
                     self.dropping?.hasLanded = true
                     if self.dropping?.shot != nil { self.dropping = nil }
                 }
                 .id(dropping.press)
+            }
+        }
+        // Both close buttons are in the same spot, so a double tap would close the camera too.
+        .allowsHitTesting(review == nil)
+        .accessibilityHidden(review != nil)
+        // Not a cover, because those slide up from the bottom, and this grows out of the pile.
+        .overlay {
+            if let review {
+                CompareView(shotID: review.id, pile: frames["pile"].map { CGRect(x: $0.midX - 25.5, y: $0.midY - 33, width: 51, height: 66) }, onNext: nextPose.map { next in {
+                    if let image = next.fullImage() { select(PoseChoice(id: next.id, image: image, pair: next.pair)) }
+                    self.review = nil
+                } }, onAgain: { select($0); self.review = nil }, onDone: { onClose(latestTake?.id) }, onClose: { self.review = nil })
+                .accessibilityAddTraits(.isModal)
             }
         }
     }
@@ -1200,12 +1233,23 @@ struct ShootView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 if showsReading { ProgressView().tint(.white).accessibilityHidden(true) }
-                Text(instruction)
+                let line = Text(instruction)
                     .font(.poser(22, .semibold)).tracking(-0.4)
                     .multilineTextAlignment(.center)
-                    // A third line would make the picture smaller for a moment.
-                    .lineLimit(camera.instruction.also.isEmpty || typeSize.isAccessibilitySize ? nil : 2)
-                    .minimumScaleFactor(camera.instruction.also.isEmpty ? 1 : 0.8)
+                if camera.instruction == .showPhoto, instruction == tip {
+                    Button { showReference = true } label: {
+                        line.padding(.horizontal, 20).padding(.vertical, 6)
+                            .frame(minHeight: 44)
+                            .background(.white.opacity(0.18), in: .capsule)
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.poser)
+                } else {
+                    line
+                        // A third line would make the picture smaller for a moment.
+                        .lineLimit(camera.instruction.also.isEmpty || typeSize.isAccessibilitySize ? nil : 2)
+                        .minimumScaleFactor(camera.instruction.also.isEmpty ? 1 : 0.8)
+                }
             }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 27)
@@ -1220,7 +1264,7 @@ struct ShootView: View {
                 FilledAction("Try again") { camera.start() }.padding(.horizontal, 20)
             } else if pose != nil {
                 HStack(spacing: 0) {
-                    takesButton.tracked("pile", in: frames).frame(maxWidth: .infinity)
+                    takesButton.frame(maxWidth: .infinity)
                     shutter.frame(width: 104, height: 104)
                         .scaleEffect(waiting && !reduceMotion ? 0.8 : 1)
                         .animation(.poserSlap, value: waiting)
@@ -1254,8 +1298,10 @@ struct ShootView: View {
         if introducing, !camera.guides.isEmpty, camera.instruction.kind == .findSubject {
             return camera.guides.count > 1 ? CoachInstruction.lineUp.shootText : "Line \(camera.isMirror ? "yourself" : "them") up with the blue figure"
         }
-        return camera.isMirror ? camera.instruction.mirrorText : camera.instruction.shootText
+        return tip
     }
+
+    private var tip: String { camera.isMirror ? camera.instruction.mirrorText : camera.instruction.shootText }
 
     private func frameControls(top: CGFloat) -> some View {
         HStack(alignment: .top) {
@@ -1334,11 +1380,11 @@ struct ShootView: View {
     @ViewBuilder private var takesButton: some View {
         if let latestTake, let thumbnail = shoots.photoThumbnail(for: latestTake) {
             Button { review = latestTake } label: {
-                ZStack {
+                pileSlot {
                     let recent = Array(pile.filter { take in shoots.shots.contains { $0.id == take.id } }.prefix(3))
                     ForEach(Array(recent.enumerated().reversed()), id: \.element.id) { index, take in
                         Image(uiImage: shoots.photoThumbnail(for: take) ?? thumbnail).resizable().scaledToFill()
-                            .frame(width: 60, height: 78)
+                            .frame(width: 51, height: 66)
                             .clipShape(.rect(cornerRadius: 7))
                             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.white, lineWidth: 4) }
                             .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
@@ -1346,17 +1392,25 @@ struct ShootView: View {
                             .opacity(dropping?.shot == take.id ? 0 : 1)
                     }
                 }
-                .frame(width: 76, height: 78)
                 .id(latestTake.id)
                 .transition(.opacity)
                 .contentShape(.rect)
             }
             .buttonStyle(.poser)
             .disabled(isBusy)
-            .accessibilityLabel("Review takes")
+            .accessibilityLabel("Compare with the photo")
         } else {
-            Color.clear.frame(width: 76, height: 76).accessibilityHidden(true)
+            pileSlot { Color.clear }.hidden()
         }
+    }
+
+    /// The same size with and without photos, so the first one lands in the right place.
+    private func pileSlot(@ViewBuilder _ prints: () -> some View) -> some View {
+        VStack(spacing: 4) {
+            ZStack(content: prints).frame(width: 76, height: 66).tracked("pile", in: frames)
+            Text("Compare").font(.poser(13, .medium)).multilineTextAlignment(.center)
+        }
+        .frame(minHeight: 76)
     }
 
     private var swapButton: some View {

@@ -120,6 +120,8 @@ struct ReferenceAsset: Identifiable {
 
     private var photoName: String { sharedPhoto ?? assetName }
 
+    var tilt: PhotoTilt? { PhotoTilt.bundled[photoName] }
+
     /// The two people who copy it together, from left to right.
     var pair: [Body3D]? {
         guard let bodies = BundledPeople.pairs[assetName]?.compactMap({ Body3D(values: $0.body) }), bodies.count == 2 else { return nil }

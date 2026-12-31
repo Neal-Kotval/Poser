@@ -420,7 +420,7 @@ struct HomeView: View {
             }
         }
         .fullScreenCover(item: $openedShot, onDismiss: { shownCover = nil; openQueuedLaunch() }) { link in
-            ShotReviewView(shotID: link.id, fromCamera: false, onShoot: { pose in
+            ShotReviewView(shotID: link.id, onShoot: { pose in
                 openedShot = nil
                 afterReview = Launch(pose: pose)
             }, onShow: { shownCover = $0 }, onClose: { openedShot = nil })

@@ -335,14 +335,15 @@ struct ShotPicture: View {
     }
 }
 
-private struct CoverPhoto: View {
+struct CoverPhoto: View {
     let thumbnail: UIImage
     let url: URL
     var top: CGFloat = 0.5
+    var place: CGRect?
     @State private var sharp: UIImage?
 
     var body: some View {
-        CroppedShot(image: sharp ?? thumbnail, top: top)
+        CroppedShot(image: sharp ?? thumbnail, top: top, place: place)
             .allowsHitTesting(false)
             .task(id: url) {
                 guard sharp == nil else { return }
@@ -358,7 +359,6 @@ private struct CoverPhoto: View {
 
 struct ShotReviewView: View {
     let shotID: UUID
-    let fromCamera: Bool
     let onShoot: (PoseChoice) -> Void
     /// The Shots cover this photo belongs to, so closing shrinks back into the right one.
     let onShow: (UUID) -> Void
@@ -366,7 +366,6 @@ struct ShotReviewView: View {
 
     @EnvironmentObject private var store: ShootStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var appearance
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var original: ShotOuting?
     @State private var active: UUID?
@@ -410,10 +409,9 @@ struct ShotReviewView: View {
     /// Photos stay plain until someone asks to peel one.
     private enum Lift { case preparing, ready, failed }
 
-    init(shotID: UUID, fromCamera: Bool, onShoot: @escaping (PoseChoice) -> Void,
+    init(shotID: UUID, onShoot: @escaping (PoseChoice) -> Void,
          onShow: @escaping (UUID) -> Void = { _ in }, onClose: @escaping () -> Void) {
         self.shotID = shotID
-        self.fromCamera = fromCamera
         self.onShoot = onShoot
         self.onShow = onShow
         self.onClose = onClose
@@ -455,7 +453,6 @@ struct ShotReviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.poserPage.ignoresSafeArea())
         .foregroundStyle(Color.poserInk)
-        .environment(\.colorScheme, fromCamera ? .dark : appearance)
         .onAppear(perform: start)
         .onChange(of: currentPose?.best.id) { _, cover in if let cover { onShow(cover) } }
         .onChange(of: active) { lift = nil }
@@ -646,7 +643,7 @@ struct ShotReviewView: View {
         }
         .overlay(alignment: .top) {
             HStack(alignment: .top, spacing: 10) {
-                ReviewCircle(fromCamera ? "Close review" : "Back", symbol: fromCamera ? "close" : "back", overPhoto: true) { back() }
+                ReviewCircle("Back", symbol: "back", overPhoto: true) { back() }
                 ReviewCircle("All takes", symbol: "poses", overPhoto: true) {
                     lift = nil
                     show(.grid)
@@ -760,9 +757,6 @@ struct ShotReviewView: View {
                         Text("Includes your best take").font(.poser(15)).foregroundStyle(Color.poserDelete)
                     }
                 }
-                if !selecting, fromCamera, let shot = currentShot ?? original?.shots.first(where: { $0.id == shotID }) {
-                    FilledAction("Keep shooting") { shootAgain(shot) }
-                }
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 4)
@@ -843,7 +837,7 @@ struct ShotReviewView: View {
     private func reviewHeader(_ title: String, trailing: String, trailingEnabled: Bool = true,
                               action: @escaping () -> Void) -> some View {
         HStack(spacing: 14) {
-            ReviewCircle(fromCamera ? "Back to camera" : "Back", symbol: "back", action: back)
+            ReviewCircle("Back", symbol: "back", action: back)
             Text(title).font(.poser(28, .bold)).tracking(-0.55)
                 .lineLimit(1).minimumScaleFactor(0.4)
                 .accessibilityAddTraits(.isHeader)
@@ -1067,15 +1061,17 @@ private struct CroppedShot: View {
     let image: UIImage
     /// How much of the hidden height is above the frame.
     var top: CGFloat = 0.5
+    /// Where the whole photo goes. It fills the frame when nil.
+    var place: CGRect?
 
     var body: some View {
         GeometryReader { geometry in
             let room = geometry.size
             let scale = max(room.width / image.size.width, room.height / image.size.height)
-            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let size = place?.size ?? CGSize(width: image.size.width * scale, height: image.size.height * scale)
             Image(uiImage: image).resizable().interpolation(.high)
                 .frame(width: size.width, height: size.height)
-                .offset(x: (room.width - size.width) / 2, y: (room.height - size.height) * top)
+                .offset(x: place?.minX ?? (room.width - size.width) / 2, y: place?.minY ?? (room.height - size.height) * top)
                 .frame(width: room.width, height: room.height, alignment: .topLeading)
                 .clipped()
         }

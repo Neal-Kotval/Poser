@@ -249,9 +249,13 @@ struct HeldBody {
     /// The small model jumps now and then, so a single frame isn't a move.
     private static let movedFrames = 3
     private static let longestHold: TimeInterval = 5
-    /// Someone told to turn is far past the target by the time of the next look, so clear turns are followed right away. The small
-    /// model sees those well, but not limbs: following them too made the reading worse.
+    /// Someone told to turn is far past the target by the time of the next look, so clear turns are followed right away.
     private static let turnedDegrees = 15.0
+    /// The limbs they were asked to move, by any of their joints. Only these are followed: on real shoots that put a limb that moved
+    /// 13° off instead of 41°, but one that stayed 6° off instead of 2°.
+    var asked: [PoseJoint] = [] { didSet { followed.formUnion(asked) } }
+    /// Everything asked for since the look. Letting go with the tip would put the limb back where it was.
+    private var followed: Set<PoseJoint> = []
     private var look: (big: Body3D, small: Body3D, time: Date)?
     private var lastSeen = Date.distantPast
     private var firstSeen = Date.distantPast
@@ -267,6 +271,7 @@ struct HeldBody {
     /// `small` is the other model's reading of the same frame.
     mutating func hold(_ big: Body3D, small: Body3D, now: Date) {
         look = (big, small, now)
+        followed = Set(asked)
         framesMoved = 0
         number += 1
     }
@@ -290,10 +295,21 @@ struct HeldBody {
         // The head on its own, because people turn and keep looking at the camera.
         let turn = change(\.yawDegrees), headTurn = change(\.headYawDegrees), tip = change(\.tipDegrees)
         func follow(_ old: Body3D) -> Body3D { old.turned(by: turn, head: headTurn, tipped: tip, aspect: aspect) }
+        let turned = follow(look.small), still = BodyShape(turned, aspect: aspect)
+        let limbs = PoseMatcher.limbs.filter { !Set([$0.root, $0.bend, $0.end]).isDisjoint(with: followed) }
+        let big = limbs.reduce(follow(look.big)) { body, limb in
+            func way(_ from: PoseJoint, _ to: PoseJoint) -> simd_quatf? {
+                let (old, new) = (still.line(from, to), after.line(from, to))
+                guard after.shown.isSuperset(of: [from, to]), min(simd_length(old), simd_length(new)) > 0.01,
+                      BodyShape.degrees(old, new) > Self.turnedDegrees else { return nil }
+                return simd_quatf(from: simd_normalize(old), to: simd_normalize(new))
+            }
+            return body.bent([limb.root, limb.bend, limb.end], by: [way(limb.root, limb.bend), way(limb.bend, limb.end)], aspect: aspect)
+        }
         let hasMoved = max(PoseMatcher.movement(from: before, to: after), abs(turn), abs(tip)) > Self.movedDegrees
         framesMoved = hasMoved ? framesMoved + 1 : 0
-        let isOld = framesMoved >= Self.movedFrames, fit = follow(look.small).fit(onto: body)
-        reading.closeBody = follow(look.big).moved { CGPoint(x: $0.x * fit.scale + fit.offset.width, y: $0.y * fit.scale + fit.offset.height) }
+        let isOld = framesMoved >= Self.movedFrames, fit = turned.fit(onto: body)
+        reading.closeBody = big.moved { CGPoint(x: $0.x * fit.scale + fit.offset.width, y: $0.y * fit.scale + fit.offset.height) }
         reading.closeLook = isOld ? nil : number
         reading.awaitingLook = isOld
         return isOld || now.timeIntervalSince(look.time) > Self.longestHold
@@ -336,6 +352,11 @@ final class CloseLooker {
     /// Asks for another look at a pose that matched in look `number`, even when nobody moved.
     func lookAgain(after number: Int, person: Int = 0) {
         lock.withLock { if !isBusy, held.indices.contains(person), held[person].number == number { wantsSecond.insert(person) } }
+    }
+
+    /// The limbs someone alone was asked to move, see `HeldBody.asked`.
+    func follow(_ limbs: [PoseJoint]) {
+        lock.withLock { if !held.isEmpty { held[0].asked = limbs } }
     }
 
     /// Call with every frame that was read. `image` is upright. Everyone who is due is read from the same frame.
@@ -815,10 +836,17 @@ struct CoachInstruction: Equatable {
         case .stepCloser: return "Step closer to the mirror"
         case .brightenFace: return "Tap your face, then drag up to brighten"
         case .findSubject where self == .findSubject || self == .lostSubject: return "Get yourself in the frame"
+        case .checkSetup where self == .showPhoto: return "Look at the photo"
         default: break
         }
+        return told(["left": "right", "right": "left", "their": "your", "you": "the mirror"])
+    }
+
+    /// For the person in the photo, who is looking at it themselves.
+    var posingText: String { told(["their": "your", "you": "the camera"]) }
+
+    private func told(_ swaps: [String: String]) -> String {
         guard shootText.hasPrefix(Self.ask) else { return shootText }
-        let swaps = ["left": "right", "right": "left", "their": "your", "you": "the mirror"]
         let words = shootText.dropFirst(Self.ask.count).split(separator: " ").map { swaps[String($0)] ?? String($0) }.joined(separator: " ")
         return words.prefix(1).uppercased() + words.dropFirst()
     }
@@ -865,6 +893,8 @@ struct CoachInstruction: Equatable {
     static let sceneTooDark = CoachInstruction(.sceneLight, "Much darker than the photo. Find more light", symbol: "sun.min")
     static let sceneTooBright = CoachInstruction(.sceneLight, "Much brighter than the photo. Find some shade", symbol: "sun.max")
     static let checkSetup = CoachInstruction(.checkSetup, "Use the photo as your guide", symbol: "viewfinder")
+    /// Words didn't get someone into the pose, but seeing it might.
+    static let showPhoto = CoachInstruction(.checkSetup, "Show them the photo", symbol: "viewfinder")
     static let checking = CoachInstruction(.checkSetup, "Stay still for a moment", symbol: "viewfinder")
     static let hold = CoachInstruction(.hold, "Looks right. Take the shot", symbol: "checkmark.circle.fill")
 
@@ -1011,6 +1041,9 @@ struct CoachInstruction: Equatable {
 }
 
 extension CoachInstruction {
+    /// Something a person does with their body, a bit at a time.
+    var isMove: Bool { kind == .subjectTurnLeft || kind == .subjectTurnRight || kind == .adjustPose }
+
     /// What the tip is about and for whom, whichever way it has to change.
     var part: String { Self.part(ownPart, of: who) }
 
@@ -1174,6 +1207,8 @@ final class LiveCoach {
     }
 
     var instruction: CoachInstruction? { picker.instruction }
+    /// Limbs someone alone was asked to move, see `HeldBody.asked`. The small model mixes up the limbs of two people who touch.
+    var asked: [PoseJoint] { people.count == 1 ? instruction?.corrections ?? [] : [] }
     var poseMatch: PoseMatch? { people[0].match }
     /// The first look at each person that showed a match, in the order of the readings. Another one has to agree before "take the shot".
     var matchedLooks: [Int?] {
@@ -1213,6 +1248,8 @@ final class LiveCoach {
             picker.retryAll()
         }
     }
+    /// Someone just looked at the photo, so tips that didn't help get another go.
+    func retry() { picker.retryAll() }
     /// The part of the camera's frame that is on screen and in the photo.
     var visibleRegion: CGRect { get { framing.visibleRegion } set { framing.visibleRegion = newValue } }
     var canZoomOut: Bool { get { framing.canZoomOut } set { framing.canZoomOut = newValue } }
@@ -1302,7 +1339,7 @@ final class LiveCoach {
             people[side].forgetPose()
             framing.forget(side)
         }
-        people[side].compare(with: reading, uprightTip: framing.uprightTip(side))
+        people[side].compare(with: reading, uprightTip: framing.uprightTip(side), cameraRise: framing.cameraRise(side))
     }
 
     private var problems: [Problem] {
@@ -1383,7 +1420,7 @@ final class LiveCoach {
         }
         for wait in waits ?? [missing(0, problems, looked[0])] { if let wait { return wait } }
         if people.count > 1, !picker.isMatched {
-            if picker.hasGivenUp(on: nil) { return .checkSetup }
+            if picker.hasGivenUp(on: nil) { return picker.needsPhoto(for: nil) ? .showPhoto : .checkSetup }
             if problems.contains(where: { $0.stage != .one && $0.error > 1 }) { return .checking }
         }
         return .hold
@@ -1395,7 +1432,7 @@ final class LiveCoach {
         if (person.shape == nil && person.spec.distanceMeters != nil && person.reading.distanceMeters == nil)
             || (person.match == nil && (person.spec.silhouette.count >= 3 || person.canJudgePose))
             || picker.hasGivenUp(on: person.side) || (!isMatched && person.isMissingSomething) {
-            return .checkSetup
+            return picker.needsPhoto(for: person.side) ? .showPhoto : .checkSetup
         }
         if person.reading.awaitingLook == true { return .checking }
         // A trend can end a move early, but only an observed match counts.
@@ -1479,13 +1516,14 @@ private struct TipPicker {
     private var pendingText: String?
     private var pendingCount = 0
     private var attempts: [String: (best: Double, worst: Double, seconds: Double)] = [:]
+    /// Which ways to move a limb were asked for. Each gets its own time, but only once.
+    private var tried: [String: Set<PoseFix.Move>] = [:]
     /// How long each part has been right. One lucky reading doesn't count.
     private var rightFor: [String: Double] = [:]
-    private var givenUp: [String: Double] = [:]
+    private var givenUp: [String: (error: Double, isMove: Bool)] = [:]
     private var trends: [String: (kind: CoachInstruction.Kind, error: Double, speed: Double)] = [:]
     /// Which of two people is being helped.
     private var side: CoachInstruction.Audience?
-
     init(tolerances: CoachTolerances, switchAfter: Int) {
         self.tolerances = tolerances
         self.switchAfter = switchAfter
@@ -1500,14 +1538,19 @@ private struct TipPicker {
         givenUp.keys.contains { key in who.map { key.hasPrefix($0.rawValue + " ") } ?? true }
     }
 
+    /// Gave up on how this person poses, not on where the phone is.
+    func needsPhoto(for who: CoachInstruction.Audience?) -> Bool {
+        givenUp.contains { $1.isMove && (who == nil || $0.hasPrefix(who!.rawValue + " ")) }
+    }
+
     mutating func tick(_ now: Date) {
         sinceLastUpdate = min(1, max(0, now.timeIntervalSince(clock)))
         clock = now
     }
 
-    mutating func retry(_ part: String) { (givenUp[part], attempts[part]) = (nil, nil) }
+    mutating func retry(_ part: String) { (givenUp[part], attempts[part], tried[part]) = (nil, nil, nil) }
 
-    mutating func retryAll() { (givenUp, attempts) = ([:], [:]) }
+    mutating func retryAll() { (givenUp, attempts, tried) = ([:], [:], [:]) }
 
     /// Whatever is far enough off and a tip can still help with. `canZoom` is whether zooming could do the same as walking.
     mutating func open(_ problems: [Problem], releaseFraction: Double, canZoom: (CoachInstruction.Kind) -> Bool) -> [Problem] {
@@ -1582,11 +1625,12 @@ private struct TipPicker {
     private mutating func canStillHelp(_ problem: Problem, canZoom: Bool) -> Bool {
         let part = problem.part, error = problem.error
         if let accepted = givenUp[part] {
-            if error < accepted * 1.4 { return false }
+            if error < accepted.error * 1.4 { return false }
             givenUp[part] = nil
         }
         // The second half of a tip gets its own time once the first is done.
         guard instruction?.part == part else { return true }
+        if let move = instruction?.move, tried[part, default: []].insert(move).inserted { attempts[part]?.seconds = 0 }
         guard var attempt = attempts[part] else {
             attempts[part] = (error, error, 0)
             return true
@@ -1602,7 +1646,7 @@ private struct TipPicker {
         attempt.worst = max(attempt.worst, error)
         attempts[part] = attempt
         guard attempt.seconds > patience else { return true }
-        givenUp[part] = attempt.worst
+        givenUp[part] = (attempt.worst, problem.tip.isMove)
         attempts[part] = nil
         return false
     }
@@ -1774,11 +1818,11 @@ private struct PersonCoach {
         return returned
     }
 
-    mutating func compare(with new: LiveReading, uprightTip: Double?) {
+    mutating func compare(with new: LiveReading, uprightTip: Double?, cameraRise: Double?) {
         // The small model mixes up the limbs of two people who touch.
         guard side == nil || isClose else { return match = nil }
         match = shape.flatMap { PoseMatcher.compare(references: photoShapes, live: $0, doubt: isClose ? [:] : doubt(seen: Set(new.joints.keys), disputed: new.disputed),
-                                                    exposed: exposed(new.confirmed), uprightTip: uprightTip) }
+                                                    exposed: exposed(new.confirmed), uprightTip: uprightTip, cameraRise: cameraRise) }
             ?? PoseMatcher.compare(reference: referencePose, live: new.pose)
     }
 
@@ -1968,6 +2012,70 @@ private struct PersonCoach {
         return light < -tolerances.faceShadow
             || (light < -1 && (bestFaceLight ?? light) - light > tolerances.faceShadowDrop)
     }
+}
+
+/// What a finished photo says about the pose, by the limits the live camera uses, so the two never disagree.
+enum TakeVerdict: Equatable {
+    /// Too little of someone shows to say anything.
+    case unclear
+    case matches
+    case fix(TakeFix)
+
+    /// `photo` and `take` have the same people, from left to right. `isClose` says the big model read the take.
+    init(photo: [ShotSpec], take: [ShotSpec], details: PhotoDetails?, isClose: Bool = true) {
+        guard !photo.isEmpty, photo.count == take.count else { self = .unclear; return }
+        var worst: (urgency: Double, fix: TakeFix)?, showsAll = true
+        for index in photo.indices {
+            let side: CoachInstruction.Audience? = photo.count == 1 ? nil : index == 0 ? .left : .right
+            var person = PersonCoach(spec: photo[index], referencePose: nil, tolerances: CoachTolerances(), side: side)
+            if index == 0 { person.details = details }
+            let spec = take[index], aspect = spec.imageAspect
+            guard let wanted = photo[index].body, let body = spec.body, person.canJudgePose else { self = .unclear; return }
+            var reading = LiveReading(frameAspect: aspect)
+            reading.subjectBox = body.box(aspect: aspect)
+            reading.confirmed = spec.seenJoints ?? []
+            reading.joints = body.visible.filter { reading.confirmed.contains($0.key) }
+            reading.hands = spec.hands
+            reading.faceTurn = spec.faceTurn
+            reading.body = body
+            if isClose { (reading.closeBody, reading.closeLook) = (body, 1) }
+            let smoothing = Smoothing(after: 0)
+            person.absorb(reading, smoothing: smoothing)
+            _ = person.follow(body, in: reading, aspect: aspect, hidesLegs: nil, seconds: 0, smoothing: smoothing)
+            person.compare(with: reading, uprightTip: nil, cameraRise: nil)
+            guard let match = person.match, let live = person.shape else { self = .unclear; return }
+            // A limb below the edge of the take is framing, and says nothing about the pose.
+            let chains = PoseMatcher.limbs.map { [$0.root, $0.bend, $0.end] }
+            func chain(of joint: PoseJoint) -> [PoseJoint] { chains.first { $0.contains(joint) } ?? [] }
+            let shape = BodyShape(wanted, aspect: photo[index].imageAspect)
+            // The small model gets a lot of room where Vision doesn't back it up, so its silence isn't a match.
+            let sure = isClose ? live.shown : Set(reading.joints.keys)
+            showsAll = showsAll && chains.allSatisfy { !shape.shown.isSuperset(of: $0) || sure.isSuperset(of: $0.prefix(2)) }
+            let problems = ([person.turnProblem(showing: [])].compactMap { $0 } + person.poseProblems(showing: [])).filter { problem in
+                problem.error > 1 && problem.tip.correction.map { live.shown.isSuperset(of: chain(of: $0).prefix(2)) } ?? true
+            }
+            guard let problem = problems.max(by: { $0.urgency < $1.urgency }), problem.urgency > worst?.urgency ?? 0 else { continue }
+            // "Both hands" is two problems with the same words.
+            let joints = problems.filter { $0.tip.shootText == problem.tip.shootText }.compactMap(\.tip.correction)
+            let there = shape.tipped(by: -match.riseDegrees).turned(by: -match.turnDegrees)
+            let text = details?.isMirror == true ? problem.tip.mirrorText : problem.tip.posingText
+            worst = (problem.urgency, TakeFix(person: index, text: side.map { "On the \($0.rawValue): \(text.prefix(1).lowercased())\(text.dropFirst())" } ?? text,
+                                              limbs: Set(joints.compactMap(PoseBody.part)),
+                                              body: joints.reduce(body) { $0.bent(chain(of: $1), like: there, aspect: aspect) }))
+        }
+        self = worst.map { .fix($0.fix) } ?? (showsAll ? .matches : .unclear)
+    }
+}
+
+/// The one thing to change.
+struct TakeFix: Equatable {
+    /// Which of two people, from the left.
+    let person: Int
+    let text: String
+    /// Empty when it isn't about an arm or leg.
+    let limbs: Set<PoseBody.Part>
+    /// Their own body in the take, with those limbs where they should be.
+    let body: Body3D
 }
 
 /// Where everyone should be in the picture and how big, and what the phone has to do for it.
@@ -2305,6 +2413,16 @@ private struct FramingCoach {
         let above = 0.5 - Double((spot.center.y - frameGoal.offset.y) / frameGoal.scale)
         let expected = Double(BodyReader.assumedFocal(CGSize(width: aspect, height: 1)))
         return -pitch - (atan(above / focalHeights) - atan(above / expected)) * 180 / .pi
+    }
+
+    /// How much higher the phone has to go to look at them like the photo does. Nil when either tilt isn't known. On pairs of real
+    /// photos this was 2° off (median), and the bodies alone 6°, because people lean.
+    func cameraRise(_ index: Int) -> Double? {
+        let place = places[index]
+        guard let pitch, let spot = place.spot, let tilt = place.spec.tilt, let body = place.spec.body else { return nil }
+        let wanted = BodySpot(body, aspect: place.spec.imageAspect, byHead: place.framesHead).center.y
+        let live = PhotoTilt(pitchDegrees: pitch, focalHeights: focalHeights)
+        return tilt.degreesAbove(wanted) - live.degreesAbove((spot.center.y - frameGoal.offset.y) / frameGoal.scale)
     }
 
     /// How level the phone is, and how far away when only that was measured.

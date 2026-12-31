@@ -156,6 +156,9 @@ enum BodyReader {
         return try? MLModel(contentsOf: url, configuration: settings)
     }
 
+    /// Whether `read` uses the big model.
+    static var readsClosely: Bool { hasRoom && Bundle.main.url(forResource: "BodyJoints", withExtension: "mlmodelc", subdirectory: "BodyModels") != nil }
+
     private static var hasRoom: Bool {
         #if targetEnvironment(simulator)
         false

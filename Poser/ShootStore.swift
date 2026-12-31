@@ -291,33 +291,21 @@ final class ShootStore: ObservableObject {
     func scoreMissingMatches() async {
         for shot in shots where shot.matchScore == nil && !scoringAttempted.contains(shot.id) {
             scoringAttempted.insert(shot.id)
-            guard let photo = photo(for: shot), let reference = ReferenceCatalog.asset(id: shot.poseID)?.alone ?? reference(for: shot),
-                  let score = if let pair = shot.pair { await Self.matchScore(pair: pair, in: reference, shot: photo) }
-                    else { await Self.matchScore(reference: reference, shot: photo) } else { continue }
+            guard let reference = reference(for: shot),
+                  let score = await Self.matchScore(PoseChoice(id: shot.poseID, image: reference, pair: shot.pair), take: PoseReadings.take(shot, photo: photo(for: shot)).value) else { continue }
             try? update(shot.id) { $0.matchScore = score }
         }
     }
 
-    static func matchScore(reference: UIImage, shot: UIImage) async -> Int? {
-        guard let target = try? await AnalysisService.analyze(reference),
-              let live = try? await AnalysisService.analyze(shot) else { return nil }
-        if let wanted = target.shotSpec.body, let body = live.shotSpec.body,
-           let match = PoseMatcher.compare(references: [BodyShape(wanted, aspect: target.shotSpec.imageAspect)],
-                                           live: BodyShape(body, aspect: live.shotSpec.imageAspect)) {
-            return match.score
+    /// Two people are as good as the one who is further off, because the photo needs both.
+    static func matchScore(_ pose: PoseChoice, take: PhotoAnalysis?) async -> Int? {
+        guard let take, let target = await PoseReadings.read(pose).value else { return nil }
+        let scores = zip(target.people, take.people).compactMap { wanted, live -> Int? in
+            guard let reference = wanted.body, let body = live.body else { return nil }
+            return PoseMatcher.compare(references: [BodyShape(reference, aspect: wanted.imageAspect)], live: BodyShape(body, aspect: live.imageAspect))?.score
         }
-        return PoseMatcher.compare(reference: target.poseSkeleton, live: live.poseSkeleton)?.score
-    }
-
-    /// As good as the one who is further off, because the photo needs both.
-    static func matchScore(pair: [Body3D], in reference: UIImage, shot: UIImage) async -> Int? {
-        guard let found = try? await ImportInspection.inspect(shot, includeStickers: false),
-              let live = found.pair(of: Set(found.people.sorted { $0.size > $1.size }.prefix(2).map(\.id))) else { return nil }
-        let scores = zip(pair, live).compactMap { wanted, body in
-            PoseMatcher.compare(references: [BodyShape(wanted, aspect: reference.size.width / reference.size.height)],
-                                live: BodyShape(body, aspect: found.photo.size.width / found.photo.size.height))?.score
-        }
-        return scores.count == 2 ? scores.min() : nil
+        if scores.count == target.people.count { return scores.min() }
+        return pose.isDuo ? nil : PoseMatcher.compare(reference: target.poseSkeleton, live: take.poseSkeleton)?.score
     }
 
     func peel(_ person: Int?, of shot: CompletedShot) throws { try update(shot.id) { $0.peeled = person } }
@@ -367,8 +355,10 @@ final class ShootStore: ObservableObject {
     }
 
     func reference(for shot: CompletedShot) -> UIImage? {
-        UIImage(contentsOfFile: folder.appendingPathComponent(shot.referenceFilename).path)
+        UIImage(contentsOfFile: referenceURL(for: shot).path)
     }
+
+    func referenceURL(for shot: CompletedShot) -> URL { folder.appendingPathComponent(shot.referenceFilename) }
 
     private func jpeg(_ image: UIImage) throws -> Data {
         guard let data = image.resizedJPEGData(maxDimension: Self.workingSize, quality: 0.84) else {

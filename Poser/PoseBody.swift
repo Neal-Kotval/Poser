@@ -82,6 +82,33 @@ struct Body3D: Codable, Equatable {
         return copy
     }
 
+    /// The same pose with each part of a limb turned. `chain` goes from the shoulder or hip outward, and `turns` has one for each step, nil to leave it.
+    func bent(_ chain: [PoseJoint], by turns: [simd_quatf?], aspect: CGFloat) -> Body3D {
+        guard turns.contains(where: { $0 != nil }) else { return self }
+        let scale = pointsPerMeter
+        var copy = self
+        for ((from, to), turn) in zip(zip(chain, chain.dropFirst()), turns) {
+            guard let start = points[from], let end = points[to], let base = copy.points[from] else { return self }
+            let line = SIMD3(Float((end.x - start.x) * aspect / scale), Float((start.y - end.y) / scale), (depth[to] ?? 0) - (depth[from] ?? 0))
+            let now = turn?.act(line) ?? line
+            copy.points[to] = CGPoint(x: base.x + CGFloat(now.x) * scale / aspect, y: base.y - CGFloat(now.y) * scale)
+            copy.depth[to] = (copy.depth[from] ?? 0) + now.z
+        }
+        return copy
+    }
+
+    /// The same body with a limb pointing the way it does in `shape`, or only `share` of the way there. It keeps its own length,
+    /// because no two arms are as long.
+    func bent(_ chain: [PoseJoint], like shape: BodyShape, aspect: CGFloat, share: Float = 1) -> Body3D {
+        let own = BodyShape(self, aspect: aspect)
+        return bent(chain, by: zip(chain, chain.dropFirst()).map { from, to in
+            let (old, new) = (own.line(from, to), shape.line(from, to))
+            guard min(simd_length(old), simd_length(new)) > 0.01 else { return nil }
+            let turn = simd_quatf(from: simd_normalize(old), to: simd_normalize(new))
+            return share < 1 ? simd_slerp(simd_quatf(angle: 0, axis: SIMD3(0, 0, 1)), turn, share) : turn
+        }, aspect: aspect)
+    }
+
     /// How to scale and then move this body so it covers `other`, the same person placed somewhere else.
     func fit(onto other: Body3D) -> (scale: CGFloat, offset: CGSize) {
         let scale = other.pointsPerMeter / pointsPerMeter
@@ -584,7 +611,7 @@ struct PoseBody {
     }
 
     /// Meters, with Y up and Z toward the camera.
-    private(set) var tubes: [Tube] = []
+    fileprivate(set) var tubes: [Tube] = []
     let joints: [PoseJoint: SIMD3<Float>]
     private(set) var pointsPerMeter: Float
 
@@ -738,11 +765,14 @@ final class PoseBodyRenderer: @unchecked Sendable {
     }
 
     /// The image and where it goes, both in the coordinates the people were built from. `focus` is what to fix on one of them, and
-    /// `pink` says who isn't blue.
-    func render(_ people: [Body3D], focus: Set<PoseBody.Part> = [], of fixing: Int = 0, pink: Set<Int> = [],
+    /// `pink` says who isn't blue. With `alone`, nothing but what to fix is drawn.
+    func render(_ people: [Body3D], focus: Set<PoseBody.Part> = [], of fixing: Int = 0, pink: Set<Int> = [], alone: Bool = false,
                 in size: CGSize, scale: CGFloat) -> (image: CGImage, frame: CGRect)? {
         guard (1...2).contains(people.count) else { return nil }
-        let bodies = PoseBody.scene(people, showing: focus, of: fixing), all = bodies.flatMap(\.tubes)
+        var bodies = PoseBody.scene(people, showing: focus, of: fixing)
+        if alone { for index in bodies.indices { bodies[index].tubes.removeAll { !focus.contains($0.part) } } }
+        guard bodies.allSatisfy({ !$0.tubes.isEmpty }) else { return nil }
+        let all = bodies.flatMap(\.tubes)
         let meters = CGFloat(bodies[0].pointsPerMeter)
         let bounds = all.reduce(CGRect.null) { box, tube in
             [tube.a, tube.b].reduce(box) {
