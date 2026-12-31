@@ -71,8 +71,9 @@ enum PoseMatcher {
     /// only counts when all of them show it. `doubt` is extra room in degrees for joints that may be misread.
     /// `exposed` are the ends of live limbs that clearly show although the photo hides them, see `judges`.
     /// `uprightTip` is the `tipDegrees` someone standing straight would have, going by how the phone is held.
+    /// `cameraRise` is how much higher the camera has to go, when that is known for both. Then the bodies don't have to show it.
     static func compare(references: [BodyShape], live: BodyShape, doubt: [PoseJoint: Double] = [:],
-                        exposed: Set<PoseJoint> = [], uprightTip: Double? = nil) -> PoseMatch? {
+                        exposed: Set<PoseJoint> = [], uprightTip: Double? = nil, cameraRise: Double? = nil) -> PoseMatch? {
         guard let reference = references.first else { return nil }
         let parts = differences(references: references, live: live, doubt: doubt, exposed: exposed)
         guard !parts.isEmpty else { return nil }
@@ -95,7 +96,7 @@ enum PoseMatcher {
             return off.reduce(0) { $0 + $1.degrees } / Double(max(off.count, 1))
         }
         if let uprightTip, legs(live) - legs(live.tipped(by: rise)) < abs(rise) * 0.2 { rise = agreed([rise, wanted(from: uprightTip)]) }
-        if self.score(differences(references: references, live: live.tipped(by: rise), doubt: doubt, exposed: exposed)) > score { match.riseDegrees = rise }
+        if let cameraRise { match.riseDegrees = cameraRise } else if self.score(differences(references: references, live: live.tipped(by: rise), doubt: doubt, exposed: exposed)) > score { match.riseDegrees = rise }
         match.fixes = fixes(references: references, live: live.turned(by: match.turnDegrees).tipped(by: match.riseDegrees), doubt: doubt, exposed: exposed)
         return match
     }

@@ -7,7 +7,7 @@ import Vision
 // sticker, 3D body, scene labels and catalog entry. It reads them with the app's own code. Build the app in Xcode first,
 // since <symbols> is the GeneratedAssetSymbols.swift it leaves in DerivedData:
 //
-//   mkdir /tmp/people && cp -R Poser/BodyModels/*.mlmodelc /tmp/people
+//   mkdir /tmp/people && cp -R Poser/BodyModels /tmp/people
 //   xcrun coremlcompiler compile Poser/BodyPose.mlpackage /tmp/people
 //   export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 //   swiftc -O -parse-as-library -target arm64-apple-ios26.0-macabi -sdk "$SDKROOT" -Fsystem "$SDKROOT/System/iOSSupport/System/Library/Frameworks" \
@@ -19,7 +19,7 @@ import Vision
 // The list says where each photo goes. "crop" is optional, as x, y, width and height from 0 to 1:
 //   [{"name": "own-1991", "file": "/path/IMG_1991.jpeg", "setting": "landscape", "pose": "standing", "crop": [0, 0.2, 1, 0.8]}]
 //
-// Only add photos everyone in them said yes to. The repository is public.
+// Xcode bundles the private library. Import only photos cleared for app distribution.
 
 @main
 struct AddPhotos {
@@ -34,6 +34,8 @@ struct AddPhotos {
     static func main() async throws {
         let library = URL(fileURLWithPath: CommandLine.arguments[1])
         let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        // The camera compares people with these poses using the big model, and the small one reads limbs differently.
+        guard let models = BodyReader.Large() else { throw Failure("Put BodyModels next to this program") }
         let context = CIContext(options: [.cacheIntermediates: false])
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
@@ -62,8 +64,8 @@ struct AddPhotos {
                   let sticker = found.stickers[person.id], let cutout = sticker.image.cgImage.map(CIImage.init(cgImage:)),
                   let upright = found.photo.cgImage.map(CIImage.init(cgImage:)) else { print("\(item.name): nobody could be cut out, skipped"); continue }
             let source = sticker.source, frame = sticker.frame
-            guard let body = BodyReader.read(upright, person: person.box, cutout: .init(image: cutout, frame: frame.applying(
-                CGAffineTransform(scaleX: 1 / source.width, y: 1 / source.height)))) else { print("\(item.name): no body, skipped"); continue }
+            guard let body = BodyReader.closely(upright, person: person.box, cutout: .init(image: cutout, frame: frame.applying(
+                CGAffineTransform(scaleX: 1 / source.width, y: 1 / source.height))), with: models) else { print("\(item.name): no body, skipped"); continue }
 
             try full.write(to: library.appendingPathComponent("images/\(item.name).jpg"))
             try preview.write(to: library.appendingPathComponent("previews/\(item.name).jpg"))

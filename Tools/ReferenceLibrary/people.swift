@@ -37,6 +37,8 @@ struct People {
         try FileManager.default.createDirectory(at: alone, withIntermediateDirectories: true)
         struct Catalog: Decodable { let references: [Entry] }
         let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: library.appendingPathComponent("catalog.json")))
+        // Without the big model the app reads poses with the small one, which gets hidden arms and people who touch wrong.
+        guard let models = BodyReader.Large() else { throw Failure("Put BodyModels next to this program") }
         let context = CIContext(options: [.cacheIntermediates: false])
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
@@ -68,11 +70,14 @@ struct People {
                                                     format: .RGBA8, colorSpace: space, options: [quality: 0.9])
                 frames[entry.pinID] = [frame.minX / source.width, frame.minY / source.height, frame.width / source.width, frame.height / source.height, frame.height]
             }
+            let bodies = try people.map { person in
+                guard let body = BodyReader.closely(photo, person: person.box, cutout: found.stickers[person.id]?.cutout, with: models) else { throw Failure(entry.pinID) }
+                return body
+            }
+            let settled = BodyReader.together(bodies, cutouts: people.compactMap { found.stickers[$0.id]?.cutout }, in: photo, with: models)
             for (index, person) in people.enumerated() {
                 let name = isPair ? "\(entry.pinID)-\(index + 1)" : index == 0 ? entry.pinID : "\(entry.pinID)-\(index + 1)"
-                guard let sticker = found.stickers[person.id], let cutout = sticker.image.cgImage.map(CIImage.init(cgImage:)),
-                      let body = BodyReader.read(photo, person: person.box, cutout: .init(image: cutout, frame: sticker.frame.applying(
-                          CGAffineTransform(scaleX: 1 / sticker.source.width, y: 1 / sticker.source.height)))) else { throw Failure(name) }
+                guard let sticker = found.stickers[person.id], let cutout = sticker.image.cgImage.map(CIImage.init(cgImage:)) else { throw Failure(name) }
                 let source = sticker.source, frame = sticker.frame
                 if !isPair {
                     try context.writeHEIFRepresentation(of: cutout, to: library.appendingPathComponent("stickers/\(name).heic"),
@@ -81,13 +86,13 @@ struct People {
                 // Without the white edge, which would count as part of the person.
                 let shape = cutout.transformed(by: CGAffineTransform(translationX: frame.minX, y: source.height - frame.maxY))
                     .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: max(frame.width, frame.height) * 0.016])
-                let gray = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18)).cropped(to: photo.extent)
+                let gray = CIImage(color: CIColor(red: Body3D.blank, green: Body3D.blank, blue: Body3D.blank)).cropped(to: photo.extent)
                 let single = photo.applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: gray, kCIInputMaskImageKey: shape])
                     .cropped(to: photo.extent)
                 try context.writeJPEGRepresentation(of: single, to: alone.appendingPathComponent("\(name).jpg"), colorSpace: space, options: [quality: 0.85])
                 kept.append(Person(id: index == 0 && !isPair ? entry.id : id(for: name), name: name,
                                    frame: [frame.minX / source.width, frame.minY / source.height, frame.width / source.width,
-                                           frame.height / source.height, frame.height], body: body.libraryValues))
+                                           frame.height / source.height, frame.height], body: settled[index].libraryValues))
             }
             photos[entry.pinID] = kept
             print("\(entry.pinID): \(kept.count) people")

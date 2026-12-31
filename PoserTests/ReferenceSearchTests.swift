@@ -34,12 +34,12 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertTrue(night.prefix(3).allSatisfy { $0.setting == "street" || $0.setting == "wall" || $0.setting == "waterfront" })
 
         let graffiti = ReferenceSearch.poses(matching: "graffiti")
-        XCTAssertTrue(graffiti.prefix(3).contains { $0.assetName == "own-4484" })
+        XCTAssertTrue(graffiti.prefix(3).contains { $0.assetName == "dupe-651901f1-18fa-4c48-94ff-673fbd1e82dc" })
 
         if NLEmbedding.wordEmbedding(for: .english) != nil {
             let latte = ReferenceSearch.poses(matching: "holding a latte")
             XCTAssertFalse(latte.isEmpty)
-            XCTAssertTrue(latte.prefix(3).allSatisfy { $0.setting == "cafe" })
+            XCTAssertTrue(latte.prefix(3).allSatisfy { $0.setting == "cafe" }, latte.prefix(3).map(\.assetName).joined(separator: ", "))
 
             let sea = ReferenceSearch.poses(matching: "by the sea")
             XCTAssertFalse(sea.isEmpty)
@@ -113,6 +113,44 @@ final class ReferenceSearchTests: XCTestCase {
 
     private func person(_ id: Int, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> ImportInspection.Person {
         ImportInspection.Person(id: id, box: CGRect(x: x, y: y, width: width, height: height), topHalf: false)
+    }
+
+    /// A noisy photo on a flat app screen with a line of text above and below it.
+    private func screen(_ size: CGSize = CGSize(width: 390, height: 844), photo: CGRect, corner: CGFloat = 0, dark: Bool = false) throws -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        return UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            (dark ? UIColor.black : .white).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            for y in [photo.minY - 40, photo.maxY + 20] {
+                ("friend caption" as NSString).draw(at: CGPoint(x: 16, y: y), withAttributes: [.foregroundColor: UIColor.gray])
+            }
+            UIBezierPath(roundedRect: photo, cornerRadius: corner).addClip()
+            for x in stride(from: photo.minX, to: photo.maxX, by: 10) {
+                for y in stride(from: photo.minY, to: photo.maxY, by: 10) {
+                    UIColor(hue: (x * 7 + y * 3).truncatingRemainder(dividingBy: 100) / 100, saturation: 0.5, brightness: 0.6, alpha: 1).setFill()
+                    context.fill(CGRect(x: x, y: y, width: 10, height: 10))
+                }
+            }
+        }
+    }
+
+    func testScreenshotIsCroppedToItsPhoto() throws {
+        let post = CGRect(x: 0, y: 150, width: 390, height: 480), pin = CGRect(x: 8, y: 110, width: 374, height: 500)
+        for (photo, corner, dark) in [(post, 0, false), (post, 0, true), (pin, 24, false), (pin, 24, true)] as [(CGRect, CGFloat, Bool)] {
+            let found = try XCTUnwrap(Screenshot.photo(in: screen(photo: photo, corner: corner, dark: dark)))
+            XCTAssertEqual(CGFloat(found.width), photo.width * 3, accuracy: 66)
+            XCTAssertEqual(CGFloat(found.height), photo.height * 3, accuracy: 66)
+            XCTAssertLessThanOrEqual(CGFloat(found.height), photo.height * 3)
+        }
+    }
+
+    func testOtherPhotosAreNotCropped() throws {
+        let whole = CGRect(x: 0, y: 0, width: 390, height: 844)
+        XCTAssertNil(try Screenshot.photo(in: screen(photo: whole)), "Already fills the screen")
+        let framed = try screen(CGSize(width: 390, height: 520), photo: CGRect(x: 0, y: 60, width: 390, height: 400))
+        XCTAssertNil(Screenshot.photo(in: framed), "Not the shape of a phone screen")
+        XCTAssertNil(Screenshot.photo(in: Data()))
     }
 
     func testImportIgnoresSomeoneFoundTwice() {

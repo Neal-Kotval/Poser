@@ -39,7 +39,7 @@ struct AccountFlow<Art: View>: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             switch step {
             case .methods: methods
             case .email:

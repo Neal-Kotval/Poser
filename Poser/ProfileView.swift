@@ -335,14 +335,15 @@ struct ShotPicture: View {
     }
 }
 
-private struct CoverPhoto: View {
+struct CoverPhoto: View {
     let thumbnail: UIImage
     let url: URL
     var top: CGFloat = 0.5
+    var place: CGRect?
     @State private var sharp: UIImage?
 
     var body: some View {
-        CroppedShot(image: sharp ?? thumbnail, top: top)
+        CroppedShot(image: sharp ?? thumbnail, top: top, place: place)
             .allowsHitTesting(false)
             .task(id: url) {
                 guard sharp == nil else { return }
@@ -358,7 +359,6 @@ private struct CoverPhoto: View {
 
 struct ShotReviewView: View {
     let shotID: UUID
-    let fromCamera: Bool
     let onShoot: (PoseChoice) -> Void
     /// The Shots cover this photo belongs to, so closing shrinks back into the right one.
     let onShow: (UUID) -> Void
@@ -366,7 +366,6 @@ struct ShotReviewView: View {
 
     @EnvironmentObject private var store: ShootStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var appearance
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var original: ShotOuting?
     @State private var active: UUID?
@@ -384,8 +383,8 @@ struct ShotReviewView: View {
     @State private var lift: Lift?
     /// Who gets peeled out of a duo shot, until it is pulled off and saved.
     @State private var side: Int?
-    @State private var middle: CGFloat = 0
-    @State private var splitFailed = false
+    /// Between the two in a duo shot. Nil when they are too close to peel one alone.
+    @State private var gap: Sticker?
     @State private var plain = false
     @State private var tiles: [UUID: CGRect] = [:]
     @State private var dragged: Set<UUID> = []
@@ -393,7 +392,8 @@ struct ShotReviewView: View {
     @State private var frames = ScreenFrames()
     @State private var flight: TakeFlight?
     /// Everything under the photo. Only grows, so the photo holds still while the line under it changes.
-    @State private var footer: CGFloat = 264
+    /// Starts over at a new width: zooming in from a small tile squeezes everything tall for a moment.
+    @State private var footer = CGSize(width: 0, height: 264)
 
     private enum ReviewSurface { case take, grid }
 
@@ -409,10 +409,9 @@ struct ShotReviewView: View {
     /// Photos stay plain until someone asks to peel one.
     private enum Lift { case preparing, ready, failed }
 
-    init(shotID: UUID, fromCamera: Bool, onShoot: @escaping (PoseChoice) -> Void,
+    init(shotID: UUID, onShoot: @escaping (PoseChoice) -> Void,
          onShow: @escaping (UUID) -> Void = { _ in }, onClose: @escaping () -> Void) {
         self.shotID = shotID
-        self.fromCamera = fromCamera
         self.onShoot = onShoot
         self.onShow = onShow
         self.onClose = onClose
@@ -454,15 +453,21 @@ struct ShotReviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.poserPage.ignoresSafeArea())
         .foregroundStyle(Color.poserInk)
-        .environment(\.colorScheme, fromCamera ? .dark : appearance)
         .onAppear(perform: start)
         .onChange(of: currentPose?.best.id) { _, cover in if let cover { onShow(cover) } }
         .onChange(of: active) { lift = nil }
-        .onChange(of: lift == nil) { _, isOff in if isOff { splitFailed = false } else { side = currentShot?.peeled } }
+        .onChange(of: lift == nil) { _, isOff in if isOff { gap = nil } else { side = currentShot?.peeled } }
+        .task(id: lift == .ready && gap == nil ? currentShot?.id : nil) {
+            guard lift == .ready, let shot = currentShot, shot.isDuo else { return }
+            let found = await StickerRenderer.gap(at: store.photoURL(for: shot))
+            guard !Task.isCancelled else { return }
+            if found == nil, side != nil { peel(nil) }
+            withAnimation(.poserFade) { gap = found }
+        }
         .onDisappear { if !deleted.isEmpty { store.finishDeletion() } }
         // Logging in from here can put this day's shots away.
         .sheet(item: $sharedTake, onDismiss: { if currentOuting == nil { onClose() } }) { take in
-            ShotSharePreview(photo: take.photo, url: take.url, exportURL: take.exportURL, pose: take.pose, reference: take.shot.referenceID, isDuo: take.shot.isDuo)
+            ShotSharePreview(photo: take.photo, url: take.url, exportURL: take.exportURL, pose: take.pose, reference: take.shot.referenceID, pair: take.shot.pair)
         }
         .fullScreenCover(isPresented: $showingReference) {
             if let shot = currentShot, let image = store.reference(for: shot) { PoseReferenceView(image: image) }
@@ -522,14 +527,19 @@ struct ShotReviewView: View {
                             .id(title)
                             .transition(reduceMotion || shot.isBest != true || lift != nil ? .opacity : .asymmetric(insertion: .scale(scale: 1.25).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.08))))
                             .accessibilityHidden(title == " ")
-                        if shot.isDuo, lift == .ready {
-                            Text(splitFailed ? "Couldn’t cut out just one of them." : side == nil ? "Tap one of them to peel just them." : "Tap the photo to peel both.")
+                        // Keeps its line on a day with duo shots, so the photo holds still when it shows.
+                        if dayShots.contains(where: \.isDuo) {
+                            let hint = !shot.isDuo || lift != .ready || gap == nil ? " "
+                                : side == nil ? "Tap one of them to peel just them." : "Tap the photo to peel both."
+                            Text(hint)
                                 .font(.poser(17)).foregroundStyle(Color.poserSecondary)
                                 .multilineTextAlignment(.center)
                                 .padding(.top, -6)
+                                .id(hint)
                                 .transition(.opacity)
+                                .accessibilityHidden(hint == " ")
                                 .accessibilityActions {
-                                    if side == nil, !splitFailed {
+                                    if side == nil {
                                         Button("Peel the one on the left") { peel(0) }
                                         Button("Peel the one on the right") { peel(1) }
                                     } else if side != nil {
@@ -559,7 +569,10 @@ struct ShotReviewView: View {
                     }
                     .padding(.top, 18)
                     .padding(.bottom, 34)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footer = max(footer, $0.rounded(.down)) }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        let height = size.height.rounded(.down)
+                        footer = CGSize(width: size.width, height: size.width == footer.width ? max(footer.height, height) : height)
+                    }
                     .animation(reduceMotion ? .poserFade : .poserRise, value: shot.id)
                 }
             }
@@ -576,18 +589,21 @@ struct ShotReviewView: View {
                                pose: store.reference(for: shot))
     }
 
-    private func photoHeight(_ screen: CGFloat) -> CGFloat { max(245, screen - footer) }
+    private func photoHeight(_ screen: CGFloat) -> CGFloat { max(245, screen - footer.height) }
 
     private func takePhoto(_ shot: CompletedShot, pose: ShotPose, top: CGFloat, screen: CGSize) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 10) {
                 ForEach(dayShots) { take in
-                    TakePage(shot: take, url: store.stickerURL(for: aimed(take)), isSticker: lift == .ready && take.id == shot.id) { middle = $0 }
+                    TakePage(shot: take, url: store.stickerURL(for: aimed(take)), isSticker: lift == .ready && take.id == shot.id)
                         .containerRelativeFrame([.horizontal, .vertical])
                         .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
                         .contentShape(Rectangle())
                         .onTapGesture { tap in
-                            if take.isDuo, lift == .ready, !splitFailed { peel(side == nil ? (tap.x < middle ? 0 : 1) : nil) }
+                            if let gap, take.id == shot.id, lift == .ready {
+                                let middle = gap.place(in: CGRect(x: 0, y: 0, width: screen.width, height: photoHeight(screen.height))).midX
+                                peel(side == nil ? (tap.x < middle ? 0 : 1) : nil)
+                            }
                             else { withAnimation(.poserFade) { plain.toggle() } }
                         }
                         .onLongPressGesture { if lift == nil { toggleLift() } }
@@ -599,6 +615,8 @@ struct ShotReviewView: View {
         .scrollPosition(id: Binding(get: { active }, set: { if let id = $0 { active = id } }))
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        // A new width leaves it scrolled to where another photo is now, so it starts over at the right one.
+        .id(screen.width)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             guard !frame.isEmpty else { return }
             if flight != nil, flight?.to == nil { flight?.to = frame }
@@ -610,7 +628,7 @@ struct ShotReviewView: View {
             if lift != nil, lift != .failed, !paging, flight == nil, pulled == nil {
                 PeelCorner(shot: aimed(shot), url: store.stickerURL(for: aimed(shot)), size: screen, photoHeight: photoHeight(screen.height), top: top) { ready in
                     if !ready, side != nil {
-                        splitFailed = true
+                        gap = nil
                         side = nil
                     } else {
                         withAnimation(.poserFade) { lift = ready ? .ready : .failed }
@@ -625,7 +643,7 @@ struct ShotReviewView: View {
         }
         .overlay(alignment: .top) {
             HStack(alignment: .top, spacing: 10) {
-                ReviewCircle(fromCamera ? "Close review" : "Back to Shots", symbol: fromCamera ? "close" : "back", overPhoto: true) { back() }
+                ReviewCircle("Back", symbol: "back", overPhoto: true) { back() }
                 ReviewCircle("All takes", symbol: "poses", overPhoto: true) {
                     lift = nil
                     show(.grid)
@@ -690,6 +708,7 @@ struct ShotReviewView: View {
             }
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .scrollClipDisabled()
             .onChange(of: id, initial: true) {
                 if reduceMotion { reader.scrollTo(id, anchor: .center) }
@@ -737,9 +756,6 @@ struct ShotReviewView: View {
                     if includesBest {
                         Text("Includes your best take").font(.poser(15)).foregroundStyle(Color.poserDelete)
                     }
-                }
-                if !selecting, fromCamera, let shot = currentShot ?? original?.shots.first(where: { $0.id == shotID }) {
-                    FilledAction("Keep shooting") { shootAgain(shot) }
                 }
             }
             .padding(.horizontal, 20)
@@ -821,7 +837,7 @@ struct ShotReviewView: View {
     private func reviewHeader(_ title: String, trailing: String, trailingEnabled: Bool = true,
                               action: @escaping () -> Void) -> some View {
         HStack(spacing: 14) {
-            ReviewCircle(fromCamera ? "Back to camera" : "Back to Shots", symbol: "back", action: back)
+            ReviewCircle("Back", symbol: "back", action: back)
             Text(title).font(.poser(28, .bold)).tracking(-0.55)
                 .lineLimit(1).minimumScaleFactor(0.4)
                 .accessibilityAddTraits(.isHeader)
@@ -981,8 +997,6 @@ private struct TakePage: View {
     let shot: CompletedShot
     let url: URL
     let isSticker: Bool
-    /// Between the two people in a duo shot.
-    let onMiddle: (CGFloat) -> Void
     @EnvironmentObject private var store: ShootStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sticker: Sticker?
@@ -999,7 +1013,6 @@ private struct TakePage: View {
                         .frame(width: place.width, height: place.height)
                         .position(x: place.midX, y: place.midY)
                         .transition(reduceMotion ? .opacity : .scale(scale: 1.02).combined(with: .opacity))
-                        .onAppear { onMiddle(place.midX) }
                 }
             }
         }
@@ -1048,15 +1061,17 @@ private struct CroppedShot: View {
     let image: UIImage
     /// How much of the hidden height is above the frame.
     var top: CGFloat = 0.5
+    /// Where the whole photo goes. It fills the frame when nil.
+    var place: CGRect?
 
     var body: some View {
         GeometryReader { geometry in
             let room = geometry.size
             let scale = max(room.width / image.size.width, room.height / image.size.height)
-            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let size = place?.size ?? CGSize(width: image.size.width * scale, height: image.size.height * scale)
             Image(uiImage: image).resizable().interpolation(.high)
                 .frame(width: size.width, height: size.height)
-                .offset(x: (room.width - size.width) / 2, y: (room.height - size.height) * top)
+                .offset(x: place?.minX ?? (room.width - size.width) / 2, y: place?.minY ?? (room.height - size.height) * top)
                 .frame(width: room.width, height: room.height, alignment: .topLeading)
                 .clipped()
         }
@@ -1504,10 +1519,11 @@ private struct StickerSheetPreview: View {
 }
 
 enum DeletionSummary {
-    static func text(shots: Int, saved: Int, pending: Int, signedIn: Bool = false, othersHidden: Bool = false) -> String {
+    static func text(shots: Int, saved: Int, boards: Int = 0, pending: Int, signedIn: Bool = false, othersHidden: Bool = false) -> String {
         var parts: [String] = []
         if shots > 0 { parts.append(shots == 1 ? "1 shot" : "\(shots) shots") }
         if saved > 0 { parts.append(saved == 1 ? "1 saved pose" : "\(saved) saved poses") }
+        if boards > 0 { parts.append(boards == 1 ? "1 board" : "\(boards) boards") }
         if pending > 0 { parts.append(pending == 1 ? "1 photo that needs a look" : "\(pending) photos that need a look") }
         parts.append(signedIn ? "your picture and stickers" : "your name, picture and stickers")
         let account = signedIn ? " You’ll still have your account." : othersHidden ? " Photos in an account that’s logged out stay too." : ""
@@ -1531,6 +1547,11 @@ private struct PoserSettings: View {
     @State private var joining = false
     @State private var leaving = false
     @State private var problem: String?
+
+    private static let licenses = [("BodyPose-LICENSE", ""), ("Libraries-LICENSE", ""), ("OFL", "Fonts")]
+        .compactMap { name, folder in Bundle.main.url(forResource: name, withExtension: "txt", subdirectory: folder) }
+        .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+        .joined(separator: "\n\n\n")
 
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
     private var storage: String { ByteCountFormatter.string(fromByteCount: store.storageSize(), countStyle: .file) }
@@ -1602,6 +1623,7 @@ private struct PoserSettings: View {
                     SettingsText(title: "Privacy policy",
                                  text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. Making one doesn’t upload your photos. Each account has its own shots, saved poses, stickers and profile on this phone, hidden while it’s logged out. Delete everything only removes what you can see, so log in to an account first to remove its photos. You can delete your account in Settings, and its photos stay on this phone." : "")\(sharing.on ? " Photos you add to Poses are stored there too, without where they were taken, and shown to everyone once they have been checked, first by software running on GitHub, which doesn’t keep them, and then by a person. Before you share, Apple asks if we can know whether you’re 18 or older. We don’t get your birthday or store the answer. You can remove them any time, and deleting your account removes them all. If you report a photo, we keep what you write so we can handle it." : "")")
                 } label: { SettingsLink("Privacy policy") }
+                NavigationLink { SettingsText(title: "Licenses", text: Self.licenses) } label: { SettingsLink("Licenses") }
 
                 VStack(spacing: 2) {
                     SleepyPigeon(height: 84)
@@ -1627,7 +1649,7 @@ private struct PoserSettings: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive, action: clear)
         } message: {
-            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, pending: inspiration.pending.count, signedIn: accounts.account != nil, othersHidden: accounts.hidden != .nothing))
+            Text(DeletionSummary.text(shots: store.shots.count, saved: inspiration.items.count + likes.likedIDs.count, boards: likes.boards.count, pending: inspiration.pending.count, signedIn: accounts.account != nil, othersHidden: accounts.hidden != .nothing))
         }
         .alert("Some data couldn’t be deleted", isPresented: $failed) {
             Button("OK", role: .cancel) {}

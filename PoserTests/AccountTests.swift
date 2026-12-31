@@ -155,6 +155,10 @@ final class BelongingsTests: XCTestCase {
         let mine = launch()
         let shot = try fill(mine)
         mine.bookmarks.setSaved("ref-1", true)
+        let italy = PoseBoard(name: "Italy")
+        mine.bookmarks.setBoards([italy])
+        mine.bookmarks.add(["ref-1", "ref-1"], to: italy.id)
+        mine.bookmarks.add(["ref-1"], to: italy.id)
         mine.profile.updateDisplayName("Sam")
         defaults.set(try JSONEncoder().encode(["sitting"]), forKey: "poser.recentSearches")
 
@@ -162,6 +166,7 @@ final class BelongingsTests: XCTestCase {
         XCTAssertEqual(mine.shoots.shots, [shot], "a new account keeps what was on the phone")
         XCTAssertEqual(mine.profile.profile.displayName, "Sam")
         XCTAssertNotNil(mine.shoots.photo(for: shot))
+        XCTAssertEqual(mine.bookmarks.boards.map(\.name), ["Italy"], "boards move with the poses on them")
         XCTAssertNil(mine.accounts.unclaimed)
 
         XCTAssertEqual(mine.accounts.hidden, .nothing)
@@ -171,6 +176,7 @@ final class BelongingsTests: XCTestCase {
             XCTAssertTrue(hidden.shoots.shots.isEmpty)
             XCTAssertTrue(hidden.inspiration.items.isEmpty)
             XCTAssertTrue(hidden.bookmarks.likedIDs.isEmpty)
+            XCTAssertTrue(hidden.bookmarks.boards.isEmpty)
             XCTAssertEqual(hidden.profile.profile, .default)
             XCTAssertNil(defaults.data(forKey: "poser.recentSearches"))
         }
@@ -182,6 +188,7 @@ final class BelongingsTests: XCTestCase {
             XCTAssertNotNil(back.shoots.photo(for: shot))
             XCTAssertEqual(back.inspiration.items.count, 1)
             XCTAssertEqual(back.bookmarks.likedIDs, ["ref-1"])
+            XCTAssertEqual(back.bookmarks.boards.map(\.poses), [["ref-1"]])
             XCTAssertEqual(back.profile.profile.displayName, "Sam")
             XCTAssertEqual(defaults.data(forKey: "poser.recentSearches"), try JSONEncoder().encode(["sitting"]))
         }
@@ -194,8 +201,10 @@ final class BelongingsTests: XCTestCase {
         try mine.shoots.pickBest(first)
         try mine.shoots.arrange([first.id: StickerPlacement(x: 1, y: 1, width: 90, height: 90, angle: 0, order: 4)])
         mine.profile.updateDisplayName("Sam")
+        mine.bookmarks.setBoards([PoseBoard(name: "Italy")])
         try await mine.accounts.signOut()
 
+        mine.bookmarks.setBoards([PoseBoard(name: "Beach")])
         let other = try fill(mine, pose: pose, at: noon.addingTimeInterval(60))
         try mine.shoots.pickBest(other)
         try mine.shoots.arrange([other.id: StickerPlacement(x: 2, y: 2, width: 90, height: 90, angle: 0)])
@@ -206,6 +215,7 @@ final class BelongingsTests: XCTestCase {
 
         try mine.accounts.claim()
         XCTAssertNil(mine.accounts.unclaimed)
+        XCTAssertEqual(mine.bookmarks.boards.map(\.name), ["Italy", "Beach"])
         XCTAssertEqual(mine.shoots.shots.map(\.id), [other.id, first.id])
         XCTAssertEqual(mine.shoots.placed.map(\.id), [first.id, other.id], "added stickers go on top")
         XCTAssertEqual(mine.shoots.shots.filter { $0.isBest == true }.map(\.id), [first.id])

@@ -8,6 +8,15 @@ final class PeelTests: XCTestCase {
              home: CGRect(x: 50, y: 50, width: 250, height: 500), photo: CGRect(x: 0, y: 0, width: 400, height: 600))
     }
 
+    func testOnlyPeopleWithAClearGapCanBePeeledAlone() {
+        func person(_ x: CGFloat, _ width: CGFloat) -> Sticker {
+            Sticker(image: UIImage(), frame: CGRect(x: x, y: 100, width: width, height: 800), source: CGSize(width: 1000, height: 1400))
+        }
+        XCTAssertEqual(person(200, 200).gap(to: person(450, 200))?.frame.midX, 425)
+        XCTAssertNil(person(200, 200).gap(to: person(405, 200)), "side by side, touching")
+        XCTAssertNil(person(200, 300).gap(to: person(350, 300)), "hugging")
+    }
+
     private func run(_ peel: inout Peel, _ seconds: Float) {
         for _ in 0..<Int(seconds * 240) { peel.step(1 / 240) }
     }

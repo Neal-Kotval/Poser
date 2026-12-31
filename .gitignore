@@ -4,6 +4,9 @@ build/
 xcuserdata/
 .DS_Store
 .reference-work/
+/Poser/PinterestLibrary/*
+!/Poser/PinterestLibrary/.gitkeep
+/Poser/Assets.xcassets/InspirationPortrait.imageset/
 .playwright-mcp/
 .venv/
 __pycache__/

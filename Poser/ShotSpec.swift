@@ -27,6 +27,24 @@ enum CameraHeightBucket: String, CaseIterable {
     }
 }
 
+/// How the camera was held for a photo, which shows in its lines and horizon.
+struct PhotoTilt: Codable, Equatable {
+    /// Positive when the camera points up.
+    let pitchDegrees: Double
+    /// How far the lens sees, in photo heights.
+    let focalHeights: Double
+
+    /// Worked out ahead of time by Tools/ReferenceLibrary/tilts.py. Photos it wasn't sure about are left out.
+    static let bundled: [String: PhotoTilt] = {
+        guard let url = Bundle.main.url(forResource: "tilts", withExtension: "json", subdirectory: "PinterestLibrary"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: PhotoTilt].self, from: data)) ?? [:]
+    }()
+
+    /// How many degrees the camera is above someone at this height in the picture.
+    func degreesAbove(_ y: CGFloat) -> Double { -pitchDegrees - atan((0.5 - Double(y)) / focalHeights) * 180 / .pi }
+}
+
 /// Where the reference photo was taken from. Camera height and angles are relative to the
 /// subject's body; distance is absolute for a subject of `subjectHeightMeters`.
 struct ShotSpec: Codable, Equatable {
@@ -66,6 +84,7 @@ struct ShotSpec: Codable, Equatable {
     var seenJoints: Set<PoseJoint>? = nil
     /// See `HandReader.hands`.
     var hands: [PoseJoint: CGPoint]? = nil
+    var tilt: PhotoTilt? = nil
 
     init(source: Source, cameraHeightRatio: Double? = nil, distanceMeters: Double? = nil,
          distanceIsApproximate: Bool = true, pitchDegrees: Double? = nil, subjectYawDegrees: Double? = nil,

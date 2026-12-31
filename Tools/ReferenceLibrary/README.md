@@ -1,5 +1,7 @@
 # Building the offline reference library
 
+**Start with [the photo guide](../../docs/photo-guide.md).** It says what a complete library needs, where photos can come from and what permission they need. The app's photos are added with the scripts from [Our own photos](#our-own-photos) down. The web search and Pinterest steps before that are an older workflow, and its 1,000-photo quota is no longer the goal.
+
 This development tool searches the web, downloads permitted candidates, prepares review files, and exports an approved-image staging catalog. The tracked discovery collection contains **1,000 solo-targeted Pin candidates**, all awaiting image/content/rights review. The app no longer bundles any of them (see the [collection notes](../../ReferenceCollection/pinterest/README.md)). Exporting a catalog here does not change what the app bundles.
 
 ## Pinterest-assisted discovery
@@ -113,7 +115,7 @@ Before release, evaluate 50 held-out surroundings photos: at least 80% should pr
 
 ## Our own photos
 
-`add_photos.swift` adds photos we took straight to `Poser/PinterestLibrary` with their sticker, 3D body, preview, labels and catalog entry. It takes a second or so for each. Their names start with `own-` and they come first in their place. Setup steps are at the top of the script. Only add photos everyone in them said yes to, because this repository is public.
+`add_photos.swift` adds photos we took straight to `Poser/PinterestLibrary` with their sticker, 3D body, preview, labels and catalog entry. It takes a second or so for each. Their names start with `own-` and they come first in their place. Setup steps are at the top of the script. Git ignores this folder, but Xcode bundles it. Import only photos cleared for app distribution.
 
 ## Scene labels
 
@@ -127,9 +129,13 @@ swift Tools/ReferenceLibrary/scene_labels.swift Poser/PinterestLibrary
 
 The figure in the camera is drawn from `Poser/PinterestLibrary/bodies.json`, made ahead of time by `bodies.py`. Rerun it whenever photos in `Poser/PinterestLibrary` change, after `stickers.swift`, since it uses the cutouts to know who the subject is. Photos people import are read on the phone by the same model, converted by `large_body_model.py`. It's too big for git, so see `Poser/BodyModels/README.md` for adding it. Without it, or when the phone is short on memory, the app uses the smaller `Poser/BodyPose.mlpackage`, made by `body_model.py`. Setup steps are at the top of each script.
 
+## Camera tilt
+
+`tilts.py` works out how the camera was held for each photo and saves it in `tilts.json`, so the live coach knows how high the phone should be. Rerun it whenever photos in `Poser/PinterestLibrary` change. It takes about two minutes, and setup steps are at the top of the script. Without the file, the coach goes by the bodies alone.
+
 ## Photos with more than one person
 
-The app asks who to copy when a photo has more than one person. `people.swift` finds those library photos and gives each person their own cutout and pose in `people.json`. Run it last, after `stickers.swift` and `bodies.py`: once to list the photos, then again with the names that really have two people, because it sometimes sees one person twice. Every name has to be passed each time. Setup steps are at the top of the script.
+The app asks who to copy when a photo has more than one person. `people.swift` finds those library photos and gives each person their own cutout and pose in `people.json`. Run it last, after `stickers.swift` and `bodies.py`: once to list the photos, then again with the names that really have two people, because it sometimes sees one person twice. Every name has to be passed each time. It stops when `Poser/BodyModels` isn't next to it, since the small model gets people who touch wrong. Setup steps are at the top of the script.
 
 ## Photo details
 

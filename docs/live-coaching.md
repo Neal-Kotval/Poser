@@ -194,6 +194,7 @@ A pose can match while part of it is missing, so "take the shot" also checks wha
 - **Hands without a named place.** A hand that isn't by the face, a hip or a knee has 0.4 torso lengths of room. In one shoot a bottle at face height, 0.6 too high, passed because only the arm's angle was checked.
 - **Something in the hand.** When the photo has a cup in a hand, Apple's on-device model looks at a close crop of that hand as soon as it shows (`PhotoDetails.handIsEmpty`). A match waits up to 5 seconds for the first answer. While the hand is empty the tip is "hold a cup in their right hand", and it looks again every 2 seconds. On retakes it was right about 39 of 40 held objects, and it called 2 of 40 empty hands full. Anything in the hand counts. It replaced a look at the whole photo, which took about 3 seconds on the phone, had to agree with a second one, and missed a real bottle in half of the frames.
 - **Looking away.** If the photo has a big head turned to a side and no face Vision can find, a face within 25° of the camera is not a match. On retakes of 40 such photos this was wrong twice.
+- **What the figure leaves out.** The model always makes up a whole body, so the figure ends each limb where the photo stops showing it (`Body3D.limbShown`): legs at the person's outline, arms at the photo's edge. An arm goes entirely when Vision misses its elbow, wrist and hand but not the other arm's, and it is behind their body or over the background (`withoutHiddenArm`). Vision alone also misses arms in plain view. `limbShown` changes only the drawing, not the coaching, and a limb to fix is always drawn whole.
 - **Hidden hands.** A hand counts as hidden when there is no hand, no wrist, and nothing in a closer look. That was wrong for 2% of 303 hands in plain view and caught 77% of 258 covered ones. The tip is "show their right hand", or "hold a cup in their right hand" when the photo has one there.
 - **A knee below the frame.** If the photo shows it, it can't be where the photo has it, so it is compared anyway.
 - **Limbs the live model can't read.** In 31 of 400 photos it reads a visible arm or leg over 60° wrong, and would read the right pose just as wrong. The coach can't check those, so once the rest matches it asks "Ask them to match their right leg to the photo" for 6 seconds. The shutter doesn't wait for it.
@@ -393,6 +394,38 @@ It looked like it: 40% of photos of "the same pose" got a tip. But that counted 
 
 In the same recordings someone was sitting with their legs out of the picture. The small model alone said "sit down" for 49 seconds, with the big one it was about 1 second.
 
+## Camera height from the photo itself
+
+Added December 31, 2026. The bodies alone can't tell a higher camera from someone leaning. GeoCalib reads from a photo's lines and horizon how the camera was tilted, and the live side comes from the motion sensor, so the two heights are compared directly (`FramingCoach.cameraRise`). `Tools/ReferenceLibrary/tilts.py` runs it on a Mac and saves `tilts.json`, so nothing is added to the app but 29 KB. 19 of 337 library photos were too uncertain and use the old way, and so do all imports.
+
+Checked on 29 iPhone photos that recorded the phone's real tilt: 1.0° off (median), 3.5° in the worst tenth. Every pair of them, one as the photo and one as the live view:
+
+| | Bodies only | With the photo's tilt |
+| --- | --- | --- |
+| Error in height, median and worst tenth | 6°, 19° | 2°, 7° |
+| Wrong height (over 18°, 194 pairs) gets the right tip | 39% | 97% |
+| Right height (within 10°, 494 pairs) gets a tip | 2% | 0% |
+
+These were all taken within 15° of level, and the pairs reuse the same 29 photos. In 375 simulated shoots, photos taken from over 15° too high or low went from 10% to 2%.
+
+Imports need GeoCalib on the phone: about 29 million weights, and its solver has to be rewritten in Swift. It could come with the big model's download.
+
+## Limbs they were asked to move, and showing the photo
+
+Added December 31, 2026. In simulated shoots where someone only hears the tips, most failures were the coach giving up on an arm or leg.
+
+- **The held pose follows the limb the tip is about** (`HeldBody.asked`), once it clearly moves and until the next look. Between looks of the big model on real shoots, a limb that moved was 13° off instead of 41° (68 cases). One that stayed was 6° off instead of 2° (1,316 cases), so no other limb is followed. Only for someone alone.
+- **Each direction gets its own 8 seconds.** "Raise" used to use up the time for "forward" too. In 144 of 186 failed shoots another direction would still have helped.
+- **"Show them the photo"** replaces "Use the photo as your guide" when the coach gave up on something about the pose. Tapping it opens the photo full screen, to turn the phone around. Closing the photo gives every tip another go. In a mirror it says "Look at the photo". When only the phone is stuck, such as against a wall, the old line stays, because the photo can't help there.
+
+375 simulated shoots where people only hear the tips:
+
+| | Before | Now, nobody looks at the photo | They look and copy it well | They copy it roughly |
+| --- | --- | --- | --- | --- |
+| Reaches "take the shot" | 43% | 53% | 75% | 59% |
+
+How well people copy a photo they see for a few seconds is a guess, so the last two columns only show the range. The tip comes up in 43% of these shoots, after 29 s in the middle case, and in 3% of shoots where people see the figure. Those reach "take the shot" 98% of the time, 95% before.
+
 ## Checking a match
 
 The baseline here includes the uncommitted turn tracking and the stricter definition of the same pose in the pair test.
@@ -422,6 +455,8 @@ The wait costs time at the start and adds an extra message. Check that tradeoff 
 
 ## Not tested yet
 
+- "Show them the photo": how well people copy it, and whether 29 seconds is too long to wait for it.
+- The photo's tilt on a phone, and for photos taken at more than 15° up or down.
 - Tips that ask for two things: whether people do both, and whether two lines are quick enough to read.
 - The big model only when needed, on a phone for longer than a minute: how warm it gets. One short shoot stayed cool, and turning stopped in time.
 - Hand placement and hidden hands on a phone, only on frames from a screen recording.
@@ -450,6 +485,7 @@ What comes first is under [Pick up here](#pick-up-here).
 
 ## Tried and dropped
 
+- **Saying tips out loud**, with "A little more" and "Stop there" during a move. Simulated shoots went from 53% to 54%. The button was also for the person posing, on a screen only the photographer sees.
 - **Apple's 3D body pose, live.** Its limb directions were typically 27° to 50° off, against about 9° for InstantHMR. Its phone height and tilt readings also changed between near-identical shots by more than the limits they were checked against.
 - **Mixing Vision's joints into InstantHMR's.** No gain.
 - **Flipping the photo and averaging, or extra crops, for InstantHMR.** No gain.
@@ -460,3 +496,13 @@ What comes first is under [Pick up here](#pick-up-here).
 - **Skipping tips that seem to be fixing themselves.** Looking a full second ahead let a wrong pose match for 10 frames.
 - **The big model every second, or on a timer.** See [the big model on the live camera](#the-big-model-on-the-live-camera).
 - **Apple's image classifier for a held cup.** It scored a hand holding a green bottle like an empty one.
+
+## Compare
+
+Tapping the photos in the camera puts the pose photo next to the takes (`CompareView`). `TakeVerdict` gives a finished photo to the same `PersonCoach` the camera uses, with the same limits, so the two never disagree. It names the most urgent thing that is off, talks to the person posing, and draws only that arm or leg on their own body with their own proportions.
+
+- It sits on top of the camera instead of in a cover, so the photo can grow out of the pile and go back into it. The arm starts where theirs is and swings to where it should be, once per take. With Reduce Motion, everything only fades.
+- Framing is left out: it is up to whoever holds the phone, and a leg below the edge of a take says nothing about the pose.
+- "This one matches" needs every arm and leg the photo shows to be readable in the take. Otherwise it only asks which one they like. The small model also needs Vision to agree, because it gets a lot of room.
+- Takes are read once (`PoseReadings.take`) and scoring uses the same reading, so opening compare rarely waits.
+- On the library: 100% "matches" for a pose against itself, 97 to 99% when read again up to 2 cm and 5 degrees off, 0% against other poses. Made-up noise, not real retakes. `take-verdict` in the private shoot scripts repeats it.

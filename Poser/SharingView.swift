@@ -1,6 +1,28 @@
 import DeclaredAgeRange
 import SwiftUI
 
+/// Comes up into place once, the way every new page's content does.
+private struct RisesIn: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content.rises(shown || reduceMotion).animation(.poserRise, value: shown).onAppear { shown = true }
+    }
+}
+
+/// A sticker popping up on a page that just opened. Its place is there from the start, so nothing moves around it.
+private struct PopsIn: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        let there = shown || reduceMotion
+        content.scaleEffect(there ? 1 : 0.5, anchor: .bottom).opacity(there ? 1 : 0)
+            .animation(.poserSlap.delay(0.12), value: shown).onAppear { shown = true }
+    }
+}
+
 /// A title next to a round button, with the main action at the bottom.
 private struct SharePage<Content: View, Footer: View>: View {
     let title: String
@@ -18,6 +40,7 @@ private struct SharePage<Content: View, Footer: View>: View {
                 .padding(.vertical, 12)
                 .frame(maxWidth: 540, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                .modifier(RisesIn())
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
@@ -53,13 +76,17 @@ private struct SmallText: View {
 private struct ConfirmRow: View {
     let title: String
     @Binding var on: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button { on.toggle() } label: {
+        Button { withAnimation(reduceMotion ? .poserFade : .poserSlap) { on.toggle() } } label: {
             HStack(spacing: 14) {
                 Text(title).font(.poser(17, .semibold)).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if on { PickedMark() } else { Circle().strokeBorder(Color.poserSecondary, lineWidth: 2).frame(width: 26, height: 26) }
+                ZStack {
+                    Circle().strokeBorder(Color.poserSecondary, lineWidth: 2).frame(width: 26, height: 26).opacity(on ? 0 : 1)
+                    if on { PickedMark().transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity)) }
+                }
             }
             .frame(minHeight: 60)
             .contentShape(Rectangle())
@@ -72,15 +99,62 @@ private struct ConfirmRow: View {
 
 private struct SharedThumbnail: View {
     let id: UUID
+    var duo: PairShape?
     @EnvironmentObject private var sharing: SharingStore
 
     var body: some View {
         Color.poserTile
-            .overlay { if let image = sharing.image(for: id) { Image(uiImage: image).resizable().scaledToFill() } }
-            .frame(width: 88, height: 112)
+            .overlay { if let image = sharing.image(for: id) { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) } }
+            .animation(.poserFade, value: sharing.image(for: id) != nil)
+            // A wide pair would lose a person on each side.
+            .frame(width: 88, height: duo == .wide ? 58 : 112)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .accessibilityHidden(true)
             .task { await sharing.load(id) }
+    }
+}
+
+/// Where sharing can't go on: what happened, and what they can still do.
+private struct SharingStop: View {
+    var pigeon: PigeonView.Clip?
+    let title: String
+    let text: String
+    var showsContact = false
+
+    var body: some View {
+        if let pigeon {
+            PigeonView(pigeon, height: 128).modifier(PopsIn())
+                .frame(maxWidth: .infinity).padding(.top, 40).padding(.bottom, 12)
+        }
+        Text(title).font(.poser(22, .semibold)).tracking(-0.4).padding(.top, 24).accessibilityAddTraits(.isHeader)
+        Text(text).font(.poser(17)).lineSpacing(3).foregroundStyle(Color.poserSecondary).padding(.top, 6)
+        if showsContact { ContactLink().padding(.top, 6) }
+    }
+}
+
+/// The address is part of the text, for phones without Mail set up.
+private struct ContactLink: View {
+    /// The pose it is about, so we can find it.
+    var pose: UUID?
+    @EnvironmentObject private var sharing: SharingStore
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if let contact = sharing.contact, let mail = URL(string: "mailto:\(contact)\(pose.map { "?subject=Shared%20pose%20\($0.uuidString)" } ?? "")") {
+            TextAction("Write to \(contact)") { openURL(mail) }
+        }
+    }
+}
+
+/// Pink stands behind blue, the way someone does in a photo we can't read.
+private struct HiddenPigeon: View {
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Image("pigeon-pink").resizable().scaledToFit().frame(height: 100).scaleEffect(x: -1).stickerShadow().offset(x: 34, y: -7)
+            Image("pigeon-blue").resizable().scaledToFit().frame(height: 100).stickerShadow()
+        }
+        .padding(.trailing, 34)
+        .accessibilityHidden(true)
     }
 }
 
@@ -90,6 +164,9 @@ private struct SharedThumbnail: View {
 struct ShareFlow: View {
     let photo: UIImage
     let guess: String?
+    /// The pair that was copied, when it was a duo pose.
+    let pair: [Body3D]?
+    let onAnotherTake: () -> Void
     @EnvironmentObject private var sharing: SharingStore
     @EnvironmentObject private var accounts: AccountStore
     @Environment(\.dismiss) private var dismiss
@@ -99,8 +176,13 @@ struct ShareFlow: View {
     @State private var sent = false
 
     var body: some View {
-        Group {
-            if !joined {
+        // Not a Group, which would give every page its own copy of the animation, so none of them would see the change.
+        ZStack {
+            if !sharing.on {
+                SharePage(title: "Add to Poses") { dismiss() } content: {
+                    SharingStop(pigeon: .nap, title: "Sharing is paused", text: "Nothing was sent. Your shot is still on your phone, so you can try again another day.")
+                } footer: { FilledAction("Done") { dismiss() } }
+            } else if !joined {
                 AccountStep { dismiss() } onDone: {
                     if accounts.account?.username == nil { dismiss() } else { joined = true }
                 }
@@ -109,11 +191,13 @@ struct ShareFlow: View {
             } else {
                 switch standing {
                 case .new?: ShareRules { standing = .agreed } onClose: { dismiss() }
-                case .agreed?: SendPose(photo: photo, guess: guess) { sent = true } onClose: { dismiss() }
+                case .agreed?: SendPose(photo: photo, guess: guess, pair: pair) { sent = true } onAnotherTake: {
+                    onAnotherTake()
+                    dismiss()
+                } onClose: { dismiss() }
                 case .banned?:
                     SharePage(title: "Add to Poses") { dismiss() } content: {
-                        Text("You can’t share poses anymore because something you shared broke the community rules. If that’s a mistake, write to \(sharing.contact ?? "us").")
-                            .font(.poser(17)).lineSpacing(3)
+                        SharingStop(pigeon: .down, title: "You can’t share anymore", text: "Something you shared broke the community rules. You can still copy poses and take photos. If you think we got it wrong, tell us.", showsContact: true)
                     } footer: { FilledAction("Done") { dismiss() } }
                 case nil:
                     SharePage(title: "Add to Poses") { dismiss() } content: {
@@ -125,6 +209,10 @@ struct ShareFlow: View {
         .transition(.opacity)
         .animation(.poserFade, value: standing)
         .animation(.poserFade, value: sent)
+        .animation(.poserFade, value: sharing.on)
+        .animation(.poserFade, value: joined)
+        .animation(.poserFade, value: problem)
+        .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .onAppear { if accounts.account?.username != nil { joined = true } }
         .task(id: joined) { if joined { await check() } }
     }
@@ -158,11 +246,20 @@ private struct ShareRules: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var reading: SharingText?
+    @State private var isTooYoung = false
 
     var body: some View {
+        if isTooYoung {
+            SharePage(title: "Add to Poses", onClose: onClose) {
+                SharingStop(pigeon: .chick, title: "Sharing is for adults", text: "You have to be 18 or older to share a pose. You can still copy any pose, and your shots stay on your phone.")
+            } footer: { FilledAction("Done", action: onClose) }
+        } else { rules }
+    }
+
+    private var rules: some View {
         SharePage(title: "Before you share", onClose: onClose) {
-            Image("tourist").resizable().scaledToFit().frame(height: 128).stickerShadow()
-                .frame(maxWidth: .infinity).padding(.vertical, 16).accessibilityHidden(true)
+            PigeonView(.idle, .look, height: 128).modifier(PopsIn())
+                .frame(maxWidth: .infinity).padding(.vertical, 16)
             rule("You or a friend took it", "Not a photo saved from somewhere else")
             rule("Everyone in it said yes", "That includes people behind you")
             rule("You and everyone in it are 18 or older")
@@ -199,7 +296,9 @@ private struct ShareRules: View {
         Task {
             defer { busy = false }
             do {
-                problem = await age().problem
+                let answer = await age()
+                if answer == .under18 { return withAnimation(.poserFade) { isTooYoung = true } }
+                problem = answer.problem
                 guard problem == nil else { return }
                 try await sharing.agree()
                 onAgree()
@@ -228,32 +327,108 @@ private struct ShareRules: View {
 
 private struct SendPose: View {
     let photo: UIImage
+    let pair: [Body3D]?
     let onSent: () -> Void
+    let onAnotherTake: () -> Void
     let onClose: () -> Void
     @EnvironmentObject private var sharing: SharingStore
     @EnvironmentObject private var accounts: AccountStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var place: String?
     @State private var showsName = true
     @State private var confirmed = false
     @State private var busy = false
     @State private var problem: String?
-    @State private var hasPose: Bool?
+    /// Nil while the photo is being read.
+    @State private var reading: ShareReading?
 
-    init(photo: UIImage, guess: String?, onSent: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(photo: UIImage, guess: String?, pair: [Body3D]?, onSent: @escaping () -> Void, onAnotherTake: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.photo = photo
+        self.pair = pair
         self.onSent = onSent
+        self.onAnotherTake = onAnotherTake
         self.onClose = onClose
         _place = State(initialValue: guess)
     }
 
+    /// Both of them, once they have been found in the photo.
+    private var both: [Body3D]? { if case .duo(let bodies, _) = reading { bodies } else { nil } }
+
     var body: some View {
+        Group {
+            if case .unreadable = reading { unreadable } else { form }
+        }
+        .transition(.opacity)
+        .task {
+            guard reading == nil else { return }
+            #if targetEnvironment(simulator)
+            // Simulators can't read bodies.
+            let found = pair.map { ShareReading.duo($0, sticker: nil) } ?? .solo
+            #else
+            let found = await ShareReading.read(photo, asDuo: pair != nil)
+            #endif
+            guard !Task.isCancelled else { return }
+            // Only the card moves. A photo we can't read gets a page of its own.
+            var animation = Animation.poserFade
+            if !reduceMotion, case .duo = found { animation = .poserRise }
+            withAnimation(animation) { reading = found }
+        }
+    }
+
+    private var unreadable: some View {
         SharePage(title: "Add to Poses", onClose: onClose) {
-            PopoutCard(image: photo)
-                .frame(width: 200, height: 270)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 56)
-                .accessibilityElement()
-                .accessibilityLabel("How your pose will look")
+            Image(uiImage: photo).resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .overlay(alignment: .bottomTrailing) { if pair != nil { HiddenPigeon().modifier(PopsIn()).offset(x: 24, y: 10) } }
+                .frame(maxWidth: .infinity, maxHeight: 320)
+                .padding(.top, 20)
+                .accessibilityHidden(true)
+            SharingStop(title: pair == nil ? "We can’t read this pose" : "We can’t read both poses",
+                        text: pair == nil ? "Pick a take that shows more of them, with nothing in the way." : "Pick a take that shows both of them, with neither one behind the other.")
+        } footer: { FilledAction("Pick another take", action: onAnotherTake) }
+    }
+
+    @ViewBuilder private var card: some View {
+        let isWide = both.map { PairShape($0, in: photo.size) } == .wide
+        ZStack {
+            if pair != nil {
+                // Stays while the card changes shape. Cutting it out before it is read could pick just one of them.
+                Color.clear.overlay { Image(uiImage: photo).resizable().scaledToFill() }.clipShape(RoundedRectangle(cornerRadius: 20))
+            }
+            Group {
+                if case .duo(_, let sticker?) = reading {
+                    GeometryReader { Popout(photo: photo, sticker: sticker, card: $0.size) }
+                } else if pair == nil || reading != nil {
+                    PopoutCard(image: photo)
+                }
+            }
+            // Once the card has its new shape, or the photo would show twice.
+            .transition(.opacity.animation(.poserFade.delay(reduceMotion ? 0 : 0.3)))
+        }
+        // As wide as it is in Poses.
+        .aspectRatio(isWide ? 168 / 99 : 200 / 270, contentMode: .fit)
+        .frame(maxWidth: isWide ? .infinity : 200)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 56)
+        .accessibilityElement()
+        .accessibilityLabel("How your pose will look")
+    }
+
+    /// Where a take of a duo pose ends up, since it depends on who is in it.
+    private var destination: String {
+        switch reading {
+        case .duo: "It goes under Duo, for two people to copy."
+        case .solo: "Only one person is in this take, so it goes under Solo."
+        default: "Reading both poses…"
+        }
+    }
+
+    private var form: some View {
+        SharePage(title: "Add to Poses", onClose: onClose) {
+            card
+            if pair != nil {
+                SmallText(destination).contentTransition(.opacity).multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 20)
+            }
             Text("Where is it?").font(.poser(17, .semibold)).padding(.top, 28).accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal) {
                 HStack(spacing: 6) { ForEach(SharedPlace.all, id: \.0) { chip($0.0, $0.1) } }
@@ -267,27 +442,20 @@ private struct SendPose: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Show my username").font(.poser(17, .semibold))
                         SmallText(showsName ? "@\(accounts.account?.username ?? "")" : "Nobody will see who shared it")
+                            .contentTransition(.opacity).animation(.poserFade, value: showsName)
                     }
                 }
                 .tint(.poserBlue)
                 .frame(minHeight: 64)
             }
             .padding(.top, 8)
-            ConfirmRow(title: "Everyone in it is an adult and said yes", on: $confirmed)
+            ConfirmRow(title: both == nil ? "Everyone in it is an adult and said yes" : "Both people are adults and said yes", on: $confirmed)
         } footer: {
-            AccountProblem(text: hasPose == false ? "We couldn’t read a pose in this one. Try another take." : problem)
-            BusyAction(title: "Send", busy: busy, ready: confirmed && place != nil && hasPose == true, action: send)
+            AccountProblem(text: problem)
+            BusyAction(title: "Send", busy: busy, ready: confirmed && place != nil && reading != nil, action: send)
             SmallText("We’ll check it first and let you know in the app.").multilineTextAlignment(.center)
         }
         .disabled(busy)
-        .task {
-            #if targetEnvironment(simulator)
-            // Simulators can't read bodies.
-            hasPose = true
-            #else
-            hasPose = await PoseReadings.read(PoseChoice(id: UUID(), image: photo)).value?.shotSpec.body != nil
-            #endif
-        }
     }
 
     private func chip(_ id: String, _ title: String) -> some View {
@@ -301,6 +469,7 @@ private struct SendPose: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.poser)
+        .animation(.poserFade, value: picked)
         .sensoryFeedback(.selection, trigger: picked)
         .accessibilityAddTraits(picked ? .isSelected : [])
     }
@@ -312,7 +481,7 @@ private struct SendPose: View {
         Task {
             defer { busy = false }
             do {
-                try await sharing.send(photo, place: place, showingName: showsName)
+                try await sharing.send(photo, place: place, showingName: showsName, pair: both)
                 onSent()
             } catch { problem = SharingError.message(for: error) }
         }
@@ -322,23 +491,23 @@ private struct SendPose: View {
 /// Everything this account sent, and what happened to it.
 struct SharedPoses: View {
     var symbol = "back"
+    @State var opened: UUID?
     let onClose: () -> Void
     @EnvironmentObject private var sharing: SharingStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var removing: Submission?
     @State private var busy: UUID?
     @State private var problem: String?
 
     var body: some View {
-        SharePage(title: "Shared poses", symbol: symbol, onClose: onClose) {
-            if sharing.submissions.isEmpty {
-                Text("Nothing shared yet").font(.poser(22, .semibold)).padding(.top, 24)
-                Text("Open one of your shots, tap Share, then Add to Poses.")
-                    .font(.poser(17)).foregroundStyle(Color.poserSecondary).padding(.top, 6)
-            }
-            ForEach(sharing.submissions) { row($0) }
-        } footer: {
-            if symbol == "close" { FilledAction("Done", action: onClose) }
+        ZStack {
+            if let item = sharing.submissions.first(where: { $0.id == opened }), item.status.needsExplaining {
+                PoseStatusPage(item: item, busy: busy != nil, onRemove: { if item.status == .hidden { removing = item } else { remove(item) } }) { opened = nil }
+            } else { list }
         }
+        .transition(.opacity)
+        .animation(.poserFade, value: opened)
+        .animation(reduceMotion ? .poserFade : .poserRise, value: sharing.submissions.map(\.id))
         .navigationBarHidden(true)
         .alert("Remove this pose?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { item in
             Button("Cancel", role: .cancel) {}
@@ -351,17 +520,34 @@ struct SharedPoses: View {
         } message: { Text(problem ?? "") }
     }
 
+    private var list: some View {
+        SharePage(title: "Shared poses", symbol: symbol, onClose: onClose) {
+            if sharing.submissions.isEmpty {
+                Text("Nothing shared yet").font(.poser(22, .semibold)).padding(.top, 24)
+                Text("Open one of your shots, tap Share, then Add to Poses.")
+                    .font(.poser(17)).foregroundStyle(Color.poserSecondary).padding(.top, 6)
+            }
+            ForEach(sharing.submissions) { row($0).transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1)))) }
+        } footer: {
+            if symbol == "close" { FilledAction("Done", action: onClose) }
+        }
+    }
+
     private func row(_ item: Submission) -> some View {
         HStack(spacing: 16) {
-            SharedThumbnail(id: item.id)
+            if item.status != .removed { SharedThumbnail(id: item.id, duo: item.duo) }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title(item)).font(.poser(17, .semibold))
                 SmallText(detail(item))
-                TextAction(item.status == .live ? "Remove from Poses" : "Remove", size: 15) {
-                    if item.status == .live { removing = item } else { remove(item) }
+                if item.status.needsExplaining {
+                    TextAction("See what happened", size: 15) { opened = item.id }
+                } else {
+                    TextAction(item.status == .live ? "Remove from Poses" : "Remove", size: 15) {
+                        if item.status == .live { removing = item } else { remove(item) }
+                    }
+                    .disabled(busy != nil)
+                    .opacity(busy == item.id ? 0.4 : 1)
                 }
-                .disabled(busy != nil)
-                .opacity(busy == item.id ? 0.4 : 1)
             }
             Spacer(minLength: 0)
         }
@@ -376,15 +562,17 @@ struct SharedPoses: View {
         case .live: "In Poses"
         case .rejected: "Not added"
         case .hidden: "Hidden for now"
+        case .removed: "Taken down"
         }
     }
 
     private func detail(_ item: Submission) -> String {
         switch item.status {
         case .waiting: "Sent \(item.createdAt.formatted(.relative(presentation: .named)))"
-        case .live: "\(SharedPlace.title(item.place)). \(item.username.map { "Showing @\($0)" } ?? "Shared without your name")"
+        case .live: "\(SharedPlace.title(item.place))\(item.duo == nil ? "" : ", duo"). \(item.username.map { "Showing @\($0)" } ?? "Shared without your name")"
         case .rejected: item.reason ?? "It didn’t fit the community rules"
-        case .hidden: "Someone in it asked us to take a look"
+        case .hidden: "We’re checking it after a report"
+        case .removed: item.reason ?? "It didn’t fit the community rules"
         }
     }
 
@@ -394,6 +582,64 @@ struct SharedPoses: View {
             defer { busy = nil }
             do { try await sharing.remove(item.id) } catch { problem = SharingError.message(for: error) }
         }
+    }
+}
+
+private extension Submission.Status {
+    var needsExplaining: Bool { self == .rejected || self == .hidden || self == .removed }
+}
+
+/// Why a pose isn't in Poses and what they can do about it. Never says who reported it or that it was someone in the photo,
+/// because with two people in it that names them.
+private struct PoseStatusPage: View {
+    let item: Submission
+    let busy: Bool
+    let onRemove: () -> Void
+    let onClose: () -> Void
+    @EnvironmentObject private var sharing: SharingStore
+    @State private var reading = false
+
+    private var words: (title: String, text: String) {
+        switch item.status {
+        case .rejected: ("Your pose wasn’t added", "\(reason). Nobody else saw it. You can share a different take any time.")
+        case .hidden: ("Your pose is hidden for now", "Someone reported it, so nobody can see it while a person checks. If nothing is wrong, it goes back by itself.")
+        default: ("Your pose was taken down", "\(reason). We deleted the photo you shared, and the shot on your phone is still yours. People who keep breaking the rules can’t share anymore.")
+        }
+    }
+
+    private var reason: String { item.reason ?? "It didn’t fit the community rules" }
+
+    var body: some View {
+        SharePage(title: "Shared poses", symbol: "back", onClose: onClose) {
+            if item.status != .removed {
+                Color.poserTile
+                    .aspectRatio(item.duo == .wide ? 168 / 99 : 200 / 270, contentMode: .fit)
+                    .overlay { if let image = sharing.image(for: item.id) { Image(uiImage: image).resizable().scaledToFill() } }
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .overlay(alignment: .bottomTrailing) {
+                        if item.status == .hidden {
+                            PigeonView(.check, height: 116).modifier(PopsIn()).offset(x: item.duo == .wide ? -8 : 40, y: 10)
+                        }
+                    }
+                    .frame(maxWidth: item.duo == .wide ? .infinity : 200)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 20)
+                    .accessibilityHidden(true)
+                    .task { await sharing.load(item.id) }
+            }
+            SharingStop(pigeon: item.status == .removed ? .blank : nil, title: words.title, text: words.text)
+            VStack(alignment: .leading, spacing: 0) {
+                TextAction("Read the community rules") { reading = true }
+                ContactLink(pose: item.id)
+            }
+            .padding(.top, 6)
+        } footer: {
+            FilledAction("Done", action: onClose)
+            TextAction(item.status == .hidden ? "Delete it for good" : "Remove from this list", color: .poserDelete, action: onRemove)
+                .disabled(busy)
+                .opacity(busy ? 0.4 : 1)
+        }
+        .sheet(isPresented: $reading) { NavigationStack { SharingTextPage(text: .rules) } }
     }
 }
 
@@ -423,8 +669,16 @@ struct SharerPage: View {
                     Text("@\(name)").font(.poser(28, .bold)).tracking(-0.56).lineLimit(1).minimumScaleFactor(0.5)
                         .accessibilityAddTraits(.isHeader)
                 }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 14, alignment: .top), count: textSize.isAccessibilitySize ? 1 : 2), spacing: 60) {
-                    ForEach(poses) { card($0) }
+                LazyVStack(spacing: 60) {
+                    ForEach(rows, id: \.self) { row in
+                        if row.count == 1, poses[row[0]].duo == .wide || textSize.isAccessibilitySize {
+                            card(poses[row[0]])
+                        } else {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 14, alignment: .top), count: 2), spacing: 60) {
+                                ForEach(row, id: \.self) { card(poses[$0]) }
+                            }
+                        }
+                    }
                 }
                 .padding(.top, 72)
             }
@@ -467,12 +721,16 @@ struct SharerPage: View {
         .onChange(of: reporting) { _, open in if !open, poses.isEmpty { dismiss() } }
     }
 
+    private var rows: [[Int]] {
+        textSize.isAccessibilitySize ? poses.indices.map { [$0] } : PoseWall.rows(poses.map { $0.duo == .wide })
+    }
+
     private func card(_ pose: SharedPose) -> some View {
-        Color.clear.aspectRatio(168 / 214, contentMode: .fit)
+        Color.clear.aspectRatio(168 / (pose.duo == .wide ? 99 : 214), contentMode: .fit)
             .overlay {
-                if let image = sharing.image(for: pose.id) {
-                    Button { onPick(PoseChoice(id: pose.id, image: image)) } label: {
-                        PopoutCard(image: image).contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
+                if let choice = sharing.choice(for: pose) {
+                    Button { onPick(choice) } label: {
+                        PopoutCard(image: choice.image).contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
                     }
                     .buttonStyle(.poser)
                     .accessibilityLabel("Try \(pose.title)")
@@ -480,6 +738,7 @@ struct SharerPage: View {
                     SharedPosePlaceholder(id: pose.id)
                 }
             }
+            .animation(.poserFade, value: sharing.image(for: pose.id) != nil)
     }
 }
 
@@ -538,7 +797,7 @@ struct ReportSheet: View {
     private var reasons: [PoseReport.Reason] { PoseReport.Reason.allCases.filter { pose != nil || !$0.needsContact } }
 
     var body: some View {
-        Group {
+        ZStack {
             if let sent { done(sent) } else if let reason, reason.needsContact {
                 ReportForm(reason: reason, sharer: sharer, pose: pose, busy: busy, problem: problem, onSend: send) {
                     problem = nil
@@ -549,6 +808,7 @@ struct ReportSheet: View {
         .transition(.opacity)
         .animation(.poserFade, value: reason)
         .animation(.poserFade, value: sent?.id)
+        .sensoryFeedback(.impact(weight: .light), trigger: sent?.id)
         .foregroundStyle(Color.poserInk)
         .presentationBackground(Color.poserPage)
         .presentationCornerRadius(36)
@@ -610,6 +870,7 @@ struct ReportSheet: View {
             }
             FilledAction("Done") { dismiss() }
         }
+        .modifier(RisesIn())
         .multilineTextAlignment(.center)
         .padding(20)
         .frame(maxWidth: 540)
@@ -645,6 +906,7 @@ private struct ReportForm: View {
     let problem: String?
     let onSend: (PoseReport) -> Void
     let onBack: () -> Void
+    @EnvironmentObject private var sharing: SharingStore
     @State private var name = ""
     @State private var email = ""
     @State private var intimate = false
@@ -658,7 +920,7 @@ private struct ReportForm: View {
     var body: some View {
         SharePage(title: reason.title, symbol: "back", top: 24, onClose: onBack) {
             HStack(spacing: 16) {
-                if let pose { SharedThumbnail(id: pose) }
+                if let pose { SharedThumbnail(id: pose, duo: sharing.pose(pose)?.duo) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(reason == .inPhoto ? "We’ll hide it from everyone now" : "Tell us who to reply to").font(.poser(17, .semibold))
                     SmallText(reason == .inPhoto ? "It stays hidden while we check." : "We’ll check it and email you.")

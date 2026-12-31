@@ -20,16 +20,21 @@ Blue is whoever stands on the left and pink is whoever stands on the right, as s
 2. **Own photo:** plus, pick a photo of two people. Both start picked. Tap one to copy just them, tap the other to get both back. The switch moves to Duo when a pair is saved.
 3. **Scan:** same scan. Results follow the switch, which also sits above them.
 4. **Change of plan:** "Swap pose" has the switch too, for when one of them leaves or wants a photo alone. Takes from both stay in the same outing.
-5. **After:** one take, one sticker with both people, side by side says "Our shot".
+5. **Share it:** the phone reads who is really in the take. Both found goes under Duo, one person left goes under Solo, and a pair it can't read leads back to the takes. Both bodies are sent with the photo, so phones that can't read a touching pair can still copy it.
+6. **After:** one take, one sticker with both people, side by side says "Our shot".
 
 ## Rules for the screens
 
 - **Wall:** a pair wider than it is tall gets a full-width card. In a normal card it is too small and its heads don't reach the top.
-- **Saved:** shows what matches the switch. If the other side has saved poses, the last row says "3 saved solo poses" and flips it.
+- **Saved:** shows what matches the switch.
 - **Places with no duo poses:** the two pigeons peck, with "Add a photo" and "See all duo poses".
 - **Pigeons:** in duo they are the two people posing, so neither wears a camera. Same drawing for both, only the color and direction differ.
-- **One sticker:** the pair is cut out together. Offer one person alone only when that cutout is clean. On 13 test photos the app separated both people in 12, but someone with an arm around the other came out with holes.
+- **One sticker:** the pair is cut out together. One person alone is only offered when there is a clear gap between the two, at least 2% of the photo’s width. On 13 test photos the app separated both people in 12, but someone with an arm around the other came out with holes.
 - **More than two people in a photo:** "Copying these two", the two biggest start picked. Tapping someone else swaps them in.
+- **Figures:** both are drawn in one 3D space, so whoever is nearer covers the other, like in the photo. How big people look says about how far apart they are, and where they overlap the photo corrects that (`Body3D.sideBySide`). A few stray pixels can't outweigh a clear difference in size. Someone who already matches leaves, and the other one shows whole.
+- **Hugs:** the body model often misses an arm around someone, but it finds the arm when told where the hand is. So a hand in the photo that is far from every wrist goes to the arm it most likely belongs to, and that person is read again with it (`BodyReader.together`). An arm Vision sees in the same place stays. A hand that can be seen on someone is in front of them, so the camera also looks closely around each wrist without a hand.
+- **People who look like one:** nobody has two faces, so a face without a head in the readings means someone was missed. Vision's outline of the person with that face says who to read (`ImportInspection.posed`). [How well both work](../Tools/DuoEvaluation/README.md).
+- **Keeping both in view:** the camera compares where people are with where their bodies just were. Only the part of a body inside the frame counts, because the model makes up cut-off legs and Vision doesn't. Before that, a second look at the same frame lost 40 of 56 people who touch, and now 12. Following a body when Vision misses someone was tried: it hardly helped and kept people who had left.
 - **VoiceOver:** the switch reads "Solo poses" and "Duo poses". Tips are read out as written, since they already say left or right.
 
 ## What the camera needs from the coaching
@@ -60,5 +65,4 @@ Blue is whoever stands on the left and pink is whoever stands on the right, as s
 
 1. **Speed.** Two bodies per look is more work for the phone. If tips get slow, check the side that isn't done more often.
 2. **Details.** What they hold and where they look is only checked for one person.
-3. **Shared poses** count as solo, because the server doesn't say how many people are in them.
-4. **Focus** stays on the person on the left. Someone standing much closer or farther may be soft.
+3. **Focus** stays on the person on the left. Someone standing much closer or farther may be soft.

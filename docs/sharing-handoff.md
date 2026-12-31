@@ -5,12 +5,12 @@ Written December 29, 2026 for whoever works on this next, person or agent. How i
 ## Where things stand
 
 - **On `main`:** everything below. The app, web pages, rules and automatic check are all there.
-- **Live on Firebase (`poser-d7d98`):** the index, review page, report page and rules are deployed, though `firestore.rules` and `web/review.html` need a redeploy (`firebase deploy --only firestore,hosting --project poser-d7d98`) after merging Steps into Street.
+- **Live on Firebase (`poser-d7d98`):** the index, review page, report page and rules are deployed, though `firestore.rules` and `web/review.html` need a redeploy. **Duo sharing and the taken down page don't work until that is done** (`firebase deploy --only firestore,hosting --project poser-d7d98`) after merging Steps into Street.
 - **Sharing is off.** `config/sharing` doesn't exist yet, so the app shows nothing about it.
 
 | What | Where |
 | --- | --- |
-| 69 of our own photos, first in most places. Nathan confirmed everyone in them is fine with them being public. | `Poser/PinterestLibrary` (`own-*`), `Tools/ReferenceLibrary/add_photos.swift` |
+| 36 of our own photos (69 until December 30, 2026). Nathan confirmed everyone in them is fine with them being public. | `Poser/PinterestLibrary` (`own-*`), `Tools/ReferenceLibrary/add_photos.swift` |
 | Report page and review page | `web/`, `firebase.json` |
 | Automatic check and email ping | `Tools/Review/`, `.github/workflows/review.yml`, `robots` in `firestore.rules` |
 | Apple's age question | `AgeAnswer` in `Poser/Sharing.swift`, `ShareRules` in `Poser/SharingView.swift`, `Poser/Poser.entitlements` |
@@ -32,6 +32,22 @@ In order:
 5. Set `config/sharing` to `on: true` with that email as `contact`, and try it with just us first.
 
 Good to have later: a push notification when a pose is decided (today it's a notice in the app), our own Café photos, and protection against someone flooding us with fake reports.
+
+## When sharing says no
+
+Each has its own page in the app. A notice in Poses opens the right one.
+
+| What happened | What the server keeps |
+| --- | --- |
+| Not added | The submission with status `rejected` and a reason |
+| Hidden after a report | Status `hidden`, until a reviewer decides |
+| Taken down | Status `removed` with a reason. The pose and photo are deleted |
+| Can't share anymore | A document in `bans` |
+| Under 18, or sharing switched off while sending | Nothing |
+
+Never tell whoever shared a photo that someone in it reported it. With two people in it, that names them. The reasons on the review page are worded for that.
+
+Duo poses have `duo` (`tall` or `wide`) on the submission and pose, and `pair` with both bodies next to the photo.
 
 ## Decided, so don't reopen
 
@@ -69,7 +85,7 @@ Measured on 816 library photos and 50 of our own, none of them nude.
 - Phone builds here use a free Apple team, which may not be able to sign that permission. It is set for Release only.
 - A simulator build has to be signed (`CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual`) or Firebase login fails.
 - Logins survive reinstalling the app in a simulator. Clear them with `xcrun simctl keychain <id> reset`.
-- The Firebase emulators need Java, which isn't installed on Nathan's Mac.
+- The Firebase emulators need Java, which isn't installed on Nathan's Mac. Unpacking a Temurin JRE anywhere and setting `JAVA_HOME` is enough.
 - The project has no paid file storage, so photos live in Firestore documents under 900 KB. The free plan's daily limits are shared with accounts.
 - `Poser.xcodeproj` is edited by hand to match `project.yml`. XcodeGen wasn't used.
 - Check that nobody changed the live rules before deploying. Aarush runs the Firebase side.

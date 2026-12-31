@@ -76,7 +76,7 @@ service cloud.firestore {
       allow create: if request.auth != null && sharingIsOn()
         && !exists(at('bans', request.auth.uid))
         && id.matches('^[0-9A-F-]{36}$')
-        && request.resource.data.keys().hasOnly(['uid', 'author', 'username', 'place', 'status', 'fingerprint', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'author', 'username', 'place', 'status', 'fingerprint', 'createdAt', 'duo'])
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.status == 'waiting'
         && request.resource.data.createdAt == request.time
@@ -84,7 +84,10 @@ service cloud.firestore {
         && request.resource.data.fingerprint is string && request.resource.data.fingerprint.size() == 64
         && ((request.resource.data.username == null && request.resource.data.author == sharer().unnamed)
             || (request.resource.data.username == get(user(request.auth.uid)).data.username && request.resource.data.author == sharer().named))
-        && existsAfter(at('photos', id));
+        && existsAfter(at('photos', id))
+        // Only a pose for two people has this. It says how the pair fits a card, and their bodies come with the photo.
+        && (!('duo' in request.resource.data) || request.resource.data.duo in ['tall', 'wide'])
+        && ('duo' in request.resource.data) == ('pair' in getAfter(at('photos', id)).data);
       allow update: if isReviewer()
         || (mine() && takesMyUsername())
         || (changesOnly(['status']) && resource.data.status == 'live' && request.resource.data.status == 'hidden'
@@ -102,8 +105,9 @@ service cloud.firestore {
       allow create: if request.auth != null
         && !exists(at('submissions', id))
         && getAfter(at('submissions', id)).data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['jpeg'])
-        && request.resource.data.jpeg is bytes && request.resource.data.jpeg.size() < 900000;
+        && request.resource.data.keys().hasOnly(['jpeg', 'pair'])
+        && request.resource.data.jpeg is bytes && request.resource.data.jpeg.size() < 900000
+        && (!('pair' in request.resource.data) || (request.resource.data.pair is bytes && request.resource.data.pair.size() < 4000));
       allow delete: if isReviewer() || sent(id);
     }
 

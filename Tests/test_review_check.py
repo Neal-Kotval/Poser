@@ -12,6 +12,11 @@ class ReviewCheck(unittest.TestCase):
         self.assertEqual(check.decide([0.18, 0.01], 0.05, [0.4]), ([], False))
         self.assertEqual(check.decide([0, 0], 0, []), ([], False), "someone facing away has no face to find")
 
+    def test_a_duo_pose_may_have_two_faces(self):
+        self.assertEqual(check.decide([0, 0], 0, [0, 0]), (["More than one face"], False))
+        self.assertEqual(check.decide([0, 0], 0, [0, 0], people=2), ([], False))
+        self.assertEqual(check.decide([0, 0], 0, [0, 0, 0], people=2), (["More than two faces"], False))
+
     def test_only_clear_nudity_is_turned_away_without_a_person(self):
         self.assertEqual(check.decide([0.6, 0], 0, [0.1]), (["Might be nude or sexual"], False))
         self.assertFalse(check.decide([0.99, 0.8], 0, [0.1])[1], "both models have to be sure")

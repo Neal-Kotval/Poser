@@ -20,6 +20,7 @@ import bodies
 
 # The joints of Body3D in order, then the ears.
 JOINTS = bodies.JOINTS + bodies.EARS
+WRISTS = bodies.JOINTS[4:6]
 SIDE, CELLS = 512, 32
 
 
@@ -65,7 +66,8 @@ class Joints(torch.nn.Module):
     """Features, the person's cutout and the view -> where 14 joints are in the crop (-1 to 1), and in meters.
 
     `mask` is the cutout in the same crop, 0 to 1, and `masked` is 1 when there is one. `view` is the crop's center
-    from the middle of the photo, and its side, all divided by the focal length.
+    from the middle of the photo, and its side, all divided by the focal length. `wrists` is where the left and right
+    wrist are known to be in the crop, 0 to 1, and a 1, or zeros.
     """
 
     def __init__(self, model, rig):
@@ -83,11 +85,13 @@ class Joints(torch.nn.Module):
         first_pose, first_camera = model.init_pose.weight, model.init_camera.weight
         keep("first_pose", first_pose)
         keep("first_camera", first_camera)
-        previous = model.prev_to_token_mhr(torch.cat([first_pose, first_camera], -1))[None]
-        prompt = model.prompt_to_token(prompts.invalid_point_embed.weight)[None]
+        self.hint = model.prompt_to_token
+        keep("previous", model.prev_to_token_mhr(torch.cat([first_pose, first_camera], -1))[None])
+        keep("no_hint", prompts.invalid_point_embed.weight)
+        keep("wrist_names", torch.cat([prompts.point_embeddings[joint].weight for joint in WRISTS]))
+        keep("hint_waves", prompts.pe_layer.positional_encoding_gaussian_matrix)
         points = torch.cat([model.hand_box_embedding.weight, model.keypoint_embedding.weight, model.keypoint3d_embedding.weight])
-        keep("tokens", torch.cat([previous, prompt, points[None]], 1))
-        keep("places", torch.cat([torch.zeros_like(previous), previous, prompt, torch.zeros(1, 2, previous.shape[-1])], 1))
+        keep("tokens", points[None])
         keep("grid", prompts.get_dense_pe((CELLS, CELLS)).flatten(2).transpose(1, 2))
         keep("no_mask", prompts.no_mask_embed.weight.reshape(1, -1, 1, 1))
 
@@ -152,7 +156,7 @@ class Joints(torch.nn.Module):
         flat = (placed[..., :2] / placed[..., 2:] - view[:, None, :2]) / view[:, None, 2:]
         return solid, flat, placed[..., 2:], camera
 
-    def forward(self, features, mask, masked, view):
+    def forward(self, features, mask, masked, view, wrists):
         features = features + masked * self.shrink_mask(mask) + (1 - masked) * self.no_mask
         rays = torch.stack([view[:, :1] + self.across * view[:, 2:], view[:, 1:2] + self.down * view[:, 2:],
                             torch.ones(1, CELLS * CELLS)], -1)
@@ -161,10 +165,15 @@ class Joints(torch.nn.Module):
         features = self.ray_norm(self.ray_mix(torch.cat([features, rays], 1)))
         cells = features.flatten(2).transpose(1, 2)
 
-        tokens = torch.cat([self.start(torch.cat([view, self.first_pose, self.first_camera], -1))[None], self.tokens], 1)
+        spots = 2 * math.pi * ((2 * wrists[..., :2] - 1) @ self.hint_waves)
+        hints = torch.cat([torch.sin(spots), torch.cos(spots)], -1) + self.wrist_names
+        hints = self.hint(wrists[..., 2:] * hints + (1 - wrists[..., 2:]) * self.no_hint)
+        start = self.start(torch.cat([view, self.first_pose, self.first_camera], -1))[None]
+        tokens = torch.cat([start, self.previous, hints, self.tokens], 1)
+        places = torch.cat([torch.zeros_like(start), self.previous, hints, torch.zeros_like(self.tokens[:, :2])], 1)
         flat_places = solid_places = torch.zeros(1, 70, tokens.shape[-1])
         for index, layer in enumerate(self.layers):
-            tokens, _ = layer(tokens, cells, torch.cat([self.places, flat_places, solid_places], 1), self.grid)
+            tokens, _ = layer(tokens, cells, torch.cat([places, flat_places, solid_places], 1), self.grid)
             solid, flat, depth, camera = self.read(self.final(tokens[:, :1])[:, 0], view)
             if index == len(self.layers) - 1:
                 break
@@ -173,7 +182,7 @@ class Joints(torch.nn.Module):
             solid_places = self.place_solid(solid - (solid[:, 9:10] + solid[:, 10:11]) / 2)
             found = F.grid_sample(features, flat[:, :, None] * 2, mode="bilinear", padding_mode="zeros", align_corners=False)
             found = self.look(found[..., 0].transpose(1, 2) * seen)
-            tokens = torch.cat([tokens[:, :5], tokens[:, 5:75] + found, tokens[:, 75:]], 1)
+            tokens = torch.cat([tokens[:, :6], tokens[:, 6:76] + found, tokens[:, 76:]], 1)
         return flat.index_select(1, self.picked) * 2, solid.index_select(1, self.picked), camera
 
 
@@ -200,7 +209,7 @@ def convert_features(network):
 
 def convert_joints(network):
     import coremltools as ct
-    shapes = dict(features=(1, 1280, CELLS, CELLS), mask=(1, 1, SIDE, SIDE), masked=(1, 1, 1, 1), view=(1, 3))
+    shapes = dict(features=(1, 1280, CELLS, CELLS), mask=(1, 1, SIDE, SIDE), masked=(1, 1, 1, 1), view=(1, 3), wrists=(1, 2, 3))
     # The rig chains over a hundred rotations, which half precision is too coarse for.
     return convert(network, [ct.TensorType(name=name, shape=shape) for name, shape in shapes.items()],
                    ["joints2D", "joints3D", "camera"], ct.precision.FLOAT32, dict(dtype="int8", granularity="per_channel"))

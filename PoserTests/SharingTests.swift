@@ -98,6 +98,63 @@ final class SharingTests: XCTestCase {
         }
     }
 
+    private func body(at x: Double, scale: Double = 0.3) throws -> Body3D {
+        let joints = [(-0.1, 0.3), (0.1, 0.3), (-0.15, 0.4), (0.15, 0.4), (-0.15, 0.5), (0.15, 0.5), (-0.07, 0.55), (0.07, 0.55),
+                      (-0.07, 0.7), (0.07, 0.7), (-0.07, 0.85), (0.07, 0.85)]
+        return try XCTUnwrap(Body3D(values: joints.flatMap { [x + $0.0, $0.1, 0] } + [x, 0.2, 0, scale]))
+    }
+
+    private func found(_ bodies: [Body3D?]) -> ImportInspection {
+        let people = bodies.enumerated().map { ImportInspection.Person(id: $0.offset, box: CGRect(x: 0.4 * Double($0.offset), y: 0.1, width: 0.3, height: 0.8), topHalf: false, body: $0.element) }
+        return ImportInspection(photo: picture, people: people, selections: [:], stickers: [:])
+    }
+
+    func testADuoTakeIsSharedAsWhoIsReallyInIt() throws {
+        let left = try body(at: 0.2), right = try body(at: 0.7)
+        XCTAssertEqual(ShareReading.both(in: found([right, left])), [left, right])
+        XCTAssertNil(ShareReading.both(in: found([left])))
+        XCTAssertTrue(ShareReading.isAlone(found([left])), "the other one left, so it is a solo pose")
+        XCTAssertNil(ShareReading.both(in: found([left, nil])))
+        XCTAssertFalse(ShareReading.isAlone(found([left, nil])), "someone is there but can't be read")
+        XCTAssertFalse(ShareReading.isAlone(found([])))
+    }
+
+    func testBothBodiesArriveWithASharedDuoPose() async throws {
+        let store = try await open(DemoSharing(delay: .zero, review: .milliseconds(20)))
+        let pair = [try body(at: 0.2), try body(at: 0.7)]
+        try await store.send(picture, place: "grass", showingName: true, pair: pair)
+        try await wait { store.decided != nil }
+        store.arrive()
+        let pose = try XCTUnwrap(store.poses.first { $0.id == store.submissions[0].id })
+        XCTAssertEqual(pose.duo, .tall)
+        XCTAssertNil(store.choice(for: pose), "not downloaded yet")
+        await store.load(pose.id)
+        XCTAssertEqual(store.choice(for: pose)?.pair?.map(\.libraryValues), pair.map(\.libraryValues))
+        XCTAssertEqual(PairShape(pair, in: CGSize(width: 1600, height: 900)), .wide)
+    }
+
+    func testBrokenBodiesFromAnotherPhoneAreTurnedDown() throws {
+        let good = try body(at: 0.2).libraryValues
+        var far = good
+        far[0] = 1e9
+        for values in [[good], [good, []], [good, far], [good, good, good]] {
+            XCTAssertNil(SharedPair.bodies(in: try JSONEncoder().encode(values)))
+        }
+        XCTAssertNil(SharedPair.bodies(in: Data("x".utf8)))
+        XCTAssertLessThan(try SharedPair.data(from: [try body(at: 0.2), try body(at: 0.7)]).count, 4000, "the limit in firestore.rules")
+    }
+
+    func testSomeoneHearsWhenTheirPoseIsHidden() async throws {
+        let store = try await open(DemoSharing(delay: .zero, review: .milliseconds(20)))
+        try await store.send(picture, place: "cafe", showingName: true)
+        try await wait { store.decided?.status == .live }
+        store.decided = nil
+        store.arrive()
+        let pose = try XCTUnwrap(store.poses.first { $0.id == store.submissions[0].id })
+        try await store.report(PoseReport(reason: .inPhoto, sharer: pose.sharer, pose: pose.id))
+        try await wait { store.decided?.status == .hidden }
+    }
+
     func testReportingHidesAPoseAndBlockingHidesAPerson() async throws {
         let store = try await open(DemoSharing(delay: .zero))
         try await wait { !store.poses.isEmpty }

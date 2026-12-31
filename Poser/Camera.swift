@@ -16,8 +16,10 @@ enum PoseReadings {
         if let known = tasks.first(where: { $0.id == pose.id }) { return known.task }
         let task = Task {
             let asset = ReferenceCatalog.asset(id: pose.id)
-            let result = if let pair = pose.pair { await read(pair, alone: asset?.pairAlone, in: pose.image) }
+            var result = if let pair = pose.pair { await read(pair, alone: asset?.pairAlone, in: pose.image) }
                 else { try? await AnalysisService.analyze(asset?.alone ?? pose.image, body: asset?.body) }
+            result?.shotSpec.tilt = asset?.tilt
+            result?.partner?.tilt = asset?.tilt
             if result == nil { tasks.removeAll { $0.id == pose.id } }
             return result
         }
@@ -31,8 +33,42 @@ enum PoseReadings {
         let alone = if let known { known } else { await ImportInspection.keep([[0], [1]], of: pair, in: photo).map(\.photo) }
         guard alone.count == 2, var left = try? await AnalysisService.analyze(alone[0], body: pair[0]),
               let right = try? await AnalysisService.analyze(alone[1], body: pair[1]) else { return nil }
-        left.partner = right.shotSpec.withSubjectBox(right.subjectBox)
+        var partner = right.shotSpec.withSubjectBox(right.subjectBox)
+        // A hand on the other's shoulder is blanked out with them, so look for hands in the whole photo.
+        let hands = await Task.detached(priority: .userInitiated) {
+            photo.uprightCIImage.map { HandReader.hands(of: pair, aspect: $0.extent.width / $0.extent.height, closely: true, using: VNImageRequestHandler(ciImage: $0)) }
+        }.value ?? [[:], [:]]
+        left.shotSpec.hands = (left.shotSpec.hands ?? [:]).merging(hands[0]) { $1 }
+        partner.hands = (partner.hands ?? [:]).merging(hands[1]) { $1 }
+        let placed = await Task.detached(priority: .userInitiated) { Body3D.sideBySide(pair, alone: alone, hands: hands) }.value
+        left.shotSpec.body = placed[0].withoutHiddenArm(seen: left.shotSpec.seenJoints, hands: left.shotSpec.hands,
+                                                             outline: left.shotSpec.silhouette, aspect: left.shotSpec.imageAspect)
+        partner.body = placed[1].withoutHiddenArm(seen: partner.seenJoints, hands: partner.hands,
+                                                 outline: partner.silhouette, aspect: partner.imageAspect)
+        left.partner = partner
         return left
+    }
+
+    private static var takes: [UUID: Task<PhotoAnalysis?, Never>] = [:]
+
+    /// A finished photo, read like the pose it copies. Scoring and comparing both need it.
+    static func take(_ shot: CompletedShot, photo: @autoclosure () -> UIImage?) -> Task<PhotoAnalysis?, Never> {
+        if let known = takes[shot.id] { return known }
+        guard let photo = photo() else { return Task { nil } }
+        let task = Task<PhotoAnalysis?, Never> {
+            let result: PhotoAnalysis?
+            if shot.isDuo {
+                let found = try? await ImportInspection.inspect(photo, includeStickers: false)
+                let pair = found.flatMap { $0.pair(of: Set($0.people.sorted { $0.size > $1.size }.prefix(2).map(\.id))) }
+                result = if let pair { await read(pair, alone: nil, in: photo) } else { nil }
+            } else {
+                result = try? await AnalysisService.analyze(photo)
+            }
+            if result == nil { takes[shot.id] = nil }
+            return result
+        }
+        takes[shot.id] = task
+        return task
     }
 
     private static var details: [(id: UUID, task: Task<PhotoDetails?, Never>)] = []
@@ -272,6 +308,8 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         return coach
     }
 
+    func retryTips() { coach?.retry() }
+
     private func loseSubject() {
         guard coach != nil, !live.isEmpty || instruction.kind != .findSubject else { return }
         live = [:]
@@ -302,6 +340,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let now = Date()
         let next = coach.update(readings: readings, pitchDegrees: pitch, rollDegrees: roll, now: now)
         for (person, look) in coach.matchedLooks.enumerated() { if let look { closeLooker.lookAgain(after: look, person: person) } }
+        closeLooker.follow(coach.asked)
         let region = coach.visibleRegion
         if frame != coach.frame { frame = coach.frame }
         if let ratio = seen[0].frameAspect, ratio != aspect {
@@ -826,7 +865,6 @@ struct ShootView: View {
     @State private var presses = 0
     @State private var dropping: Drop?
     @State private var frames = ScreenFrames()
-    @State private var matchesShown = false
     @State private var pending: [PendingTake] = []
     @State private var saveFailed = false
     @State private var confirmDiscard = false
@@ -840,19 +878,27 @@ struct ShootView: View {
     @State private var focusMark: FocusMark?
     @State private var pinchStart: CGFloat?
 
+    /// The board this was opened from.
+    private let board: BoardShoot?
+    @State private var swapsOnBoard = true
+    @Namespace private var tabLine
     private let waiting: Bool
     private let onBrowse: () -> Void
+    /// Goes up when something else needs the screen.
+    private let interruptions: Int
     private let onClose: (UUID?) -> Void
 
-    init(pose: PoseChoice?, scanImage: UIImage?, camera: CameraModel? = nil, waiting: Bool = false, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+    init(pose: PoseChoice?, scanImage: UIImage?, board: BoardShoot? = nil, camera: CameraModel? = nil, waiting: Bool = false, interruptions: Int = 0, onBrowse: @escaping () -> Void, onClose: @escaping (UUID?) -> Void) {
+        self.board = board
         self.waiting = waiting
         _camera = StateObject(wrappedValue: camera ?? CameraModel())
         _introducing = State(initialValue: waiting)
         _pose = State(initialValue: pose)
-        _isDuo = State(initialValue: pose?.isDuo ?? UserDefaults.standard.bool(forKey: SoloDuoSwitch.key))
+        _isDuo = State(initialValue: pose?.isDuo ?? board?.isDuo ?? UserDefaults.standard.bool(forKey: SoloDuoSwitch.key))
         _scene = State(initialValue: scanImage)
         _isScanning = State(initialValue: scanImage != nil)
         self.onBrowse = onBrowse
+        self.interruptions = interruptions
         self.onClose = onClose
     }
 
@@ -899,6 +945,24 @@ struct ShootView: View {
     }
 
     var body: some View {
+        cameraScreen
+            // Both close buttons are in the same spot, so a double tap would close the camera too.
+            .allowsHitTesting(review == nil)
+            .accessibilityHidden(review != nil)
+            // Not a cover, because those slide up from the bottom, and this grows out of the pile.
+            .overlay {
+                if let review {
+                    CompareView(shotID: review.id, pile: frames["pile"].map { CGRect(x: $0.midX - 25.5, y: $0.midY - 33, width: 51, height: 66) }, onNext: nextPose.map { next in {
+                        if let image = next.fullImage() { select(PoseChoice(id: next.id, image: image, pair: next.pair)) }
+                        self.review = nil
+                    } }, onAgain: { select($0); self.review = nil }, onDone: { onClose(latestTake?.id) }, onClose: { self.review = nil })
+                    .accessibilityAddTraits(.isModal)
+                }
+            }
+    }
+
+    /// Apart from `body`, because the compiler gives up on both together when building for a phone.
+    private var cameraScreen: some View {
         GeometryReader { screen in
             Group {
                 if showsScene, let scene {
@@ -916,7 +980,7 @@ struct ShootView: View {
         .preferredColorScheme(.dark)
         .environment(\.colorScheme, .dark)
         .task(id: pose?.id) {
-            nextPose = swapOptions.first { $0.id != pose?.id }
+            nextPose = upNext
             let ready = camera.preparation
             camera.preparation = nil
             if let ready, ready.id == pose?.id {
@@ -939,6 +1003,9 @@ struct ShootView: View {
         }
         .onAppear { updateCamera() }
         .onDisappear { camera.stop() }
+        .onChange(of: interruptions) {
+            if pending.isEmpty { onClose(latestTake?.id) } else { confirmDiscard = true }
+        }
         #if !targetEnvironment(simulator)
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.runtimeErrorNotification, object: camera.session).receive(on: RunLoop.main)) { _ in
             guard showsViewfinder, scenePhase == .active else { return }
@@ -985,7 +1052,7 @@ struct ShootView: View {
             }
         }
         .sheet(isPresented: $showSwap) { swapSheet }
-        .fullScreenCover(isPresented: $showReference) {
+        .fullScreenCover(isPresented: $showReference, onDismiss: camera.retryTips) {
             if let pose {
                 PoseReferenceView(image: pose.image, shared: sharing.pose(pose.id)) { choice in
                     showReference = false
@@ -993,13 +1060,6 @@ struct ShootView: View {
                 }
                 .preferredColorScheme(.dark)
             }
-        }
-        .fullScreenCover(item: $review) { take in
-            ShotReviewView(shotID: take.id, fromCamera: true, onShoot: { choice in
-                select(choice)
-                review = nil
-            }, onClose: { review = nil })
-            .preferredColorScheme(.dark)
         }
         .alert("Couldn’t save to Photos", isPresented: $photosFailed) {
             Button("OK", role: .cancel) { }
@@ -1021,7 +1081,7 @@ struct ShootView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: matched) { _, now in now && !waiting }
         .overlay {
             if let dropping, let from = frames["finder"], let to = frames["pile"] {
-                ShotDrop(photo: dropping.picture, from: from, to: CGRect(x: to.midX - 30, y: to.midY - 39, width: 60, height: 78)) {
+                ShotDrop(photo: dropping.picture, from: from, to: CGRect(x: to.midX - 25.5, y: to.midY - 33, width: 51, height: 66)) {
                     guard self.dropping?.press == dropping.press else { return }
                     self.dropping?.hasLanded = true
                     if self.dropping?.shot != nil { self.dropping = nil }
@@ -1056,15 +1116,11 @@ struct ShootView: View {
                                 .accessibilityHidden(true)
                         }
                         if pose != nil, !saveFailed {
-                            let fixing = camera.instruction.who == .right ? 1 : 0
-                            ForEach(Array(camera.guides.enumerated()), id: \.offset) { side, guide in
-                                let done = matched || isMatched(side)
-                                PoseFigure(target: guide, live: camera.live, aspect: camera.aspect,
-                                           corrections: side == fixing ? camera.instruction.corrections : [],
-                                           framing: side == fixing ? camera.instruction.kind : .hold, isPink: side == 1)
-                                    .opacity(done ? 0 : 1)
-                                    .animation(.easeOut(duration: 0.16), value: done)
-                            }
+                            PoseFigure(targets: camera.guides.enumerated().map { isMatched($0) && !matched ? nil : $1 }, live: camera.live, aspect: camera.aspect,
+                                       corrections: camera.instruction.corrections, framing: camera.instruction.kind,
+                                       side: camera.instruction.who == .right ? 1 : 0)
+                                .opacity(matched ? 0 : 1)
+                                .animation(.easeOut(duration: 0.16), value: matched)
                                 // The handover draws its own until then.
                                 .opacity(waiting && !reduceMotion ? 0 : 1)
                         }
@@ -1182,12 +1238,23 @@ struct ShootView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 if showsReading { ProgressView().tint(.white).accessibilityHidden(true) }
-                Text(instruction)
+                let line = Text(instruction)
                     .font(.poser(22, .semibold)).tracking(-0.4)
                     .multilineTextAlignment(.center)
-                    // A third line would make the picture smaller for a moment.
-                    .lineLimit(camera.instruction.also.isEmpty || typeSize.isAccessibilitySize ? nil : 2)
-                    .minimumScaleFactor(camera.instruction.also.isEmpty ? 1 : 0.8)
+                if camera.instruction == .showPhoto, instruction == tip {
+                    Button { showReference = true } label: {
+                        line.padding(.horizontal, 20).padding(.vertical, 6)
+                            .frame(minHeight: 44)
+                            .background(.white.opacity(0.18), in: .capsule)
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.poser)
+                } else {
+                    line
+                        // A third line would make the picture smaller for a moment.
+                        .lineLimit(camera.instruction.also.isEmpty || typeSize.isAccessibilitySize ? nil : 2)
+                        .minimumScaleFactor(camera.instruction.also.isEmpty ? 1 : 0.8)
+                }
             }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 27)
@@ -1202,7 +1269,7 @@ struct ShootView: View {
                 FilledAction("Try again") { camera.start() }.padding(.horizontal, 20)
             } else if pose != nil {
                 HStack(spacing: 0) {
-                    takesButton.tracked("pile", in: frames).frame(maxWidth: .infinity)
+                    takesButton.frame(maxWidth: .infinity)
                     shutter.frame(width: 104, height: 104)
                         .scaleEffect(waiting && !reduceMotion ? 0.8 : 1)
                         .animation(.poserSlap, value: waiting)
@@ -1236,8 +1303,10 @@ struct ShootView: View {
         if introducing, !camera.guides.isEmpty, camera.instruction.kind == .findSubject {
             return camera.guides.count > 1 ? CoachInstruction.lineUp.shootText : "Line \(camera.isMirror ? "yourself" : "them") up with the blue figure"
         }
-        return camera.isMirror ? camera.instruction.mirrorText : camera.instruction.shootText
+        return tip
     }
+
+    private var tip: String { camera.isMirror ? camera.instruction.mirrorText : camera.instruction.shootText }
 
     private func frameControls(top: CGFloat) -> some View {
         HStack(alignment: .top) {
@@ -1316,11 +1385,11 @@ struct ShootView: View {
     @ViewBuilder private var takesButton: some View {
         if let latestTake, let thumbnail = shoots.photoThumbnail(for: latestTake) {
             Button { review = latestTake } label: {
-                ZStack {
+                pileSlot {
                     let recent = Array(pile.filter { take in shoots.shots.contains { $0.id == take.id } }.prefix(3))
                     ForEach(Array(recent.enumerated().reversed()), id: \.element.id) { index, take in
                         Image(uiImage: shoots.photoThumbnail(for: take) ?? thumbnail).resizable().scaledToFill()
-                            .frame(width: 60, height: 78)
+                            .frame(width: 51, height: 66)
                             .clipShape(.rect(cornerRadius: 7))
                             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.white, lineWidth: 4) }
                             .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
@@ -1328,17 +1397,25 @@ struct ShootView: View {
                             .opacity(dropping?.shot == take.id ? 0 : 1)
                     }
                 }
-                .frame(width: 76, height: 78)
                 .id(latestTake.id)
                 .transition(.opacity)
                 .contentShape(.rect)
             }
             .buttonStyle(.poser)
             .disabled(isBusy)
-            .accessibilityLabel("Review takes")
+            .accessibilityLabel("Compare with the photo")
         } else {
-            Color.clear.frame(width: 76, height: 76).accessibilityHidden(true)
+            pileSlot { Color.clear }.hidden()
         }
+    }
+
+    /// The same size with and without photos, so the first one lands in the right place.
+    private func pileSlot(@ViewBuilder _ prints: () -> some View) -> some View {
+        VStack(spacing: 4) {
+            ZStack(content: prints).frame(width: 76, height: 66).tracked("pile", in: frames)
+            Text("Compare").font(.poser(13, .medium)).multilineTextAlignment(.center)
+        }
+        .frame(minHeight: 76)
     }
 
     private var swapButton: some View {
@@ -1347,9 +1424,13 @@ struct ShootView: View {
                 Group {
                     if let nextPose, let image = nextPose.preview() {
                         StickerView(image: image, asset: ReferenceCatalog.asset(id: nextPose.id)).id(nextPose.id)
+                            .transition(.pop(reduceMotion))
                     }
                 }
                 .frame(width: 80, height: 66)
+                .animation(reduceMotion ? .poserFade : .poserSlap, value: nextPose?.id)
+                // Shows where to go next once there is a take of this one.
+                .hops(board == nil ? 0 : 10, when: pile.count)
                 Text("Swap pose").font(.poser(13, .medium)).multilineTextAlignment(.center)
             }
             .frame(minWidth: 46, minHeight: 76)
@@ -1362,29 +1443,37 @@ struct ShootView: View {
 
     private var swapSheet: some View {
         VStack(spacing: 14) {
-            if offersDuo {
+            if let board { boardTabs(board).padding(.top, 24) }
+            if onBoard {
+                EmptyView()
+            } else if offersDuo {
                 soloDuo
                     .padding(.horizontal, 24)
-                    .padding(.top, 24)
-            } else {
+                    .padding(.top, board == nil ? 24 : 0)
+            } else if board == nil {
                 Text("Swap pose")
                     .font(.poser(20, .semibold))
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, 34)
             }
-            ScrollView {
-                if swapOptions.isEmpty {
-                    PigeonPair(look: .peck, height: 112).padding(.top, 70)
-                    message("No duo poses yet", "Add a photo of two people in Poses.").frame(maxWidth: .infinity)
-                }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 28) {
-                    ForEach(swapOptions) { option in
-                        poseButton(option)
+            ZStack {
+                ScrollView {
+                    let options = onBoard ? boardOptions : swapOptions
+                    if options.isEmpty {
+                        PigeonPair(look: .peck, height: 112).padding(.top, 70)
+                        message("No duo poses yet", "Add a photo of two people in Poses.").frame(maxWidth: .infinity)
                     }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 28) {
+                        ForEach(options) { option in
+                            poseButton(option)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 22)
+                    .padding(.bottom, 20)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 22)
-                .padding(.bottom, 20)
+                .id("\(isDuo)\(onBoard)")
+                .transition(.page(reduceMotion))
             }
         }
         .presentationDragIndicator(.visible)
@@ -1394,20 +1483,66 @@ struct ShootView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var onBoard: Bool { board != nil && swapsOnBoard }
+
+    private func boardTabs(_ board: BoardShoot) -> some View {
+        HStack(spacing: 22) {
+            ForEach([true, false], id: \.self) { own in
+                let selected = swapsOnBoard == own
+                Button {
+                    withAnimation(reduceMotion ? .poserFade : .poserRise) { swapsOnBoard = own }
+                } label: {
+                    Text(own ? board.name : "More poses").font(.poser(17, selected ? .semibold : .medium)).lineLimit(1)
+                        .foregroundStyle(selected ? .white : Color.poserSecondary)
+                        .padding(.vertical, 4)
+                        .overlay(alignment: .bottom) {
+                            if selected { Capsule().fill(.white).matchedGeometryEffect(id: "tab", in: tabLine).frame(height: 2) }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.poser)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+    }
+
+    private func isShot(_ pose: UUID) -> Bool {
+        board.map { shoots.takes(of: pose, on: $0.id) != nil } ?? false
+    }
+
+    /// What is left to shoot comes first, starting with what fits this place if it was scanned.
+    private var boardOptions: [PoseOption] {
+        let poses = board?.poses ?? []
+        let fitting = matches.map(\.id).filter(poses.contains)
+        let ordered = fitting + poses.filter { !fitting.contains($0) }
+        return (ordered.filter { !isShot($0) } + ordered.filter(isShot)).compactMap(option(for:))
+    }
+
+    private var upNext: PoseOption? {
+        boardOptions.first { !isShot($0.id) && !BoardShoot.everyone(in: $0.id).contains(pose?.id ?? $0.id) }
+            ?? swapOptions.first { $0.id != pose?.id }
+    }
+
     private var offersDuo: Bool { SoloDuoSwitch.isOffered(with: inspiration.items) }
 
     private var soloDuo: some View {
         SoloDuoSwitch(isDuo: isDuo, size: 28) { duo in
             UserDefaults.standard.set(duo, forKey: SoloDuoSwitch.key)
-            withAnimation(.poserFade) { isDuo = duo }
-            nextPose = swapOptions.first { $0.id != pose?.id }
+            withAnimation(reduceMotion ? .poserFade : .poserRise) { isDuo = duo }
+            nextPose = upNext
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var fitting: [PoseOption] {
-        ReferenceCatalog.withEveryone(matches.map(\.id)).lazy.compactMap(option(for:)).filter { !offersDuo || $0.isDuo == isDuo }.prefix(24).map { $0 }
+        let ids = ReferenceCatalog.withEveryone(matches.map(\.id))
+        return (ids.filter(isLeftOnBoard) + ids.filter { !isLeftOnBoard($0) }).lazy.compactMap(option(for:)).filter { !offersDuo || $0.isDuo == isDuo }.prefix(24).map { $0 }
     }
+
+    private func isLeftOnBoard(_ pose: UUID) -> Bool { board?.poses.contains(pose) == true && !isShot(pose) }
 
     private func results(_ image: UIImage, top: CGFloat) -> some View {
         let fitting = isScanning ? [] : fitting
@@ -1422,29 +1557,42 @@ struct ShootView: View {
             }
             if isScanning {
                 message("Looking around", "Finding poses that fit this place.").frame(minHeight: 144, alignment: .top)
-            } else if fitting.isEmpty {
-                if isDuo { PigeonPair(look: .peck, height: 112).padding(.top, -66) }
-                else { PigeonView(.peck, height: 128).padding(.top, -74).accessibilityHidden(true) }
-                if offersDuo, !matches.isEmpty { soloDuo.padding(.horizontal, 20).padding(.top, 14) }
-                message(isDuo ? "No duo poses fit this place yet" : "Nothing fits this place yet", "Try another angle, or\npick any pose you like.")
-                    .frame(minHeight: 162, alignment: .top)
-                buttons("Scan again", action: scanAgain)
             } else {
-                Color.clear.frame(height: offersDuo ? 418 : 358)
-                    .overlay(alignment: .top) { if offersDuo { soloDuo.padding(.horizontal, 20).padding(.top, 12) } }
+                if fitting.isEmpty {
+                    Group {
+                        if isDuo { PigeonPair(look: .peck, height: 112).padding(.top, -66) }
+                        else { PigeonView(.peck, height: 128).padding(.top, -74).accessibilityHidden(true) }
+                    }
+                    .zIndex(1)
+                    .transition(.page(reduceMotion))
+                }
+                // One switch for both, so it glides to its new place.
+                if offersDuo, !matches.isEmpty { soloDuo.padding(.horizontal, 20).padding(.top, fitting.isEmpty ? 14 : 12).zIndex(1) }
+                if fitting.isEmpty {
+                    VStack(spacing: 0) {
+                        message(isDuo ? "No duo poses fit this place yet" : "Nothing fits this place yet", "Try another angle, or\npick any pose you like.")
+                            .frame(minHeight: 162, alignment: .top)
+                        buttons("Scan again", action: scanAgain)
+                    }
+                    .transition(.page(reduceMotion))
+                } else {
+                    Color.clear.frame(height: offersDuo ? 360 : 358)
+                }
             }
         }
         .overlay(alignment: .bottom) {
             if !fitting.isEmpty {
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .bottom, spacing: 14) {
-                        ForEach(Array(fitting.enumerated()), id: \.element.id) { index, option in
-                            photoButton(option)
-                                .offset(y: matchesShown || reduceMotion ? 0 : 380)
-                                .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: matchesShown)
+                Dealt { shown in
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .bottom, spacing: 14) {
+                            ForEach(Array(fitting.enumerated()), id: \.element.id) { index, option in
+                                photoButton(option)
+                                    .offset(y: shown || reduceMotion ? 0 : 380)
+                                    .animation(.poserFly.delay(Double(min(index, 4)) * 0.06), value: shown)
+                            }
                         }
+                        .scrollTargetLayout()
                     }
-                    .scrollTargetLayout()
                 }
                 .contentMargins(.horizontal, 20, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
@@ -1452,8 +1600,8 @@ struct ShootView: View {
                 .scrollClipDisabled()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 42)
-                .onAppear { matchesShown = true }
-                .onDisappear { matchesShown = false }
+                .id(isDuo)
+                .transition(.asymmetric(insertion: reduceMotion ? .opacity : .identity, removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
         }
     }
@@ -1524,6 +1672,9 @@ struct ShootView: View {
             return PoseOption(id: id, title: asset.pose?.capitalized ?? "Reference pose", isDuo: asset.isDuo,
                               preview: { asset.preview }, fullImage: { asset.image ?? asset.preview })
         }
+        if let shared = sharing.pose(id), let choice = sharing.choice(for: shared) {
+            return PoseOption(id: id, title: shared.title, isDuo: choice.isDuo, pair: choice.pair, preview: { choice.image }, fullImage: { choice.image })
+        }
         guard let item = inspiration.items.first(where: { $0.id == id }) else { return nil }
         return PoseOption(id: id, title: item.title, isDuo: item.isDuo, pair: item.pair, preview: { inspiration.image(for: item) },
                           fullImage: { inspiration.poseImage(for: item) })
@@ -1550,6 +1701,15 @@ struct ShootView: View {
         } label: {
             if let preview = option.preview() {
                 ReferencePhoto(image: preview, asset: ReferenceCatalog.asset(id: option.id))
+                    .overlay(alignment: .bottomLeading) {
+                        if let board, isLeftOnBoard(option.id) {
+                            Text(board.name).font(.poser(13, .semibold)).foregroundStyle(.black).lineLimit(1)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(.white, in: .capsule)
+                                .arrives(after: 0.4)
+                                .padding(8)
+                        }
+                    }
                     .frame(maxWidth: 300).frame(height: 300, alignment: .bottom)
                     .contentShape(.rect)
             }
@@ -1574,9 +1734,20 @@ struct ShootView: View {
             .overlay(alignment: .topTrailing) {
                 if pose?.id == option.id { PickedMark() }
             }
+            .overlay(alignment: .bottom) {
+                if onBoard, isShot(option.id) {
+                    HStack(spacing: 4) {
+                        Icon(name: "check", size: 14)
+                        Text("Shot").font(.poser(13, .semibold))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .foregroundStyle(.black)
+                    .background(.white, in: .capsule)
+                }
+            }
         }
         .buttonStyle(.poser)
-        .accessibilityLabel(option.title)
+        .accessibilityLabel(onBoard && isShot(option.id) ? "\(option.title), shot" : option.title)
         .accessibilityAddTraits(pose?.id == option.id ? .isSelected : [])
     }
 
@@ -1638,7 +1809,8 @@ struct ShootView: View {
     private func save(_ take: PendingTake) -> Bool {
         do {
             let shot = try shoots.add(photo: take.image, reference: take.reference.image,
-                                      referenceID: take.reference.id, createdAt: take.date, pair: take.reference.pair)
+                                      referenceID: take.reference.id, createdAt: take.date, pair: take.reference.pair,
+                                      board: board.flatMap { $0.has(take.reference.id) ? $0.id : nil })
             if reduceMotion {
                 withAnimation(.easeOut(duration: 0.15)) { pile.insert(shot, at: 0) }
             } else {
@@ -1686,6 +1858,9 @@ struct ShootView: View {
                 }
             }
             if index % 16 == 15 { await Task.yield() }
+        }
+        for case let pose? in board?.poses.map(sharing.pose) ?? [] {
+            if let photo = sharing.image(for: pose.id) { candidates.append(SceneCandidate(id: pose.id, image: photo.resized(maxDimension: 320))) }
         }
         let result = await ReferenceSearch.sceneMatches(for: image, inspiration: candidates, limit: .max)
         guard !Task.isCancelled else { return }

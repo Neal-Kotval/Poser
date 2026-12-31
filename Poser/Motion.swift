@@ -35,6 +35,49 @@ struct JumpFrom: Transition {
     }
 }
 
+/// Comes over from somewhere else on the page at the size it had there. Sideways is steady and the drop springs, which makes the arc.
+struct FliesIn: ViewModifier {
+    @State private var start: CGSize
+    @State private var there = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(from start: CGSize) { _start = State(initialValue: start) }
+
+    func body(content: Content) -> some View {
+        let there = there || reduceMotion || start == .zero
+        content
+            .scaleEffect(there ? 1 : 3)
+            .offset(y: there ? 0 : start.height)
+            .animation(.spring(duration: 0.5, bounce: 0.2), value: there)
+            .offset(x: there ? 0 : start.width)
+            .animation(.easeOut(duration: 0.36), value: there)
+            .onAppear { self.there = true }
+    }
+}
+
+/// Pops up a moment after what it sits on.
+private struct Arrives: ViewModifier {
+    let delay: Double
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(shown || reduceMotion ? 1 : 0.5, anchor: .bottom)
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .animation(.poserSlap.delay(delay), value: shown)
+            .onAppear { shown = true }
+    }
+}
+
+/// Tells its content once it is on screen, so what is new on it can come in one after another.
+struct Dealt<Content: View>: View {
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var shown = false
+
+    var body: some View { content(shown).onAppear { shown = true } }
+}
+
 private struct Hop<Trigger: Equatable>: ViewModifier {
     let height: CGFloat
     let trigger: Trigger
@@ -53,6 +96,7 @@ private struct Hop<Trigger: Equatable>: ViewModifier {
 }
 
 extension View {
+    func arrives(after delay: Double) -> some View { modifier(Arrives(delay: delay)) }
     func hops(_ height: CGFloat, when trigger: some Equatable) -> some View { modifier(Hop(height: height, trigger: trigger)) }
 }
 
@@ -80,8 +124,10 @@ extension ButtonStyle where Self == PoserPressStyle {
 struct PigeonView: View {
     enum Clip: String {
         case land, idle, snap, look, peck, wave, nap, wake
-        /// Only the two in a duo pose have this one.
-        case cheer
+        /// Only the two in a duo pose have these. `raise` leads from standing into `cheer`.
+        case raise, cheer
+        /// For the pages where sharing says no: looking closely, a print with nothing on it, camera put down, too young.
+        case check, blank, down, chick
         /// Landing without its own path, for when the view itself is moving.
         case fly
 
@@ -92,8 +138,9 @@ struct PigeonView: View {
             case .land, .idle, .snap, .fly: "tourist"
             case .look: "back"
             case .peck: "peck"
-            case .wave, .cheer: "pose"
+            case .wave, .raise, .cheer: "pose"
             case .nap, .wake: "nap"
+            case .check, .blank, .down, .chick: "pigeon-\(rawValue)"
             }
         }
 
@@ -102,13 +149,12 @@ struct PigeonView: View {
             switch self {
             case .nap, .wake: 0.876
             case .peck: 0.772
-            case .cheer: 1.03
             default: 1
             }
         }
     }
 
-    /// The two people in a duo pose, by where they stand. They pose for the photo, so neither has a camera, and they only `land`, `fly` and `cheer`.
+    /// The two people in a duo pose, by where they stand. They pose for the photo, so neither has a camera, and they only `land`, `fly`, `peck`, `raise` and `cheer`.
     enum Partner: String { case blue, pink }
 
     fileprivate struct Reel: Decodable {
@@ -168,7 +214,7 @@ struct PigeonView: View {
                         .frame(width: shown.box[2] * shown.size * height, height: shown.box[3] * shown.size * height)
                         .offset(x: ((shown.box[0] + shown.move[0]) * shown.size + (aspect - shown.width * shown.size) / 2) * height,
                                 y: ((shown.box[1] + shown.move[1] - 1) * shown.size + 1) * height)
-                } else if reduceMotion || clips[0] != .land {
+                } else if reduceMotion || clips[0] != .land && partner == nil {
                     Image(partner.map { "pigeon-\($0.rawValue)-wing" } ?? clips[0].still).resizable().frame(width: height * aspect, height: height)
                 }
             }
@@ -197,20 +243,30 @@ struct PigeonView: View {
 
     private func play(_ clip: Clip, _ reel: Reel) async {
         let moves = clip == .fly ? nil : reel.moves
-        let clock = ContinuousClock()
+        let clock = ContinuousClock(), name = name(clip)
+        // Decoding can take longer than a tick, so it stays a few frames ahead.
+        var ahead: [Int: Task<UIImage?, Never>] = [:]
+        defer { ahead.values.forEach { $0.cancel() } }
+        func prepare(from tick: Int) {
+            let next = Set(reel.frames[tick..<min(tick + 10, reel.frames.count)])
+            for frame in ahead.keys where !next.contains(frame) { ahead.removeValue(forKey: frame)?.cancel() }
+            for frame in next where ahead[frame] == nil { ahead[frame] = Task { await Self.load(name, frame) } }
+        }
+        prepare(from: 0)
+        _ = await ahead[reel.frames[0]]?.value
         let start = clock.now
         var last = -1
         while !Task.isCancelled {
-            let tick = Int(start.duration(to: clock.now) / .seconds(1) * Self.rate)
-            guard tick < reel.frames.count else { return }
-            let index = tick
+            let index = Int(start.duration(to: clock.now) / .seconds(1) * Self.rate)
+            guard index < reel.frames.count else { return }
+            prepare(from: index)
             if reel.frames[index] != last || moves != nil,
-               let image = await Self.load(name(clip), reel.frames[index]), !Task.isCancelled {
+               let image = await ahead[reel.frames[index]]?.value, !Task.isCancelled {
                 last = reel.frames[index]
                 shown = Shown(image: image, box: reel.box, move: moves?[index] ?? [0, 0],
                               size: clip.crouch / clips[0].crouch, width: reel.box[4])
             }
-            try? await clock.sleep(until: start + .seconds(Double(tick + 1) / Self.rate))
+            try? await clock.sleep(until: start + .seconds(Double(index + 1) / Self.rate))
         }
     }
 
@@ -232,19 +288,23 @@ struct PigeonPair: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: height * (look == .peck ? 0.04 : 0.01)) {
-            still(.blue)
-            Group {
-                // Its film is wider than the bird, so it borrows the still's place.
-                if lands, !reduceMotion {
-                    still(.pink).hidden().overlay { PigeonView([.land], height: height, repeats: false, partner: .pink).fixedSize() }
-                } else {
-                    still(.pink)
-                }
-            }
-            .scaleEffect(x: -1)
+            bird(.blue)
+            bird(.pink).scaleEffect(x: -1)
         }
         .fixedSize()
         .accessibilityHidden(true)
+    }
+
+    /// The films are wider than the bird, so they borrow the still's place.
+    @ViewBuilder private func bird(_ partner: PigeonView.Partner) -> some View {
+        if look == .peck, !reduceMotion {
+            // The still is only as tall as a bird bending down, and films are sized by a standing one.
+            still(partner).hidden().overlay(alignment: .bottomLeading) { PigeonView([.peck], height: height * 605 / 463, partner: partner).fixedSize() }
+        } else if lands, partner == .pink, !reduceMotion {
+            still(partner).hidden().overlay { PigeonView([.land], height: height, repeats: false, partner: partner).fixedSize() }
+        } else {
+            still(partner)
+        }
     }
 
     private func still(_ partner: PigeonView.Partner) -> some View {
@@ -436,6 +496,7 @@ struct HandoverView: View {
     @State private var area: CGSize = .zero
     @State private var ready = 0
     @State private var perched = false
+    @State private var joined = false
     @State private var flashes = 0
     @State private var flown = false
     @State private var flight: CGFloat = 0
@@ -469,7 +530,7 @@ struct HandoverView: View {
                 if perched {
                     if pose.isDuo {
                         pigeon(.blue, onRight: false, travel: height)
-                        pigeon(.pink, onRight: true, travel: height)
+                        if joined || reduceMotion { pigeon(.pink, onRight: true, travel: height) }
                     } else {
                         pigeon(onRight: perchesRight, travel: height)
                     }
@@ -490,12 +551,16 @@ struct HandoverView: View {
             guard !Task.isCancelled, phase == .open else { return }
             // Tall text leaves the photo too short to share.
             perched = area.height > 300
-            try? await Task.sleep(for: .milliseconds(320))
+            // A beat behind the other one, or they look like a mirror.
+            try? await Task.sleep(for: .milliseconds(130))
+            joined = true
+            // Starting the camera holds everything up for a moment, so it waits until the pigeons stand still.
+            try? await Task.sleep(for: .milliseconds(perched && !reduceMotion ? 1170 : 190))
             guard !Task.isCancelled, phase == .open else { return }
             onOpen()
             guard perched, !reduceMotion, !pose.isDuo else { return }
             // The moment its camera goes off: 1.6 seconds of landing, then 0.86 into the snap.
-            try? await Task.sleep(for: .milliseconds(2140))
+            try? await Task.sleep(for: .milliseconds(1160))
             if !Task.isCancelled, phase == .open { flashes += 1 }
         }
     }
@@ -504,7 +569,8 @@ struct HandoverView: View {
         VStack(spacing: 24) {
             Color.clear
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                    if area == .zero { area = size }
+                    // The first size can be from before the screen has its real one.
+                    if area == .zero || phase == .start || phase == .open { area = size }
                 }
                 .overlay {
                     Image(uiImage: pose.image).resizable().interpolation(.high).scaledToFill()
@@ -576,7 +642,7 @@ struct HandoverView: View {
     /// Whoever shoots, or one of the two who pose.
     private func pigeon(_ partner: PigeonView.Partner? = nil, onRight: Bool, travel: CGFloat) -> some View {
         let height = min(area.height * 0.18, 150), side: CGFloat = onRight ? 1 : -1
-        let stay: [PigeonView.Clip] = partner == nil ? [.land, .snap, .idle, .idle, .snap, .idle, .idle, .snap, .idle] : [.land, .cheer]
+        let stay: [PigeonView.Clip] = partner == nil ? [.land, .snap, .idle, .idle, .snap, .idle, .idle, .snap, .idle] : [.land, .raise, .cheer]
         // It turns around to fly off the way it came.
         return PigeonView(flown ? [.fly] : stay, height: height, turn: flown ? 1 : 0, partner: partner)
             .scaleEffect(x: onRight != flown ? -1 : 1)
@@ -623,20 +689,21 @@ private struct LeftBehind: View {
     @ObservedObject var camera: CameraModel
     let area: CGSize
     let shown: Bool
-    @State private var bodies: [Body3D] = []
+    @State private var body3D: Body3D?
 
-    private func start(_ side: Int) -> (scale: CGFloat, offset: CGSize) {
-        guard camera.guides.indices.contains(side), bodies.indices.contains(side), camera.finderSize.height > 0, pose.image.size.height > 0 else { return (1, .zero) }
+    /// Everyone moves together, so the first one says how far.
+    private var start: (scale: CGFloat, offset: CGSize) {
+        guard let guide = camera.guides.first, let body3D, camera.finderSize.height > 0, pose.image.size.height > 0 else { return (1, .zero) }
         let photo = pose.image.size.width / pose.image.size.height
-        let there = camera.guides[side].moved { FrameMapping.viewPoint($0, frameAspect: camera.aspect, viewSize: camera.finderSize) }
-        return there.fit(onto: bodies[side].moved { FrameMapping.viewPoint($0, frameAspect: photo, viewSize: area) })
+        let there = guide.moved { FrameMapping.viewPoint($0, frameAspect: camera.aspect, viewSize: camera.finderSize) }
+        return there.fit(onto: body3D.moved { FrameMapping.viewPoint($0, frameAspect: photo, viewSize: area) })
     }
 
     var body: some View {
+        let start = start
         ZStack {
-            ForEach(Array((camera.finderSize == .zero ? [] : camera.guides).enumerated()), id: \.offset) { side, guide in
-                let start = start(side)
-                PoseFigure(target: guide, live: [:], aspect: camera.aspect, corrections: [], framing: .hold, isPink: side == 1)
+            if camera.finderSize != .zero, !camera.guides.isEmpty {
+                PoseFigure(targets: camera.guides, live: [:], aspect: camera.aspect, corrections: [], framing: .hold)
                     .frame(width: camera.finderSize.width, height: camera.finderSize.height)
                     .scaleEffect(shown ? 1 : start.scale, anchor: .topLeading)
                     .offset(shown ? .zero : start.offset)
@@ -645,10 +712,7 @@ private struct LeftBehind: View {
                     .animation(.easeOut(duration: 0.16), value: shown)
             }
         }
-        .task {
-            let read = await PoseReadings.read(pose).value
-            bodies = [read?.shotSpec.body, read?.partner?.body].compactMap { $0 }
-        }
+        .task { body3D = await PoseReadings.read(pose).value?.shotSpec.body }
     }
 }
 
@@ -699,6 +763,23 @@ struct SleepyPigeon: View {
 }
 
 extension AnyTransition {
+    /// The new page rises in while the old one gets out of the way.
+    static func page(_ reduceMotion: Bool) -> AnyTransition {
+        .asymmetric(insertion: reduceMotion ? .opacity : .offset(y: 28).combined(with: .opacity),
+                    removal: .opacity.animation(.easeOut(duration: 0.1)))
+    }
+
+    /// A sticker popping up next to a title.
+    static func pop(_ reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(insertion: .scale(scale: 0.5, anchor: .bottom).combined(with: .opacity).animation(.poserSlap),
+                                              removal: .opacity.animation(.easeOut(duration: 0.08)))
+    }
+
+    /// A mark that says something is picked.
+    static func mark(_ reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity)
+    }
+
     /// How the black bars at the bottom come and go.
     static func bar(_ reduceMotion: Bool) -> AnyTransition {
         reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)

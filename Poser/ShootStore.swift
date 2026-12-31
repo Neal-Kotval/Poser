@@ -17,6 +17,8 @@ struct CompletedShot: Codable, Identifiable, Equatable {
     var pair: [Body3D]?
     /// Which of the two the sticker is of, or both.
     var peeled: Int?
+    /// The board it was shot from.
+    var board: UUID?
     var isDuo: Bool { pair != nil }
     var poseID: UUID { referenceID ?? id }
 }
@@ -108,6 +110,13 @@ final class ShootStore: ObservableObject {
         }
     }
 
+    /// `-PoserAddDuoShot dupe-…` saves that library photo as a duo shot next to the real ones, to try peeling without a shoot.
+    func addDemoDuo(_ name: String) {
+        guard let item = ReferenceCatalog.everything.first(where: { $0.assetName == name }),
+              let image = item.image ?? item.preview, let pair = item.pair else { return }
+        _ = try? add(photo: image, reference: image, referenceID: item.id, pair: pair)
+    }
+
     private func demoTake(_ reference: UIImage, variation: Int) -> UIImage {
         guard variation > 0 else { return reference }
         let factor = 1 + CGFloat(variation) * 0.045
@@ -123,6 +132,13 @@ final class ShootStore: ObservableObject {
         }
     }
     #endif
+
+    /// What was shot of a pose from this board. Older takes of the same pose don't count.
+    func takes(of pose: UUID, on board: UUID) -> ShotPose? {
+        let everyone = BoardShoot.everyone(in: pose)
+        let takes = shots.filter { $0.board == board && everyone.contains($0.poseID) }
+        return takes.isEmpty ? nil : ShotPose(id: pose, takes: takes)
+    }
 
     var outings: [ShotOuting] { ShotOuting.group(shots) }
 
@@ -155,7 +171,7 @@ final class ShootStore: ObservableObject {
 
     @discardableResult
     func add(photo: UIImage, reference: UIImage, matchScore: Int? = nil,
-             referenceID: UUID? = nil, createdAt: Date = Date(), pair: [Body3D]? = nil) throws -> CompletedShot {
+             referenceID: UUID? = nil, createdAt: Date = Date(), pair: [Body3D]? = nil, board: UUID? = nil) throws -> CompletedShot {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let id = UUID()
         let photoFilename = "\(id.uuidString)-photo.jpg"
@@ -167,7 +183,7 @@ final class ShootStore: ObservableObject {
             try jpeg(reference).write(to: referenceURL, options: .lockedWithPhone)
             let shot = CompletedShot(id: id, createdAt: createdAt, photoFilename: photoFilename,
                                      referenceFilename: referenceFilename, matchScore: matchScore,
-                                     referenceID: referenceID, pair: pair)
+                                     referenceID: referenceID, pair: pair, board: board)
             let updated = ([shot] + shots).sorted { $0.createdAt > $1.createdAt }
             try persist(updated)
             keepOriginal(photo, for: shot)
@@ -275,33 +291,21 @@ final class ShootStore: ObservableObject {
     func scoreMissingMatches() async {
         for shot in shots where shot.matchScore == nil && !scoringAttempted.contains(shot.id) {
             scoringAttempted.insert(shot.id)
-            guard let photo = photo(for: shot), let reference = ReferenceCatalog.asset(id: shot.poseID)?.alone ?? reference(for: shot),
-                  let score = if let pair = shot.pair { await Self.matchScore(pair: pair, in: reference, shot: photo) }
-                    else { await Self.matchScore(reference: reference, shot: photo) } else { continue }
+            guard let reference = reference(for: shot),
+                  let score = await Self.matchScore(PoseChoice(id: shot.poseID, image: reference, pair: shot.pair), take: PoseReadings.take(shot, photo: photo(for: shot)).value) else { continue }
             try? update(shot.id) { $0.matchScore = score }
         }
     }
 
-    static func matchScore(reference: UIImage, shot: UIImage) async -> Int? {
-        guard let target = try? await AnalysisService.analyze(reference),
-              let live = try? await AnalysisService.analyze(shot) else { return nil }
-        if let wanted = target.shotSpec.body, let body = live.shotSpec.body,
-           let match = PoseMatcher.compare(references: [BodyShape(wanted, aspect: target.shotSpec.imageAspect)],
-                                           live: BodyShape(body, aspect: live.shotSpec.imageAspect)) {
-            return match.score
+    /// Two people are as good as the one who is further off, because the photo needs both.
+    static func matchScore(_ pose: PoseChoice, take: PhotoAnalysis?) async -> Int? {
+        guard let take, let target = await PoseReadings.read(pose).value else { return nil }
+        let scores = zip(target.people, take.people).compactMap { wanted, live -> Int? in
+            guard let reference = wanted.body, let body = live.body else { return nil }
+            return PoseMatcher.compare(references: [BodyShape(reference, aspect: wanted.imageAspect)], live: BodyShape(body, aspect: live.imageAspect))?.score
         }
-        return PoseMatcher.compare(reference: target.poseSkeleton, live: live.poseSkeleton)?.score
-    }
-
-    /// As good as the one who is further off, because the photo needs both.
-    static func matchScore(pair: [Body3D], in reference: UIImage, shot: UIImage) async -> Int? {
-        guard let found = try? await ImportInspection.inspect(shot, includeStickers: false),
-              let live = found.pair(of: Set(found.people.sorted { $0.size > $1.size }.prefix(2).map(\.id))) else { return nil }
-        let scores = zip(pair, live).compactMap { wanted, body in
-            PoseMatcher.compare(references: [BodyShape(wanted, aspect: reference.size.width / reference.size.height)],
-                                live: BodyShape(body, aspect: found.photo.size.width / found.photo.size.height))?.score
-        }
-        return scores.count == 2 ? scores.min() : nil
+        if scores.count == target.people.count { return scores.min() }
+        return pose.isDuo ? nil : PoseMatcher.compare(reference: target.poseSkeleton, live: take.poseSkeleton)?.score
     }
 
     func peel(_ person: Int?, of shot: CompletedShot) throws { try update(shot.id) { $0.peeled = person } }
@@ -343,7 +347,7 @@ final class ShootStore: ObservableObject {
     /// The same photo, but for its sticker. `StickerRenderer` reads who it is of from the end.
     func stickerURL(for shot: CompletedShot) -> URL {
         let url = photoURL(for: shot)
-        return shot.peeled.flatMap { URL(string: "\(url.absoluteString)#\($0)") } ?? url
+        return shot.peeled.flatMap { StickerRenderer.side($0, of: url) } ?? url
     }
 
     func photo(for shot: CompletedShot) -> UIImage? {
@@ -351,8 +355,10 @@ final class ShootStore: ObservableObject {
     }
 
     func reference(for shot: CompletedShot) -> UIImage? {
-        UIImage(contentsOfFile: folder.appendingPathComponent(shot.referenceFilename).path)
+        UIImage(contentsOfFile: referenceURL(for: shot).path)
     }
+
+    func referenceURL(for shot: CompletedShot) -> URL { folder.appendingPathComponent(shot.referenceFilename) }
 
     private func jpeg(_ image: UIImage) throws -> Data {
         guard let data = image.resizedJPEGData(maxDimension: Self.workingSize, quality: 0.84) else {
