@@ -1549,12 +1549,12 @@ final class LiveCoachTests: XCTestCase {
         for second in 8...16 { _ = kind(scale: 1.2, after: Double(second)) }
         // Not a match, so it must not claim one.
         XCTAssertEqual(kind(scale: 1.2, after: 17), .checkSetup)
-        XCTAssertEqual(coach.instruction, .checkSetup, "the photo can't move a wall")
+        XCTAssertEqual(coach.instruction, .takeFew)
         coach.guidePlacement = PoseGuidePlacement(scale: 0.99)
         XCTAssertEqual(kind(scale: 1.2, after: 17.5), .stepBack)
     }
 
-    func testAPoseThatWordsDontFixAsksForThePhoto() throws {
+    func testAPoseThatWordsDontFixMovesOn() throws {
         let raised = try person(leftElbow: SIMD3(0.43, 0.5, 0), leftWrist: SIMD3(0.68, 0.5, 0)), coach = bodyCoach(toward: raised), start = Date()
         func tip(_ body: Body3D, from: Double, seconds: Double) -> CoachInstruction {
             var tip = CoachInstruction.checkSetup
@@ -1563,11 +1563,78 @@ final class LiveCoachTests: XCTestCase {
         }
         let down = try person()
         XCTAssertEqual(tip(down, from: 0, seconds: 2).correction, .leftWrist)
-        XCTAssertEqual(tip(down, from: 2, seconds: 40), .showPhoto)
-        XCTAssertEqual(CoachInstruction.showPhoto.mirrorText, "Look at the photo")
+        XCTAssertEqual(tip(down, from: 2, seconds: 40), .takeFew)
         coach.retry()
-        XCTAssertEqual(tip(down, from: 42, seconds: 2).correction, .leftWrist, "they saw the photo, so it helps again")
+        XCTAssertEqual(tip(down, from: 42, seconds: 2).correction, .leftWrist, "a new round, so it gets another go")
         XCTAssertEqual(tip(raised, from: 44, seconds: 3), .hold)
+    }
+
+    func testARoundHasTwoPoseTipsAndThenItIsTimeToShoot() {
+        var arm = CoachInstruction.adjustPose("Raise your left arm"), leg = CoachInstruction.adjustPose("Bend your left leg")
+        (arm.correction, leg.correction) = (.leftWrist, .leftAnkle)
+        let turn = CoachInstruction.subjectTurn(degrees: 60), start = Date()
+        func play(_ round: inout ShootRound, _ tip: CoachInstruction, _ seconds: ClosedRange<Double>, isOff: Bool = true) -> CoachInstruction {
+            stride(from: seconds.lowerBound, through: seconds.upperBound, by: 0.1).map { round.line(for: tip, isOff: { _ in isOff }, now: start + $0) }.last!
+        }
+        var round = ShootRound()
+        XCTAssertEqual(play(&round, .findSubject, 0...9), .findSubject, "waiting for someone costs nothing")
+        XCTAssertEqual(play(&round, .aimUp, 9...12), .aimUp)
+        XCTAssertEqual(play(&round, turn, 12...12.5), turn, "too short to read, so it doesn't count")
+        XCTAssertEqual(play(&round, arm, 12.6...15), arm)
+        XCTAssertEqual(play(&round, leg, 15.1...17.5), leg)
+        XCTAssertEqual(play(&round, arm, 17.6...18), arm, "still one of the two")
+        XCTAssertEqual(play(&round, .lean(on: nil), 18.1...18.2), .takeFew)
+        XCTAssertEqual(play(&round, .aimUp, 18.3...19), .takeFew, "no tips while shooting")
+        XCTAssertEqual(play(&round, .lostSubject, 19.1...19.2), .lostSubject)
+        XCTAssertEqual(play(&round, .hold, 19.3...19.4), .hold, "the ring still turns blue")
+        XCTAssertEqual(play(&round, arm, 19.5...19.6), .takeFew)
+
+        var stuck = ShootRound()
+        XCTAssertEqual(play(&stuck, arm, 0...9), arm)
+        XCTAssertEqual(play(&stuck, arm, 9.1...11), .takeFew)
+        var phone = ShootRound()
+        XCTAssertEqual(play(&phone, .aimUp, 0...19), .aimUp)
+        XCTAssertEqual(play(&phone, .aimDown, 19.1...21), .takeFew)
+    }
+
+    func testGoingAgainStartsWithTheOneFix() {
+        let hair = CoachInstruction.place(.face, hand: .rightWrist, both: false, inPocket: false), start = Date()
+        func after(_ seconds: Double, _ tip: CoachInstruction, isOff: Bool) -> CoachInstruction {
+            var round = ShootRound(fix: hair), line = round.line(for: .lostSubject, now: start - 5)
+            XCTAssertTrue(line.isAgain, "shown while the phone changes hands")
+            for step in 0...Int(seconds * 10) { line = round.line(for: tip, isOff: { _ in isOff }, now: start + Double(step) / 10) }
+            return line
+        }
+        XCTAssertEqual(after(9, .aimUp, isOff: true).correction, .rightWrist)
+        XCTAssertEqual(after(11, .subjectTurn(degrees: 60), isOff: true), .takeFew, "nothing else about the pose")
+        XCTAssertTrue(after(1.5, .hold, isOff: false).isAgain, "long enough to read")
+        XCTAssertEqual(after(3, .hold, isOff: false), .hold)
+        XCTAssertEqual(after(3, .aimUp, isOff: false), .aimUp)
+
+        func said(_ tip: CoachInstruction, isMirror: Bool = false) -> String {
+            var tip = tip
+            tip.isAgain = true
+            return tip.line(isMirror: isMirror)
+        }
+        XCTAssertEqual(said(hair), "This time: right hand to their face or hair")
+        XCTAssertEqual(said(hair, isMirror: true), "This time: left hand to your face or hair")
+        XCTAssertEqual(said(.place(.hip, hand: .leftWrist, both: true, inPocket: true)), "This time: both hands in their pockets")
+        XCTAssertEqual(said(.place(.crossed, hand: .leftWrist, both: true, inPocket: false)), "This time, ask them to cross their arms")
+        XCTAssertEqual(said(.showLegs), "This time, ask them to move to where their legs show")
+        var left = hair
+        left.who = .left
+        XCTAssertEqual(said(left), "This time, ask the one on the left to bring this hand to their face or hair")
+    }
+
+    func testTheFixIsOffUntilTheyDoIt() throws {
+        let raised = try person(leftElbow: SIMD3(0.43, 0.5, 0), leftWrist: SIMD3(0.68, 0.5, 0)), coach = bodyCoach(toward: raised), start = Date()
+        var arm = CoachInstruction.adjustPose("Raise your left arm")
+        arm.correction = .leftWrist
+        XCTAssertTrue(coach.isOff(arm), "nobody there yet")
+        for step in 0..<20 { coach.update(reading: reading(try person()), pitchDegrees: nil, rollDegrees: 0, now: start + Double(step) / 10) }
+        XCTAssertTrue(coach.isOff(arm))
+        for step in 20..<50 { coach.update(reading: reading(raised), pitchDegrees: nil, rollDegrees: 0, now: start + Double(step) / 10) }
+        XCTAssertFalse(coach.isOff(arm))
     }
 
     func testATipThatNeverHelpsGoesAwayEvenIfTheyKeepMoving() throws {

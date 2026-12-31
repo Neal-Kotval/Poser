@@ -106,6 +106,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
     private let closeLooker = CloseLooker()
     private var analyzedTargetID: UUID?
     private var coach: LiveCoach?
+    private var round = ShootRound()
     /// The people in the photo.
     private var specs: [ShotSpec] = []
     /// Real shoots to replay on a Mac. Only debug builds on a phone keep them.
@@ -234,7 +235,7 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         guides = coach.guideBodies.compactMap { $0 }
         guard coach.canJudgePose else { return }
         self.coach = coach
-        instruction = specs.count > 1 ? .lineUp : .start(for: spec)
+        instruction = round.line(for: specs.count > 1 ? .lineUp : .start(for: spec))
         matchedSides = specs.count > 1 ? [false, false] : []
         targetLock.withLock { target = (UUID(), coach.targetBoxes) }
     }
@@ -308,13 +309,19 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         return coach
     }
 
-    func retryTips() { coach?.retry() }
+    /// `fix` is what compare said to change.
+    func startRound(fix: CoachInstruction? = nil) {
+        round = ShootRound(fix: fix)
+        guard let coach else { return }
+        coach.retry()
+        instruction = round.line(for: .lostSubject)
+    }
 
     private func loseSubject() {
         guard coach != nil, !live.isEmpty || instruction.kind != .findSubject else { return }
         live = [:]
         if followed != nil { follow(Self.center) }
-        instruction = .lostSubject
+        instruction = round.line(for: .lostSubject)
         frame = AutoFrame()
         forgetDetails()
         closeLooker.resetSubject()
@@ -340,7 +347,6 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         let now = Date()
         let next = coach.update(readings: readings, pitchDegrees: pitch, rollDegrees: roll, now: now)
         for (person, look) in coach.matchedLooks.enumerated() { if let look { closeLooker.lookAgain(after: look, person: person) } }
-        closeLooker.follow(coach.asked)
         let region = coach.visibleRegion
         if frame != coach.frame { frame = coach.frame }
         if let ratio = seen[0].frameAspect, ratio != aspect {
@@ -350,10 +356,12 @@ final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         }
         let isDuo = specs.count > 1, sides = isDuo ? coach.sides.map(\.isMatched) : []
         if sides != matchedSides { matchedSides = sides }
+        var shown = round.line(for: !isDuo && next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next, isOff: coach.isOff, now: now)
+        // The small model mixes up the limbs of two people who touch.
+        closeLooker.follow(isDuo ? [] : shown.corrections)
         // Readings follow people around, so who is on which side now goes by where they are.
         let across = seen.sorted { ($0.body?.middle.x ?? $0.subjectBox!.midX) < ($1.body?.middle.x ?? $1.subjectBox!.midX) }
-        let reading = next.who == .right ? across[across.count - 1] : across[0]
-        var shown = !isDuo && next.kind == .hold && coach.poseMatch == nil ? .checkSetup : next
+        let reading = shown.who == .right ? across[across.count - 1] : across[0]
         subject = reading.subjectBox
         subjectBody = reading.body
         let canCheck = referenceDetails != nil && ![.serious, .critical].contains(ProcessInfo.processInfo.thermalState)
@@ -873,6 +881,8 @@ struct ShootView: View {
     @State private var savedBanner = false
     @State private var bannerTask: Task<Void, Never>?
     @State private var scoring = false
+    /// Photos since the phone was last handed over.
+    @State private var roundPhotos = 0
     /// The first line after the phone changes hands, so the friend knows what the figure is for.
     @State private var introducing: Bool
     @State private var focusMark: FocusMark?
@@ -945,7 +955,13 @@ struct ShootView: View {
     }
 
     var body: some View {
-        cameraScreen
+        withSheets
+            .task(id: review?.id) {
+                guard review != nil else { return }
+                // Once nobody can see the line change under it.
+                do { try await Task.sleep(for: .seconds(0.5)) } catch { return }
+                roundPhotos = 0
+            }
             // Both close buttons are in the same spot, so a double tap would close the camera too.
             .allowsHitTesting(review == nil)
             .accessibilityHidden(review != nil)
@@ -955,13 +971,58 @@ struct ShootView: View {
                     CompareView(shotID: review.id, pile: frames["pile"].map { CGRect(x: $0.midX - 25.5, y: $0.midY - 33, width: 51, height: 66) }, onNext: nextPose.map { next in {
                         if let image = next.fullImage() { select(PoseChoice(id: next.id, image: image, pair: next.pair)) }
                         self.review = nil
-                    } }, onAgain: { select($0); self.review = nil }, onDone: { onClose(latestTake?.id) }, onClose: { self.review = nil })
+                    } }, onAgain: { choice, fix in
+                        select(choice)
+                        startRound(fix: fix)
+                    }, onDone: { onClose(latestTake?.id) }, onClose: { self.review = nil })
                     .accessibilityAddTraits(.isModal)
                 }
             }
     }
 
-    /// Apart from `body`, because the compiler gives up on both together when building for a phone.
+    /// In three parts, because the compiler gives up on them together when building for a phone.
+    private var withSheets: some View {
+        cameraScreen
+            .sheet(isPresented: $showSwap) { swapSheet }
+            .fullScreenCover(isPresented: $showReference) {
+                if let pose {
+                    PoseReferenceView(image: pose.image, shared: sharing.pose(pose.id)) { choice in
+                        showReference = false
+                        select(choice)
+                    }
+                    .preferredColorScheme(.dark)
+                }
+            }
+            .alert("Couldn’t save to Photos", isPresented: $photosFailed) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text("Your shot is still in Poser.")
+            }
+            .alert("Discard this unsaved take?", isPresented: $confirmDiscard) {
+                Button("Keep take", role: .cancel) { }
+                Button("Discard", role: .destructive) {
+                    pending = []
+                    saveFailed = false
+                    close()
+                }
+            } message: {
+                Text("You can keep it here and try saving again.")
+            }
+            .sensoryFeedback(.impact(weight: .medium), trigger: presses)
+            .onChange(of: camera.message) { _, problem in if problem != nil { dropping = nil } }
+            .sensoryFeedback(.impact(weight: .light), trigger: matched) { _, now in now && !waiting }
+            .overlay {
+                if let dropping, let from = frames["finder"], let to = frames["pile"] {
+                    ShotDrop(photo: dropping.picture, from: from, to: CGRect(x: to.midX - 25.5, y: to.midY - 33, width: 51, height: 66)) {
+                        guard self.dropping?.press == dropping.press else { return }
+                        self.dropping?.hasLanded = true
+                        if self.dropping?.shot != nil { self.dropping = nil }
+                    }
+                    .id(dropping.press)
+                }
+            }
+    }
+
     private var cameraScreen: some View {
         GeometryReader { screen in
             Group {
@@ -1051,44 +1112,6 @@ struct ShootView: View {
                 AccessibilityNotification.Announcement(text).post()
             }
         }
-        .sheet(isPresented: $showSwap) { swapSheet }
-        .fullScreenCover(isPresented: $showReference, onDismiss: camera.retryTips) {
-            if let pose {
-                PoseReferenceView(image: pose.image, shared: sharing.pose(pose.id)) { choice in
-                    showReference = false
-                    select(choice)
-                }
-                .preferredColorScheme(.dark)
-            }
-        }
-        .alert("Couldn’t save to Photos", isPresented: $photosFailed) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("Your shot is still in Poser.")
-        }
-        .alert("Discard this unsaved take?", isPresented: $confirmDiscard) {
-            Button("Keep take", role: .cancel) { }
-            Button("Discard", role: .destructive) {
-                pending = []
-                saveFailed = false
-                close()
-            }
-        } message: {
-            Text("You can keep it here and try saving again.")
-        }
-        .sensoryFeedback(.impact(weight: .medium), trigger: presses)
-        .onChange(of: camera.message) { _, problem in if problem != nil { dropping = nil } }
-        .sensoryFeedback(.impact(weight: .light), trigger: matched) { _, now in now && !waiting }
-        .overlay {
-            if let dropping, let from = frames["finder"], let to = frames["pile"] {
-                ShotDrop(photo: dropping.picture, from: from, to: CGRect(x: to.midX - 25.5, y: to.midY - 33, width: 51, height: 66)) {
-                    guard self.dropping?.press == dropping.press else { return }
-                    self.dropping?.hasLanded = true
-                    if self.dropping?.shot != nil { self.dropping = nil }
-                }
-                .id(dropping.press)
-            }
-        }
     }
 
     private func viewfinder(top: CGFloat) -> some View {
@@ -1119,8 +1142,8 @@ struct ShootView: View {
                             PoseFigure(targets: camera.guides.enumerated().map { isMatched($0) && !matched ? nil : $1 }, live: camera.live, aspect: camera.aspect,
                                        corrections: camera.instruction.corrections, framing: camera.instruction.kind,
                                        side: camera.instruction.who == .right ? 1 : 0)
-                                .opacity(matched ? 0 : 1)
-                                .animation(.easeOut(duration: 0.16), value: matched)
+                                .opacity(hidesFigure ? 0 : 1)
+                                .animation(.easeOut(duration: 0.16), value: hidesFigure)
                                 // The handover draws its own until then.
                                 .opacity(waiting && !reduceMotion ? 0 : 1)
                         }
@@ -1241,20 +1264,28 @@ struct ShootView: View {
                 let line = Text(instruction)
                     .font(.poser(22, .semibold)).tracking(-0.4)
                     .multilineTextAlignment(.center)
-                if camera.instruction == .showPhoto, instruction == tip {
-                    Button { showReference = true } label: {
-                        line.padding(.horizontal, 20).padding(.vertical, 6)
-                            .frame(minHeight: 44)
-                            .background(.white.opacity(0.18), in: .capsule)
-                            .contentShape(.capsule)
+                ZStack {
+                    if givesBack, instruction == giveBack {
+                        Button { review = latestTake } label: {
+                            line.padding(.horizontal, 20).padding(.vertical, 6)
+                                .frame(minHeight: 44)
+                                .background(.white.opacity(0.18), in: .capsule)
+                                .contentShape(.capsule)
+                        }
+                        .buttonStyle(.poser)
+                        .disabled(isBusy)
+                        .transition(.pop(reduceMotion))
+                    } else {
+                        let isLong = !camera.instruction.also.isEmpty || camera.instruction.isAgain
+                        line
+                            // A third line would make the picture smaller for a moment.
+                            .lineLimit(isLong && !typeSize.isAccessibilitySize ? 2 : nil)
+                            .minimumScaleFactor(isLong ? 0.8 : 1)
+                            .id(instruction)
+                            .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.08))))
                     }
-                    .buttonStyle(.poser)
-                } else {
-                    line
-                        // A third line would make the picture smaller for a moment.
-                        .lineLimit(camera.instruction.also.isEmpty || typeSize.isAccessibilitySize ? nil : 2)
-                        .minimumScaleFactor(camera.instruction.also.isEmpty ? 1 : 0.8)
                 }
+                .animation(.poserFade, value: instruction)
             }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 27)
@@ -1297,16 +1328,21 @@ struct ShootView: View {
         if saveFailed { return "Couldn’t save this take" }
         if let message = camera.message { return message }
         if pose == nil { return "Point at where you want to shoot" }
+        if givesBack { return giveBack }
         if camera.instruction.kind == .hold, matchedPoseID == pose?.id { return "Saved. Take a few more" }
         if savedBanner { return "Saved in Shots" }
         if showsReading { return "Getting your pose ready" }
         if introducing, !camera.guides.isEmpty, camera.instruction.kind == .findSubject {
             return camera.guides.count > 1 ? CoachInstruction.lineUp.shootText : "Line \(camera.isMirror ? "yourself" : "them") up with the blue figure"
         }
-        return tip
+        return camera.instruction.line(isMirror: camera.isMirror)
     }
 
-    private var tip: String { camera.isMirror ? camera.instruction.mirrorText : camera.instruction.shootText }
+    /// They have a few now, so the one posing should see how it's going before they take more.
+    private var givesBack: Bool { roundPhotos >= ShootRound.photos && latestTake != nil }
+    private var giveBack: String { camera.isMirror ? "Compare with the photo" : "Give them the phone" }
+    /// Whoever shoots wants to see their face by now.
+    private var hidesFigure: Bool { matched || givesBack || camera.instruction == .takeFew }
 
     private func frameControls(top: CGFloat) -> some View {
         HStack(alignment: .top) {
@@ -1764,6 +1800,13 @@ struct ShootView: View {
         savedBanner = false
         pose = choice
         isDuo = choice.isDuo
+        startRound()
+    }
+
+    private func startRound(fix: CoachInstruction? = nil) {
+        roundPhotos = 0
+        savedBanner = false
+        camera.startRound(fix: fix)
     }
 
     private func close() {
@@ -1819,6 +1862,7 @@ struct ShootView: View {
                 if dropping?.shot != nil, dropping?.hasLanded == true { dropping = nil }
             }
             matchedPoseID = take.matched ? take.reference.id : nil
+            if take.reference.id == pose?.id { roundPhotos += 1 }
             savedBanner = true
             bannerTask?.cancel()
             bannerTask = Task { @MainActor in

@@ -7,8 +7,8 @@ struct CompareView: View {
     let pile: CGRect?
     /// Nil when there is no other pose to go to.
     let onNext: (() -> Void)?
-    /// The pose in these photos, which isn't always the one the camera is on by now.
-    let onAgain: (PoseChoice) -> Void
+    /// The pose in these photos, which isn't always the one the camera is on by now. Comes before `onClose`, so the camera is ready underneath.
+    let onAgain: (PoseChoice, CoachInstruction?) -> Void
     let onDone: () -> Void
     let onClose: () -> Void
 
@@ -274,7 +274,11 @@ struct CompareView: View {
 
     private func again(_ shot: CompletedShot) {
         guard let image = store.reference(for: shot) else { return leave(onClose) }
-        leave { onAgain(PoseChoice(id: shot.poseID, image: image, pair: shot.pair)) }
+        // Nothing is wrong with one they like.
+        let fix = if case .fix(let fix) = verdicts[shot.id], shot.isBest != true { fix.tip } else { nil as CoachInstruction? }
+        guard isOpen else { return }
+        onAgain(PoseChoice(id: shot.poseID, image: image, pair: shot.pair), fix)
+        leave(onClose)
     }
 
     private func like(_ shot: CompletedShot) {

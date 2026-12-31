@@ -416,7 +416,7 @@ Added December 31, 2026. In simulated shoots where someone only hears the tips, 
 
 - **The held pose follows the limb the tip is about** (`HeldBody.asked`), once it clearly moves and until the next look. Between looks of the big model on real shoots, a limb that moved was 13° off instead of 41° (68 cases). One that stayed was 6° off instead of 2° (1,316 cases), so no other limb is followed. Only for someone alone.
 - **Each direction gets its own 8 seconds.** "Raise" used to use up the time for "forward" too. In 144 of 186 failed shoots another direction would still have helped.
-- **"Show them the photo"** replaces "Use the photo as your guide" when the coach gave up on something about the pose. Tapping it opens the photo full screen, to turn the phone around. Closing the photo gives every tip another go. In a mirror it says "Look at the photo". When only the phone is stuck, such as against a wall, the old line stays, because the photo can't help there.
+- **"Show them the photo"** (gone since the same day, [rounds](#rounds) do this with compare) replaces "Use the photo as your guide" when the coach gave up on something about the pose. Tapping it opens the photo full screen, to turn the phone around. Closing the photo gives every tip another go. In a mirror it says "Look at the photo". When only the phone is stuck, such as against a wall, the old line stays, because the photo can't help there.
 
 375 simulated shoots where people only hear the tips:
 
@@ -496,6 +496,28 @@ What comes first is under [Pick up here](#pick-up-here).
 - **Skipping tips that seem to be fixing themselves.** Looking a full second ahead let a wrong pose match for 10 frames.
 - **The big model every second, or on a timer.** See [the big model on the live camera](#the-big-model-on-the-live-camera).
 - **Apple's image classifier for a held cup.** It scored a hand holding a green bottle like an empty one.
+
+## Rounds
+
+Added December 31, 2026. People shoot in rounds: look at the photo, take a few, compare, go again. The coach judges the same way as before. `ShootRound` sits on top of it and decides how much of that the person holding the phone gets to hear.
+
+1. **Line up**, with phone tips as before.
+2. **Two pose tips at most.** A tip counts once it was up for 2 seconds. After 10 seconds of pose tips, or 20 seconds of any tips with someone in view, it moves on.
+3. **"Take a few"**, also when the coach gave up on something. It never says the pose is right. The figure fades and tips stop, but the coach keeps looking, so the ring still turns blue with "Looks good. Take the shot".
+4. **"Give them the phone"** after 5 photos. It opens compare, and so does the pile. In a mirror it says "Compare with the photo".
+5. **"This time: right hand to their hip"** after "Go again": the one fix from compare, already on screen while the phone changes hands. It stays until that part is right (at least 2 seconds) or for 10 seconds with someone in view. Then phone tips if any are needed, and "Take a few".
+
+Closing compare with the X only starts the count of 5 again. This replaces "Show them the photo".
+
+375 simulated shoots with the big model, before the 20 second limit, stopping at "take the shot" or "Take a few":
+
+| | They see the figure | They only hear the tips |
+| --- | --- | --- |
+| Pose matches | 71% (98% without rounds) | 27% (53%) |
+| "Take a few" | 29%, after 11 s | 73%, after 11 s |
+| Worst arm or leg at "Take a few", middle case | 24° off | 54° off |
+
+So people who only hear the tips often start shooting with an arm clearly wrong, and compare has to catch it. In the recorded shoots "Take a few" came after 10 to 28 seconds, and after 60 in one where the phone tips never ended, which is why there is a limit for all tips. Nobody was following a round in those.
 
 ## Compare
 

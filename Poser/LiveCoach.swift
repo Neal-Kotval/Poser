@@ -746,6 +746,8 @@ struct CoachInstruction: Equatable {
     var also: [CoachInstruction] = []
     /// Whom it is for when two people pose. Nil when someone poses alone.
     var who: Audience?
+    /// What compare said to change, on the way into the next round.
+    var isAgain = false
 
     enum Audience: String { case phone, both, left, right }
 
@@ -836,10 +838,18 @@ struct CoachInstruction: Equatable {
         case .stepCloser: return "Step closer to the mirror"
         case .brightenFace: return "Tap your face, then drag up to brighten"
         case .findSubject where self == .findSubject || self == .lostSubject: return "Get yourself in the frame"
-        case .checkSetup where self == .showPhoto: return "Look at the photo"
         default: break
         }
         return told(["left": "right", "right": "left", "their": "your", "you": "the mirror"])
+    }
+
+    /// What the camera says.
+    func line(isMirror: Bool) -> String {
+        let text = isMirror ? mirrorText : shootText
+        guard isAgain else { return text }
+        // "This time: right hand to their hip", when it is that short.
+        let short = text.replacingOccurrences(of: "^(ask them to )?(bring|put|rest|move) (their |your )?(?=(left|right|both|hands)\\b)", with: "", options: [.regularExpression, .caseInsensitive])
+        return short == text ? "This time, \(text.prefix(1).lowercased() + text.dropFirst())" : "This time: \(short)"
     }
 
     /// For the person in the photo, who is looking at it themselves.
@@ -893,8 +903,8 @@ struct CoachInstruction: Equatable {
     static let sceneTooDark = CoachInstruction(.sceneLight, "Much darker than the photo. Find more light", symbol: "sun.min")
     static let sceneTooBright = CoachInstruction(.sceneLight, "Much brighter than the photo. Find some shade", symbol: "sun.max")
     static let checkSetup = CoachInstruction(.checkSetup, "Use the photo as your guide", symbol: "viewfinder")
-    /// Words didn't get someone into the pose, but seeing it might.
-    static let showPhoto = CoachInstruction(.checkSetup, "Show them the photo", symbol: "viewfinder")
+    /// Enough tips for now. It doesn't say that the pose is right.
+    static let takeFew = CoachInstruction(.checkSetup, "Take a few", symbol: "viewfinder")
     static let checking = CoachInstruction(.checkSetup, "Stay still for a moment", symbol: "viewfinder")
     static let hold = CoachInstruction(.hold, "Looks right. Take the shot", symbol: "checkmark.circle.fill")
 
@@ -1044,6 +1054,9 @@ extension CoachInstruction {
     /// Something a person does with their body, a bit at a time.
     var isMove: Bool { kind == .subjectTurnLeft || kind == .subjectTurnRight || kind == .adjustPose }
 
+    /// The same, or a limb the camera can't judge.
+    fileprivate var isPoseTip: Bool { isMove || kind == .detail }
+
     /// What the tip is about and for whom, whichever way it has to change.
     var part: String { Self.part(ownPart, of: who) }
 
@@ -1176,6 +1189,8 @@ final class LiveCoach {
     private var smoothing = Smoothing(after: 0)
     private var lastReadingAt: [Date?]
     private(set) var hasFreshReading = false
+    /// The parts that are past their limit.
+    private var off: Set<String> = []
     /// How long each light tip has been up.
     private var lightTipShown: [CoachInstruction.Kind: Double] = [:]
     /// False once someone set the brightness themselves.
@@ -1207,8 +1222,6 @@ final class LiveCoach {
     }
 
     var instruction: CoachInstruction? { picker.instruction }
-    /// Limbs someone alone was asked to move, see `HeldBody.asked`. The small model mixes up the limbs of two people who touch.
-    var asked: [PoseJoint] { people.count == 1 ? instruction?.corrections ?? [] : [] }
     var poseMatch: PoseMatch? { people[0].match }
     /// The first look at each person that showed a match, in the order of the readings. Another one has to agree before "take the shot".
     var matchedLooks: [Int?] {
@@ -1248,8 +1261,12 @@ final class LiveCoach {
             picker.retryAll()
         }
     }
-    /// Someone just looked at the photo, so tips that didn't help get another go.
+    /// A new round, so tips that didn't help get another go.
     func retry() { picker.retryAll() }
+    /// Whether this still has to change. Also true while nobody can tell.
+    func isOff(_ tip: CoachInstruction) -> Bool {
+        people.contains { $0.match == nil } || off.contains(tip.part) || off.contains(tip.ownPart)
+    }
     /// The part of the camera's frame that is on screen and in the photo.
     var visibleRegion: CGRect { get { framing.visibleRegion } set { framing.visibleRegion = newValue } }
     var canZoomOut: Bool { get { framing.canZoomOut } set { framing.canZoomOut = newValue } }
@@ -1397,6 +1414,7 @@ final class LiveCoach {
         if people.count == 1, people[0].reading.isFaceOnly, spec.silhouette.count >= 3 { return .checkSetup }
         if sides.contains(where: \.isMissing) { return .bothInFrame }
         let problems = problems
+        off = Set(problems.filter { $0.error > 1 }.map(\.part))
         let open = picker.open(problems, releaseFraction: people.map(\.releaseFraction).min()!, canZoom: framing.canZoom)
         // Each of two people matches on their own, also while the other one is still being helped.
         let waits = people.count == 1 ? nil : people.indices.map { side in
@@ -1420,7 +1438,7 @@ final class LiveCoach {
         }
         for wait in waits ?? [missing(0, problems, looked[0])] { if let wait { return wait } }
         if people.count > 1, !picker.isMatched {
-            if picker.hasGivenUp(on: nil) { return picker.needsPhoto(for: nil) ? .showPhoto : .checkSetup }
+            if picker.hasGivenUp(on: nil) { return .takeFew }
             if problems.contains(where: { $0.stage != .one && $0.error > 1 }) { return .checking }
         }
         return .hold
@@ -1432,7 +1450,7 @@ final class LiveCoach {
         if (person.shape == nil && person.spec.distanceMeters != nil && person.reading.distanceMeters == nil)
             || (person.match == nil && (person.spec.silhouette.count >= 3 || person.canJudgePose))
             || picker.hasGivenUp(on: person.side) || (!isMatched && person.isMissingSomething) {
-            return picker.needsPhoto(for: person.side) ? .showPhoto : .checkSetup
+            return picker.hasGivenUp(on: person.side) ? .takeFew : .checkSetup
         }
         if person.reading.awaitingLook == true { return .checking }
         // A trend can end a move early, but only an observed match counts.
@@ -1465,6 +1483,65 @@ final class LiveCoach {
         if delta > 180 { delta -= 360 }
         if delta < -180 { delta += 360 }
         return delta
+    }
+}
+
+/// How much the person holding the phone gets to hear before it is time to shoot. The coach keeps looking the whole time,
+/// so the ring still turns blue, but nobody gets stuck reading tips.
+struct ShootRound {
+    static let poseTips = 2
+    static let tipSeconds = 10.0
+    /// With tips for the phone. One recorded shoot had a minute of those.
+    static let allSeconds = 20.0
+    /// After this many the one posing should see how it's going.
+    static let photos = 5
+    /// Any shorter and nobody read it.
+    private static let readSeconds = 2.0
+
+    /// The one thing to change since the last round.
+    private var fix: CoachInstruction?
+    /// How long each pose tip was up.
+    private var shown: [String: Double] = [:]
+    private var seconds = 0.0
+    private var inView = 0.0
+    private var rightFor = 0.0
+    private var isShooting = false
+    private var last: (tip: CoachInstruction, sawSomeone: Bool, at: Date)?
+
+    init(fix: CoachInstruction? = nil) {
+        self.fix = fix
+        self.fix?.isAgain = true
+    }
+
+    /// What to say when the coach would say `tip`.
+    mutating func line(for tip: CoachInstruction, isOff: (CoachInstruction) -> Bool = { _ in true }, now: Date = Date()) -> CoachInstruction {
+        let line = next(tip, isOff: isOff, passed: last.map { $0.sawSomeone ? min(1, max(0, now.timeIntervalSince($0.at))) : 0 } ?? 0)
+        last = (line, tip.kind != .findSubject, now)
+        return line
+    }
+
+    private mutating func next(_ tip: CoachInstruction, isOff: (CoachInstruction) -> Bool, passed: Double) -> CoachInstruction {
+        inView += passed
+        if let fix {
+            // The phone is still changing hands.
+            if tip.kind == .findSubject { return fix }
+            seconds += passed
+            rightFor = isOff(fix) ? 0 : rightFor + passed
+            if seconds < Self.tipSeconds, seconds < Self.readSeconds || rightFor < 1 { return fix }
+            self.fix = nil
+            seconds = Self.tipSeconds
+        } else if let last, last.tip.isPoseTip || last.tip.kind == .checkSetup {
+            seconds += passed
+            if last.tip.isPoseTip { shown[last.tip.part, default: 0] += passed }
+        }
+        if tip.kind == .findSubject { return tip }
+        if tip.kind == .hold || tip == .takeFew { isShooting = true }
+        if tip.kind == .hold { return tip }
+        if inView >= Self.allSeconds { isShooting = true }
+        guard tip.isPoseTip || tip.kind == .checkSetup else { return isShooting ? .takeFew : tip }
+        let isNew = tip.isPoseTip && shown[tip.part] == nil
+        if seconds >= Self.tipSeconds || (isNew && shown.values.count { $0 >= Self.readSeconds } >= Self.poseTips) { isShooting = true }
+        return isShooting ? .takeFew : tip
     }
 }
 
@@ -1520,7 +1597,7 @@ private struct TipPicker {
     private var tried: [String: Set<PoseFix.Move>] = [:]
     /// How long each part has been right. One lucky reading doesn't count.
     private var rightFor: [String: Double] = [:]
-    private var givenUp: [String: (error: Double, isMove: Bool)] = [:]
+    private var givenUp: [String: Double] = [:]
     private var trends: [String: (kind: CoachInstruction.Kind, error: Double, speed: Double)] = [:]
     /// Which of two people is being helped.
     private var side: CoachInstruction.Audience?
@@ -1536,11 +1613,6 @@ private struct TipPicker {
     /// On anything for this person.
     func hasGivenUp(on who: CoachInstruction.Audience?) -> Bool {
         givenUp.keys.contains { key in who.map { key.hasPrefix($0.rawValue + " ") } ?? true }
-    }
-
-    /// Gave up on how this person poses, not on where the phone is.
-    func needsPhoto(for who: CoachInstruction.Audience?) -> Bool {
-        givenUp.contains { $1.isMove && (who == nil || $0.hasPrefix(who!.rawValue + " ")) }
     }
 
     mutating func tick(_ now: Date) {
@@ -1625,7 +1697,7 @@ private struct TipPicker {
     private mutating func canStillHelp(_ problem: Problem, canZoom: Bool) -> Bool {
         let part = problem.part, error = problem.error
         if let accepted = givenUp[part] {
-            if error < accepted.error * 1.4 { return false }
+            if error < accepted * 1.4 { return false }
             givenUp[part] = nil
         }
         // The second half of a tip gets its own time once the first is done.
@@ -1646,7 +1718,7 @@ private struct TipPicker {
         attempt.worst = max(attempt.worst, error)
         attempts[part] = attempt
         guard attempt.seconds > patience else { return true }
-        givenUp[part] = (attempt.worst, problem.tip.isMove)
+        givenUp[part] = attempt.worst
         attempts[part] = nil
         return false
     }
@@ -2057,9 +2129,11 @@ enum TakeVerdict: Equatable {
             guard let problem = problems.max(by: { $0.urgency < $1.urgency }), problem.urgency > worst?.urgency ?? 0 else { continue }
             // "Both hands" is two problems with the same words.
             let joints = problems.filter { $0.tip.shootText == problem.tip.shootText }.compactMap(\.tip.correction)
+            var tip = problem.tip
+            tip.who = side
             let there = shape.tipped(by: -match.riseDegrees).turned(by: -match.turnDegrees)
             let text = details?.isMirror == true ? problem.tip.mirrorText : problem.tip.posingText
-            worst = (problem.urgency, TakeFix(person: index, text: side.map { "On the \($0.rawValue): \(text.prefix(1).lowercased())\(text.dropFirst())" } ?? text,
+            worst = (problem.urgency, TakeFix(person: index, tip: tip, text: side.map { "On the \($0.rawValue): \(text.prefix(1).lowercased())\(text.dropFirst())" } ?? text,
                                               limbs: Set(joints.compactMap(PoseBody.part)),
                                               body: joints.reduce(body) { $0.bent(chain(of: $1), like: there, aspect: aspect) }))
         }
@@ -2071,6 +2145,8 @@ enum TakeVerdict: Equatable {
 struct TakeFix: Equatable {
     /// Which of two people, from the left.
     let person: Int
+    /// The same for the camera.
+    let tip: CoachInstruction
     let text: String
     /// Empty when it isn't about an arm or leg.
     let limbs: Set<PoseBody.Part>

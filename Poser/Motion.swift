@@ -492,6 +492,7 @@ struct HandoverView: View {
     private enum Phase { case start, open, corner, closed }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var phase: Phase = .start
     @State private var area: CGSize = .zero
     @State private var ready = 0
@@ -587,14 +588,24 @@ struct HandoverView: View {
                         .accessibilityHidden(true)
                 }
                 .clipShape(.rect(bottomLeadingRadius: 30, bottomTrailingRadius: 30))
-            Text("Hand your phone to\nwhoever is shooting")
-                .font(.poser(22, .semibold))
-                .tracking(-0.4)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20)
-                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 6) {
+                Text(pose.isDuo ? "Take a good look at your poses" : "Take a good look at your pose")
+                    .font(.poser(22, .semibold))
+                    .tracking(-0.4)
+                    .foregroundStyle(.white)
+                    .accessibilityAddTraits(.isHeader)
+                Text(textSize.isAccessibilitySize ? "Then hand your phone to whoever is shooting" : "Then hand your phone\nto whoever is shooting")
+                    .font(.poser(17))
+                    .foregroundStyle(Color.poserSecondary)
+                    // Looking comes first.
+                    .rises(joined || reduceMotion, by: 10)
+                    .animation(.poserRise, value: joined)
+            }
+            .multilineTextAlignment(.center)
+            // Any bigger and there is no photo left to look at.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 20)
             FilledAction("Ready", action: leave)
             .padding(.horizontal, 20)
             .padding(.top, 8)
