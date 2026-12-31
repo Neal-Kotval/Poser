@@ -18,6 +18,11 @@
             <dict>
                 <key>NSExtensionActivationSupportsImageWithMaxCount</key>
                 <integer>10</integer>
+                <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
+                <integer>1</integer>
+                <!-- Pinterest sends a line of text with its link, and iOS hides Poser unless both are allowed. -->
+                <key>NSExtensionActivationSupportsText</key>
+                <true/>
             </dict>
         </dict>
     </dict>

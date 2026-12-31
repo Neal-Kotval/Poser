@@ -144,6 +144,15 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertNotNil(SharedPhotos.folder, "The app can't open the folder the share menu writes to")
     }
 
+    func testOnlyPinterestLinksAreLoaded() {
+        for link in ["https://pin.it/5RssiRohH", "https://www.pinterest.com/pin/1/", "https://br.pinterest.com/pin/1/", "https://pinterest.co.uk/pin/1/"] {
+            XCTAssertNotNil(SharedPhotos.pin(in: Data(link.utf8)), link)
+        }
+        for link in ["http://pin.it/1", "https://pinterest.com.evil.com/1", "https://notpinterest.com/1", "https://example.com/pin.it", "file:///pin.it", ""] {
+            XCTAssertNil(SharedPhotos.pin(in: Data(link.utf8)), link)
+        }
+    }
+
     func testScreenshotIsCroppedToItsPhoto() throws {
         let post = CGRect(x: 0, y: 150, width: 390, height: 480), pin = CGRect(x: 8, y: 110, width: 374, height: 500)
         for (photo, corner, dark) in [(post, 0, false), (post, 0, true), (pin, 24, false), (pin, 24, true)] as [(CGRect, CGFloat, Bool)] {

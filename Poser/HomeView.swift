@@ -1,6 +1,8 @@
 import AVFoundation
 import PhotosUI
+import LinkPresentation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum HomePaging {
     static func allowsSwipe(start: CGPoint, translation: CGSize, excluding frame: CGRect,
@@ -2615,10 +2617,28 @@ struct HomeView: View {
     private static func readFile(_ file: URL) async throws -> (Data, UIImage) {
         try await Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(at: file) }
-            let data = try Data(contentsOf: file)
+            var data = try Data(contentsOf: file)
+            if let pin = SharedPhotos.pin(in: data) {
+                guard let photo = await photo(ofPin: pin) else { throw PinFailed() }
+                data = photo
+            }
             guard let image = UIImage(data: data) else { throw InspirationStoreError.imageEncodingFailed }
             return (data, image)
         }.value
+    }
+
+    private struct PinFailed: Error {}
+
+    /// The picture on the link's preview card, the same one Messages shows.
+    @MainActor private static func photo(ofPin link: URL) async -> Data? {
+        let provider = LPMetadataProvider()
+        provider.timeout = 15
+        // A deleted pin leads to Pinterest's front page, which has a picture too.
+        guard let page = try? await provider.startFetchingMetadata(for: link), let url = page.url, SharedPhotos.isPin(url),
+              url.pathComponents.contains("pin"), let picture = page.imageProvider else { return nil }
+        return await withCheckedContinuation { done in
+            _ = picture.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in done.resume(returning: data) }
+        }
     }
 
     private func importPhotos(_ photos: [() async throws -> (Data, UIImage)]) async {
@@ -2629,6 +2649,7 @@ struct HomeView: View {
         let picked = ContinuousClock.now
         var imported: [UUID] = []
         var failed = 0
+        var failedPin = false
         for read in photos {
             do {
                 let (data, image) = try await read()
@@ -2659,6 +2680,7 @@ struct HomeView: View {
             } catch {
                 if Task.isCancelled { return }
                 failed += 1
+                if error is PinFailed { failedPin = true }
             }
         }
         if !imported.isEmpty {
@@ -2673,7 +2695,8 @@ struct HomeView: View {
                                                actionTitle: "Undo") { try inspiration.remove(ids: ids) }
         }
         if failed > 0 {
-            error = failed == 1 ? "One photo couldn’t be imported. Try choosing it again."
+            error = failedPin ? "That pin’s photo didn’t load. Take a screenshot of the pin and share that instead."
+                : failed == 1 ? "One photo couldn’t be imported. Try choosing it again."
                 : "\(failed) photos couldn’t be imported. Try choosing them again."
         }
     }

@@ -1,7 +1,7 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// Poser in the share menu. Keeps the photos for Poser, then opens it.
+/// Poser in the share menu. Keeps the photos or the Pinterest link for Poser, then opens it.
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
     private var started = false
@@ -24,7 +24,7 @@ final class ShareViewController: UIViewController {
         Task {
             let kept = await keepPhotos()
             spinner.stopAnimating()
-            guard kept > 0 else { return await finish(saying: "Couldn’t add this photo", "Try importing it from inside Poser.") }
+            guard kept > 0 else { return await finish(saying: "No photo to add", "Poser can use photos, screenshots and Pinterest links. For anything else, share a screenshot.") }
             if await openPoser() {
                 extensionContext?.completeRequest(returningItems: nil)
             } else {
@@ -44,7 +44,15 @@ final class ShareViewController: UIViewController {
                 kept += 1
             } catch { continue }
         }
-        return kept
+        guard kept == 0 else { return kept }
+        for provider in items.flatMap({ $0.attachments ?? [] }) where provider.canLoadObject(ofClass: URL.self) {
+            let link: URL? = await withCheckedContinuation { done in
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
+            }
+            guard let link, SharedPhotos.isPin(link) else { continue }
+            if (try? SharedPhotos.add(Data(link.absoluteString.utf8), to: folder)) != nil { return 1 }
+        }
+        return 0
     }
 
     /// The original file when there is one. A fresh screenshot may only exist as an image in memory.
