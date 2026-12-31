@@ -36,7 +36,7 @@ Good to have later: a push notification when a pose is decided (today it's a not
 ## Decided, so don't reopen
 
 - Adults only, both the person sharing and everyone in the photo.
-- A person approves every photo. The automatic check only flags, or turns away clear nudity.
+- A person approves every photo. The automatic check only flags, or turns away clear nudity. Since December 30 the phone also blocks clear nudity, hate and violence before sending ([details](content-filter.md)).
 - One "I'm in this photo" report from the app hides the photo right away. A web report can't, because it only describes the photo.
 - The name shows when you hold a card, never under it. No likes, comments or followers.
 - No lawyer. This is four college students, so only suggest things that are free or a few dollars and that four people can keep up with.

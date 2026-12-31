@@ -82,11 +82,14 @@ struct PoseReport: Identifiable {
 
 enum SharingError: Error, Equatable {
     case offline, noPhoto, unknown
+    /// The phone found something the community rules don't allow, and nothing was sent.
+    case blocked(ContentFilter.Kind)
 
     static func message(for error: Error) -> String {
         switch error as? SharingError {
         case .offline: "You’re offline. Connect to the internet and try again."
         case .noPhoto: "This photo couldn’t be read. Try another take."
+        case .blocked: "This photo can’t be shared because it may break the community rules."
         default: "Something went wrong. Try again."
         }
     }
@@ -165,6 +168,7 @@ enum SharedPhoto {
     var username: () -> String? = { nil }
 
     private let service: SharingService?
+    private let check: @Sendable (UIImage) throws -> ContentFilter.Kind?
     private let defaults: UserDefaults
     private let folder: URL
     private var latest: [SharedPose] = []
@@ -179,8 +183,10 @@ enum SharedPhoto {
     }()
 
     init(service: SharingService?, defaults: UserDefaults = .standard,
-         folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!.appendingPathComponent("Shared", isDirectory: true)) {
+         folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!.appendingPathComponent("Shared", isDirectory: true),
+         check: @escaping @Sendable (UIImage) throws -> ContentFilter.Kind? = { try ContentFilter.scores(for: $0).blocked }) {
         self.service = service
+        self.check = check
         self.defaults = defaults
         self.folder = folder
         watch()
@@ -350,9 +356,14 @@ enum SharedPhoto {
     func standing() async throws -> SharingStanding { try await live().standing() }
     func agree() async throws { try await live().agree() }
 
+    /// Throws `SharingError.blocked` when the photo shows nudity, hate or violence. A photo that couldn't be checked isn't sent either.
     func send(_ photo: UIImage, place: String, showingName: Bool) async throws {
-        let submission = Submission(id: UUID(), place: place, username: showingName ? username() : nil)
-        try await live().send(submission, photo: Task.detached { try SharedPhoto.data(from: photo) }.value)
+        let submission = Submission(id: UUID(), place: place, username: showingName ? username() : nil), check = check
+        let data = try await Task.detached {
+            if let kind = try check(photo) { throw SharingError.blocked(kind) }
+            return try SharedPhoto.data(from: photo)
+        }.value
+        try await live().send(submission, photo: data)
     }
 
     func remove(_ id: UUID) async throws { try await live().remove(id) }
