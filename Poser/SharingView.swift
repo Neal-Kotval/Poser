@@ -341,6 +341,9 @@ private struct SendPose: View {
     @State private var problem: String?
     /// Nil while the photo is being read.
     @State private var reading: ShareReading?
+    /// What the phone found in the photo, so it wasn't sent.
+    @State private var blocked: ContentFilter.Kind?
+    @State private var showsRules = false
 
     init(photo: UIImage, guess: String?, pair: [Body3D]?, onSent: @escaping () -> Void, onAnotherTake: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.photo = photo
@@ -356,7 +359,7 @@ private struct SendPose: View {
 
     var body: some View {
         Group {
-            if case .unreadable = reading { unreadable } else { form }
+            if let blocked { stopped(blocked) } else if case .unreadable = reading { unreadable } else { form }
         }
         .transition(.opacity)
         .task {
@@ -386,6 +389,20 @@ private struct SendPose: View {
             SharingStop(title: pair == nil ? "We can’t read this pose" : "We can’t read both poses",
                         text: pair == nil ? "Pick a take that shows more of them, with nothing in the way." : "Pick a take that shows both of them, with neither one behind the other.")
         } footer: { FilledAction("Pick another take", action: onAnotherTake) }
+    }
+
+    private func stopped(_ kind: ContentFilter.Kind) -> some View {
+        let found = switch kind {
+        case .nudity: "nudity"
+        case .hate: "a hate symbol"
+        case .violence: "violence or a weapon"
+        }
+        return SharePage(title: "Add to Poses", onClose: onClose) {
+            SharingStop(pigeon: .down, title: "This photo can’t be shared",
+                        text: "It looks like it shows \(found). Nothing was sent, and the shot is still on your phone. If you think we got it wrong, tell us.", showsContact: true)
+            TextAction("Read the community rules") { showsRules = true }
+        } footer: { FilledAction("Pick another take", action: onAnotherTake) }
+        .sheet(isPresented: $showsRules) { NavigationStack { SharingTextPage(text: .rules) } }
     }
 
     @ViewBuilder private var card: some View {
@@ -483,6 +500,8 @@ private struct SendPose: View {
             do {
                 try await sharing.send(photo, place: place, showingName: showsName, pair: both)
                 onSent()
+            } catch SharingError.blocked(let kind) {
+                withAnimation(.poserFade) { blocked = kind }
             } catch { problem = SharingError.message(for: error) }
         }
     }
