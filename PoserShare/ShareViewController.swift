@@ -1,5 +1,5 @@
 import ImageIO
-import UIKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 /// Poser in the share menu. Keeps the photos or the link for Poser, then opens it.
@@ -13,11 +13,13 @@ final class ShareViewController: UIViewController {
         appeared = true
     }
 
-    /// Starts while the sheet is still sliding up, so it is barely seen before Poser opens.
+    /// Starts before the appearing is over, so Poser opens sooner.
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         guard !started else { return }
         started = true
+        // iOS puts a blank page behind this one, and it would slide up for a moment before Poser opens.
+        for behind in sequence(first: view as UIView, next: \.superview) { behind.backgroundColor = .clear }
         let spinner = UIActivityIndicatorView(style: .large)
         spinner.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         spinner.startAnimating()
@@ -25,18 +27,18 @@ final class ShareViewController: UIViewController {
         Task {
             let problem = await keepShared()
             spinner.stopAnimating()
-            if let problem { return await finish(saying: problem.title, problem.message) }
+            if let problem { return await finish(saying: problem) }
             if await openPoser() {
                 extensionContext?.completeRequest(returningItems: nil)
             } else {
-                await finish(saying: "Saved to Poser", "Open Poser to use it.")
+                await finish(saying: ShareNote(art: .saved, title: "Saved to Poser", message: "Open Poser to use it."))
             }
         }
     }
 
     /// Nil when there is something for Poser to open.
-    private func keepShared() async -> (title: String, message: String)? {
-        guard let folder = SharedPhotos.folder else { return ("Couldn’t add this", "Try importing it from inside Poser.") }
+    private func keepShared() async -> ShareNote? {
+        guard let folder = SharedPhotos.folder else { return ShareNote(art: .nothing, title: "Couldn’t add this", message: "Try importing it from inside Poser.") }
         let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
         let providers = items.flatMap { $0.attachments ?? [] }
         var kept = false
@@ -47,14 +49,16 @@ final class ShareViewController: UIViewController {
         page = page ?? items.lazy.compactMap { $0.attributedContentText?.string }.compactMap(SharedPhotos.page(in:)).first
         if let page {
             if let app = SharedPhotos.appHidingPhotos(page) {
-                return ("Take a screenshot instead", "\(app) links don’t come with the full photo. Take a screenshot of the post and share that to Poser.")
+                return ShareNote(art: .screenshot, title: "Take a screenshot instead",
+                                 message: "\(app) links don’t come with the full photo. Screenshot the post, then share that to Poser.")
             }
             if (try? SharedPhotos.add(Data(page.absoluteString.utf8), to: folder)) != nil { return nil }
         }
         if providers.contains(where: { $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier) }) {
-            return ("Take a screenshot instead", "Pause the video on the pose you like, take a screenshot and share that to Poser.")
+            return ShareNote(art: .screenshot, title: "Take a screenshot instead",
+                             message: "Pause on the pose you like and take a screenshot, then share that to Poser.")
         }
-        return ("No photo to add", "Poser can use photos, screenshots and links to posts.")
+        return ShareNote(art: .nothing, title: "No photo to add", message: "Poser can use photos, screenshots and links to posts.")
     }
 
     /// The original file when there is one, copied without opening it, since a share extension gets little memory.
@@ -113,12 +117,26 @@ final class ShareViewController: UIViewController {
         return false
     }
 
-    private func finish(saying title: String, _ message: String) async {
+    private func finish(saying note: ShareNote) async {
         while !appeared { try? await Task.sleep(for: .milliseconds(50)) }
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
-            self?.extensionContext?.completeRequest(returningItems: nil)
-        })
-        present(alert, animated: true)
+        let page = UIHostingController(rootView: ShareNoteView(note) { [weak self] in self?.close() }
+            // The share menu never counts as active, and the pigeon stands still until it does.
+            .environment(\.scenePhase, .active))
+        page.view.backgroundColor = UIColor(.poserSheet)
+        let height = page.sizeThatFits(in: CGSize(width: view.bounds.width, height: .infinity)).height
+        page.sheetPresentationController?.detents = [.custom { min(height, $0.maximumDetentValue) }]
+        page.sheetPresentationController?.prefersGrabberVisible = true
+        page.presentationController?.delegate = self
+        present(page, animated: true)
+    }
+
+    private func close() {
+        dismiss(animated: true) { [weak self] in self?.extensionContext?.completeRequest(returningItems: nil) }
+    }
+}
+
+extension ShareViewController: UIAdaptivePresentationControllerDelegate {
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        extensionContext?.completeRequest(returningItems: nil)
     }
 }

@@ -65,6 +65,7 @@ extension UIImage {
 final class InspirationStore: ObservableObject {
     @Published private var library: [InspirationItem] = []
     var items: [InspirationItem] { library.filter { $0.needsReview != true } }
+    func items(including waiting: [UUID]) -> [InspirationItem] { library.filter { $0.needsReview != true || waiting.contains($0.id) } }
     var pending: [InspirationItem] { library.filter { $0.needsReview == true } }
 
     private var folder: URL
@@ -202,10 +203,11 @@ final class InspirationStore: ObservableObject {
     }
 
     @discardableResult
-    func setNeedsReview(_ needsReview: Bool, for item: InspirationItem) throws -> InspirationItem? {
+    func setNeedsReview(_ needsReview: Bool, for item: InspirationItem, sceneLabels: [String: Double]? = nil) throws -> InspirationItem? {
         guard let index = library.firstIndex(where: { $0.id == item.id }) else { return nil }
         var updated = library
         updated[index].needsReview = needsReview
+        if let sceneLabels { updated[index].sceneLabels = sceneLabels }
         try persist(updated)
         return updated[index]
     }

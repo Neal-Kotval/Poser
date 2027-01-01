@@ -62,6 +62,7 @@ targets:
       - path: PoserShare
         excludes:
           - Info.plist
+      - path: Poser/Basics.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nealkotval.Poser.Share

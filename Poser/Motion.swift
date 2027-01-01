@@ -1,15 +1,6 @@
 import Combine
 import SwiftUI
 
-extension Animation {
-    static let poserSlap = Animation.spring(duration: 0.38, bounce: 0.24)
-    static let poserFly = Animation.spring(duration: 0.52, bounce: 0.12)
-    static let poserHop = Animation.spring(duration: 0.7, bounce: 0.28)
-    static let poserRise = Animation.spring(duration: 0.42, bounce: 0)
-    static let poserPress = Animation.spring(duration: 0.22, bounce: 0.2)
-    static let poserFade = Animation.easeOut(duration: 0.2)
-}
-
 extension View {
     func rises(_ shown: Bool, by distance: CGFloat = 16) -> some View {
         opacity(shown ? 1 : 0).offset(y: shown ? 0 : distance)
@@ -95,185 +86,23 @@ private struct Hop<Trigger: Equatable>: ViewModifier {
     }
 }
 
+/// The person jumps a little as their white edge snaps on.
+private struct Pop<Trigger: Equatable>: ViewModifier {
+    let trigger: Trigger
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: 1.0, trigger: trigger) { $0.scaleEffect(reduceMotion ? 1 : $1) } keyframes: { _ in
+            CubicKeyframe(1.08, duration: 0.14)
+            CubicKeyframe(1, duration: 0.24)
+        }
+    }
+}
+
 extension View {
+    func pops(when trigger: some Equatable) -> some View { modifier(Pop(trigger: trigger)) }
     func arrives(after delay: Double) -> some View { modifier(Arrives(delay: delay)) }
     func hops(_ height: CGFloat, when trigger: some Equatable) -> some View { modifier(Hop(height: height, trigger: trigger)) }
-}
-
-/// Every button gives a little under the finger.
-struct PoserPressStyle: ButtonStyle {
-    var depth: CGFloat = 0.96
-    var onPress: () -> Void = {}
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? depth : 1)
-            .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.poserPress, value: configuration.isPressed)
-            .onChange(of: configuration.isPressed) { _, pressed in if pressed { onPress() } }
-    }
-}
-
-extension ButtonStyle where Self == PoserPressStyle {
-    static var poser: PoserPressStyle { PoserPressStyle() }
-    static func poser(depth: CGFloat) -> PoserPressStyle { PoserPressStyle(depth: depth) }
-}
-
-/// Plays the frames made by docs/graphics/pigeon.swift. Its layout size matches the still sticker it replaces.
-struct PigeonView: View {
-    enum Clip: String {
-        case land, idle, snap, look, peck, wave, nap, wake
-        /// Only the two in a duo pose have these. `raise` leads from standing into `cheer`.
-        case raise, cheer
-        /// For the pages where sharing says no: looking closely, a print with nothing on it, camera put down, too young.
-        case check, blank, down, chick
-        /// Landing without its own path, for when the view itself is moving.
-        case fly
-
-        fileprivate var reel: String { self == .fly ? "land" : rawValue }
-
-        fileprivate var still: String {
-            switch self {
-            case .land, .idle, .snap, .fly: "tourist"
-            case .look: "back"
-            case .peck: "peck"
-            case .wave, .raise, .cheer: "pose"
-            case .nap, .wake: "nap"
-            case .check, .blank, .down, .chick: "pigeon-\(rawValue)"
-            }
-        }
-
-        /// How tall the bird is at the start, against its standing height. Clips are measured by their first frame.
-        fileprivate var crouch: CGFloat {
-            switch self {
-            case .nap, .wake: 0.876
-            case .peck: 0.772
-            default: 1
-            }
-        }
-    }
-
-    /// The two people in a duo pose, by where they stand. They pose for the photo, so neither has a camera, and they only `land`, `fly`, `peck`, `raise` and `cheer`.
-    enum Partner: String { case blue, pink }
-
-    fileprivate struct Reel: Decodable {
-        let box: [CGFloat]
-        let frames: [Int]
-        let moves: [[CGFloat]]?
-    }
-
-    private struct Shown {
-        var image: UIImage
-        var box: [CGFloat]
-        var move: [CGFloat]
-        var size: CGFloat
-        var width: CGFloat
-    }
-
-    let clips: [Clip]
-    let height: CGFloat
-    var repeats = true
-    /// Changing it starts the clips over.
-    var turn = 0
-    var partner: Partner?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var shown: Shown?
-    @State private var played = 0
-    @State private var lastTurn = 0
-
-    private static let rate = 60.0
-    private static let reels: [String: Reel] = {
-        guard let url = Bundle.main.url(forResource: "pigeon", withExtension: "json", subdirectory: "Pigeon"),
-              let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: Reel].self, from: data)) ?? [:]
-    }()
-
-    init(_ clips: Clip..., height: CGFloat, repeats: Bool = true) {
-        self.init(clips, height: height, repeats: repeats)
-    }
-
-    init(_ clips: [Clip], height: CGFloat, repeats: Bool = true, turn: Int = 0, partner: Partner? = nil) {
-        self.partner = partner
-        self.clips = clips
-        self.height = height
-        self.repeats = repeats
-        self.turn = turn
-    }
-
-    private func name(_ clip: Clip) -> String { (partner.map { "\($0.rawValue)-" } ?? "") + clip.reel }
-
-    var body: some View {
-        let aspect = Self.reels[name(clips[0])]?.box[4] ?? 0.75
-        Color.clear
-            .frame(width: height * aspect, height: height)
-            .overlay(alignment: .topLeading) {
-                if let shown, !reduceMotion {
-                    Image(uiImage: shown.image).resizable()
-                        .frame(width: shown.box[2] * shown.size * height, height: shown.box[3] * shown.size * height)
-                        .offset(x: ((shown.box[0] + shown.move[0]) * shown.size + (aspect - shown.width * shown.size) / 2) * height,
-                                y: ((shown.box[1] + shown.move[1] - 1) * shown.size + 1) * height)
-                } else if reduceMotion || clips[0] != .land && partner == nil {
-                    Image(partner.map { "pigeon-\($0.rawValue)-wing" } ?? clips[0].still).resizable().frame(width: height * aspect, height: height)
-                }
-            }
-            .stickerShadow()
-            .accessibilityHidden(true)
-            .task(id: scenePhase == .active && !reduceMotion ? turn : nil) {
-                guard scenePhase == .active, !reduceMotion else { return }
-                if lastTurn != turn {
-                    lastTurn = turn
-                    played = 0
-                }
-                await play()
-            }
-    }
-
-    private func play() async {
-        while !Task.isCancelled {
-            guard played < clips.count || repeats else { return }
-            guard let clip = clips.indices.contains(played) ? clips[played] : clips.last,
-                  let reel = Self.reels[name(clip)], !reel.frames.isEmpty else { return }
-            await play(clip, reel)
-            guard !Task.isCancelled else { return }
-            played += 1
-        }
-    }
-
-    private func play(_ clip: Clip, _ reel: Reel) async {
-        let moves = clip == .fly ? nil : reel.moves
-        let clock = ContinuousClock(), name = name(clip)
-        // Decoding can take longer than a tick, so it stays a few frames ahead.
-        var ahead: [Int: Task<UIImage?, Never>] = [:]
-        defer { ahead.values.forEach { $0.cancel() } }
-        func prepare(from tick: Int) {
-            let next = Set(reel.frames[tick..<min(tick + 10, reel.frames.count)])
-            for frame in ahead.keys where !next.contains(frame) { ahead.removeValue(forKey: frame)?.cancel() }
-            for frame in next where ahead[frame] == nil { ahead[frame] = Task { await Self.load(name, frame) } }
-        }
-        prepare(from: 0)
-        _ = await ahead[reel.frames[0]]?.value
-        let start = clock.now
-        var last = -1
-        while !Task.isCancelled {
-            let index = Int(start.duration(to: clock.now) / .seconds(1) * Self.rate)
-            guard index < reel.frames.count else { return }
-            prepare(from: index)
-            if reel.frames[index] != last || moves != nil,
-               let image = await ahead[reel.frames[index]]?.value, !Task.isCancelled {
-                last = reel.frames[index]
-                shown = Shown(image: image, box: reel.box, move: moves?[index] ?? [0, 0],
-                              size: clip.crouch / clips[0].crouch, width: reel.box[4])
-            }
-            try? await clock.sleep(until: start + .seconds(Double(index + 1) / Self.rate))
-        }
-    }
-
-    @concurrent private static func load(_ reel: String, _ frame: Int) async -> UIImage? {
-        guard let url = Bundle.main.url(forResource: "\(frame)", withExtension: "heic", subdirectory: "Pigeon/\(reel)") else { return nil }
-        return await UIImage(contentsOfFile: url.path)?.byPreparingForDisplay()
-    }
 }
 
 /// Two pigeons standing in for the two people, blue on the left and pink on the right.

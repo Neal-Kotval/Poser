@@ -16,57 +16,6 @@ struct PoseChoice: Identifiable {
     }
 }
 
-extension Color {
-    static let poserBlue = tone(0x2F4DFF, 0x2F4DFF)
-    /// Whoever stands on the right in a duo pose. Too light for text or buttons.
-    static let poserPink = tone(0xFF4F93, 0xFF4F93)
-    static let poserInk = tone(0x121213, 0xFFFFFF)
-    static let poserSecondary = tone(0x66666B, 0xA3A3A8)
-    static let poserPage = tone(0xFFFFFF, 0x121213)
-    static let poserTile = tone(0xF2F2F3, 0x222224)
-    static let poserLine = tone(0xE7E7E9, 0x2E2E30)
-    static let poserToast = tone(0x1C1C1E, 0x2A2A2D)
-    static let poserSheet = tone(0xFFFFFF, 0x222224)
-    /// Boxes on a sheet, where a tile would not show in the dark.
-    static let poserSheetTile = tone(0xF2F2F3, 0x323235)
-    static let poserAvatar = tone(0xD6E4FF, 0x3A3A3E)
-    static let poserPaperTile = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 1, alpha: 0.72) })
-    static let poserBlank = tone(0xE8E8EA, 0x2A2A2D)
-    static let poserLink = tone(0x2F4DFF, 0xFFFFFF)
-    static let poserDeleteFill = tone(0xD92D3A, 0xD92D3A)
-    static let poserDelete = tone(0xD92D3A, 0xFF7F86)
-
-    static func tone(_ light: Int, _ dark: Int) -> Color {
-        Color(UIColor { traits in
-            let hex = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
-                           blue: CGFloat(hex & 255) / 255, alpha: 1)
-        })
-    }
-}
-
-extension Font {
-    static func poser(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        let face = switch weight {
-        case .bold, .heavy, .black: "Bold"
-        case .semibold: "SemiBold"
-        case .medium: "Medium"
-        default: "Regular"
-        }
-        let style: TextStyle = switch size {
-        case 34...: .largeTitle
-        case 28...: .title
-        case 22...: .title2
-        case 20...: .title3
-        case 17...: .body
-        case 15...: .subheadline
-        case 13...: .footnote
-        default: .caption2
-        }
-        return .custom("InstrumentSans-\(face)", size: size, relativeTo: style)
-    }
-}
-
 struct Sticker {
     let image: UIImage
     let frame: CGRect
@@ -134,8 +83,6 @@ struct Icon: View {
 }
 
 extension View {
-    func stickerShadow() -> some View { shadow(color: .black.opacity(0.32), radius: 2.5, y: 3) }
-
     func markOnPhoto() -> some View { modifier(MarkOnPhoto()) }
 }
 
@@ -607,17 +554,20 @@ struct CardOutline: Shape {
 struct PopoutCard: View {
     let image: UIImage
     var asset: ReferenceAsset?
+    /// Just the photo, while nobody has been found in it yet.
+    var plain = false
     @State private var made: Sticker?
     @State private var sharp: UIImage?
     @State private var loaded: UIImage?
     @State private var person: CGPath?
     @State private var size = CGSize.zero
+    @State private var finds = 0
 
     var body: some View {
         GeometryReader { geometry in
             let card = geometry.size
-            if let sticker = asset?.sticker ?? made ?? ImportedStickers.sticker(for: image) {
-                Popout(photo: sharp ?? asset?.cachedFeedImage ?? image, sticker: sticker, card: card).transition(.opacity)
+            if !plain, let sticker = asset?.sticker ?? made ?? ImportedStickers.sticker(for: image) {
+                Popout(photo: sharp ?? asset?.cachedFeedImage ?? image, sticker: sticker, card: card, finds: finds).transition(.opacity)
             } else {
                 Image(uiImage: sharp ?? asset?.cachedFeedImage ?? image).resizable().scaledToFill()
                     .frame(width: card.width, height: card.height)
@@ -629,9 +579,10 @@ struct PopoutCard: View {
         .contentShape(.contextMenuPreview, CardOutline(sticker: asset?.sticker ?? made ?? ImportedStickers.sticker(for: image), person: person))
         .accessibilityHidden(true)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-        .task(id: image) {
+        .onChange(of: plain) { finds += 1 }
+        .task(id: plain ? nil : image) {
             // Coming back to a card that already has its picture must not clear it.
-            guard loaded !== image else { return }
+            guard !plain, loaded !== image else { return }
             made = nil
             sharp = nil
             person = nil
@@ -689,6 +640,8 @@ struct Popout: View {
     let photo: UIImage
     let sticker: Sticker
     let card: CGSize
+    /// The person pops each time this goes up.
+    var finds = 0
 
     var body: some View {
         let (scale, x, y) = PopoutCard.placement(sticker, in: card)
@@ -702,6 +655,7 @@ struct Popout: View {
                 StickerArt(image: sticker.image, width: sticker.frame.width * scale, waits: true)
                     .frame(width: sticker.frame.width * scale, height: sticker.frame.height * scale)
                     .stickerShadow()
+                    .pops(when: finds)
                     .offset(x: x + sticker.frame.minX * scale, y: y + sticker.frame.minY * scale)
                     .frame(width: card.width, height: card.height, alignment: .topLeading)
                     .mask {

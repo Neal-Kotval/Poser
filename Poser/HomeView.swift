@@ -153,16 +153,31 @@ struct HomeView: View {
     }
 
     private struct Review: Identifiable {
+        enum Stage: Equatable {
+            case loading, reading, read
+            /// With the link it came from, if it can be tried again.
+            case failed(URL?)
+        }
+
         var id = UUID()
-        /// Nil for a library photo, which only asks who to copy.
-        let item: InspirationItem?
-        /// The library's own entry for each person, in the same order.
+        /// Nil until the photo has been read, and for a library photo.
+        var item: InspirationItem?
+        /// The library's own entry for each person, in the same order. A library photo only asks who to copy.
         var library: [ReferenceAsset] = []
-        let inspect: ImportInspection?
-        let photo: UIImage
+        var inspect: ImportInspection?
+        var photo: UIImage?
         let quick: Bool
         /// Someone is in the photo, but reading their body gave nothing to copy.
         var noModel = false
+        var stage = Stage.read
+    }
+
+    /// Several photos on their way into Saved.
+    private struct ImportProgress {
+        let total: Int
+        var done = 0
+        /// Already in Saved, but not looked at yet.
+        var waiting: [UUID] = []
     }
 
     private struct Notice: Identifiable {
@@ -256,8 +271,13 @@ struct HomeView: View {
     @State private var shownCover: UUID?
     @State private var choosingPhotos = false
     @State private var importing: Task<Void, Never>?
+    @State private var progress: ImportProgress?
     @State private var showingReview = false
     @State private var review: Review?
+    /// Stays on the page while it slides away.
+    @State private var closedReview: Review?
+    /// The page the hand over rises on top of, so Saved doesn't show for a moment in between.
+    @State private var backdrop: UIImage?
     @State private var afterReview: Launch?
     @State private var demoConfigured = false
     @State private var frames = ScreenFrames()
@@ -386,6 +406,11 @@ struct HomeView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: touchdown)
         .foregroundStyle(Color.poserInk)
         .background(Color.poserPage.ignoresSafeArea())
+        .overlay {
+            if let backdrop {
+                Image(uiImage: backdrop).resizable().ignoresSafeArea().accessibilityHidden(true)
+            }
+        }
         .fullScreenCover(item: $launch, onDismiss: didCloseCamera) { next in
             if next.handsOver, let pose = next.pose, let model = next.camera {
                 ZStack {
@@ -398,8 +423,10 @@ struct HomeView: View {
                     }
                     if !handedOver {
                         HandoverView(pose: pose, camera: model) {
+                            backdrop = nil
                             cameraWarm = true
                         } onLeave: {
+                            backdrop = nil
                             cameraWarm = true
                             cameraShown = true
                         } onReady: {
@@ -407,6 +434,7 @@ struct HomeView: View {
                             handedOver = true
                         } onClose: {
                             withoutSlide { launch = nil }
+                            withAnimation(.poserFade) { backdrop = nil }
                         }
                     }
                 }
@@ -443,7 +471,10 @@ struct HomeView: View {
         .fullScreenCover(item: $peeledShot) { shot in
             PeelView(shot: shot)
         }
-        .fullScreenCover(isPresented: $showingReview, onDismiss: openQueuedLaunch) {
+        .fullScreenCover(isPresented: $showingReview, onDismiss: {
+            closedReview = nil
+            openQueuedLaunch()
+        }) {
             reviewScreen
                 .alert("Couldn’t finish", isPresented: errorIsPresented) { Button("OK") { error = nil } } message: {
                     Text(error ?? "")
@@ -478,14 +509,20 @@ struct HomeView: View {
             pickedPhotos = []
             // A photo stuck downloading must not block the next import.
             importing?.cancel()
-            importing = Task { await importPhotos(photos.map { photo in { try await readPhoto(photo) } }) }
+            let picked = ContinuousClock.now
+            let reads = photos.map { photo in { try await readPhoto(photo) } }
+            importing = Task {
+                guard reads.count == 1 else { return await importPhotos(reads) }
+                // Opening while the picker is still closing leaves the screen without its safe area, or not opening at all.
+                await openPhoto(at: picked + .milliseconds(800), reads[0])
+            }
         }
         .onOpenURL { url in if url.scheme == SharedPhotos.link.scheme { findShared() } }
         .onChange(of: canImportShared) { _, can in if can { importShared() } }
         .onChange(of: replacementPhotos) { _, photos in
             guard let photo = photos.first, let review else { return }
             replacementPhotos = []
-            Task { await replacePhoto(photo, in: review) }
+            importing = Task { await openPhoto(replacing: review) { try await readPhoto(photo) } }
         }
         .environmentObject(shoots)
         .environmentObject(inspiration)
@@ -542,10 +579,15 @@ struct HomeView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if destination != .poses || !searchFocused {
                 VStack(spacing: 10) {
-                    if let notice, !fillsPage { noticeBar(notice).transition(.bar(reduceMotion)) }
+                    if let progress, !fillsPage {
+                        progressBar(progress).transition(.bar(reduceMotion))
+                    } else if let notice, !fillsPage {
+                        noticeBar(notice).transition(.bar(reduceMotion))
+                    }
                     if destination != .poses || !searching && !fillsPage { tabBar }
                 }
                 .animation(reduceMotion ? .poserFade : .poserRise, value: notice?.id)
+                .animation(reduceMotion ? .poserFade : .poserRise, value: progress == nil)
             }
         }
     }
@@ -638,7 +680,7 @@ struct HomeView: View {
                     .padding(.bottom, 8)
                     .transition(.bar(reduceMotion))
                 }
-            } else if isSaved, !searching, notice == nil, !inspiration.pending.isEmpty {
+            } else if isSaved, !searching, notice == nil, progress == nil, !inspiration.pending.isEmpty {
                 pendingBar
             } else if !searching, let pose = retainedReference(retainedPose) {
                 TextAction("Try the pose you picked", wide: true) { begin(Launch(pose: pose)) }
@@ -1259,7 +1301,7 @@ struct HomeView: View {
     }
 
     private var savedTiles: [PoseTile] {
-        inspiration.items.map { PoseTile(entry: .imported($0)) }
+        inspiration.items(including: progress?.waiting ?? []).map { PoseTile(entry: .imported($0)) }
             + sharing.poses.filter { bookmarks.isLiked($0.id.uuidString) }.map { PoseTile(entry: .shared($0)) }
             + ReferenceCatalog.everything.filter { bookmarks.isLiked($0.assetName) }.map { PoseTile(entry: .reference($0)) }
     }
@@ -1301,17 +1343,6 @@ struct HomeView: View {
         }
         // The switch is kept in UserDefaults, which drops the animation it was changed with.
         .animation(reduceMotion ? .poserFade : .poserRise, value: isDuo)
-        .overlay(alignment: .top) {
-            if importBusy, !showingReview {
-                ProgressView("Reading photos…")
-                    .font(.poser(15, .medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .foregroundStyle(.white)
-                    .tint(.white)
-                    .background(Color.poserToast, in: Capsule())
-            }
-        }
     }
 
     private var emptySaved: some View {
@@ -1447,6 +1478,7 @@ struct HomeView: View {
     private func poseCard(_ tile: PoseTile, height: CGFloat, saved: Bool) -> some View {
         let picked = draft.map { $0.poses.contains(tile.boardName) } ?? selection.contains(tile.id)
         let picking = selecting || draft != nil
+        let waiting = progress?.waiting.contains(tile.id) == true
         return Color.clear
             .aspectRatio(168 / height, contentMode: .fit)
             .overlay {
@@ -1473,7 +1505,7 @@ struct HomeView: View {
                         }
                         begin(Launch(pose: choice, source: tile.id))
                     } label: {
-                        PopoutCard(image: image, asset: asset(tile))
+                        PopoutCard(image: image, asset: asset(tile), plain: waiting)
                             .contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
                     }
                     // No shrink on press: iOS can measure the card mid-press, then cut the top off the person's outline as it lands.
@@ -1502,7 +1534,7 @@ struct HomeView: View {
                     .background {
                         // The camera grows from and shrinks back into this copy, so it lands on the same picture.
                         // It hides under a held card, which iOS fades for a moment, or its edges would show through.
-                        PopoutCard(image: image, asset: asset(tile))
+                        PopoutCard(image: image, asset: asset(tile), plain: waiting)
                             .background(Color.poserTile)
                             .clipShape(RoundedRectangle(cornerRadius: 20))
                             .opacity(hold.id == tile.id ? 0 : 1)
@@ -1516,6 +1548,12 @@ struct HomeView: View {
                         .padding(10).allowsHitTesting(false)
                     }
                     .background { if draft != nil { Color.clear.tracked("card-\(tile.boardName)", in: frames) } }
+                    .allowsHitTesting(!waiting)
+                    .overlay(alignment: .bottomTrailing) {
+                        if tile.id == progress?.waiting.first {
+                            PigeonView(.check, height: 96).scaleEffect(x: -1).offset(x: -4, y: 5).transition(.pop(reduceMotion))
+                        }
+                    }
                     .scaleEffect(picked && !reduceMotion ? 0.92 : 1)
                     .scrollTransition(.interactive) { [reduceMotion] card, phase in
                         card.scaleEffect(phase == .bottomTrailing && !reduceMotion ? 0.94 : 1)
@@ -1613,6 +1651,17 @@ struct HomeView: View {
         .background(Color.poserToast, in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
+    }
+
+    private func progressBar(_ progress: ImportProgress) -> some View {
+        Text("Finding the pose in \(min(progress.done + 1, progress.total)) of \(progress.total)")
+            .font(.poser(15, .medium))
+            .contentTransition(reduceMotion ? .opacity : .numericText())
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.leading, 22)
+            .foregroundStyle(.white)
+            .background(Color.poserToast, in: RoundedRectangle(cornerRadius: 26))
+            .padding(.horizontal, 20)
     }
 
     private func noticeBar(_ item: Notice) -> some View {
@@ -2451,7 +2500,7 @@ struct HomeView: View {
             retainedScan = nil
             resumeScan = nil
         }
-        if authorized, Self.startsNewShoot(after: lastShoot), !Self.bypassIntro, next.pose != nil {
+        if authorized, handsOver, next.pose != nil {
             var first = next
             first.handsOver = true
             presentCamera(first)
@@ -2459,6 +2508,8 @@ struct HomeView: View {
             presentCamera(next)
         }
     }
+
+    private var handsOver: Bool { Self.startsNewShoot(after: lastShoot) && !Self.bypassIntro }
 
     private static var cameraAllowed: Bool {
         #if targetEnvironment(simulator)
@@ -2610,24 +2661,29 @@ struct HomeView: View {
         // Now and not when the task starts, or opening Poser could find the same photos twice.
         importBusy = true
         showPoses()
-        importing = Task { await importPhotos(files.map { file in { try await Self.readFile(file) } }) }
+        let reads = files.map { file in { try await Self.readFile(file) } }
+        importing = Task { if reads.count == 1 { await openPhoto(reads[0]) } else { await importPhotos(reads) } }
     }
 
     /// The file is a copy made for Poser, so it goes once it has been read.
     private static func readFile(_ file: URL) async throws -> (Data, UIImage) {
         try await Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(at: file) }
-            var data = try Data(contentsOf: file)
-            if let page = SharedPhotos.page(in: data) {
-                guard let photo = await photo(at: page) else { throw LinkFailed() }
-                data = photo
-            }
+            let data = try Data(contentsOf: file)
+            if let page = SharedPhotos.page(in: data) { return try await readLink(page) }
             guard let image = UIImage(data: data) else { throw InspirationStoreError.imageEncodingFailed }
             return (data, image)
         }.value
     }
 
-    private struct LinkFailed: Error {}
+    private static func readLink(_ page: URL) async throws -> (Data, UIImage) {
+        guard let photo = await photo(at: page), let image = UIImage(data: photo) else { throw LinkFailed(page: page) }
+        return (photo, image)
+    }
+
+    private struct LinkFailed: Error {
+        let page: URL
+    }
 
     /// The picture on the link's preview card, the same one Messages shows.
     @MainActor private static func photo(at link: URL) async -> Data? {
@@ -2649,63 +2705,125 @@ struct HomeView: View {
         return photo
     }
 
-    private func importPhotos(_ photos: [() async throws -> (Data, UIImage)]) async {
+    /// Opens on the photo right away and finds the pose there.
+    private func openPhoto(replacing previous: Review? = nil, at earliest: ContinuousClock.Instant = .now,
+                           _ load: @escaping () async throws -> (Data, UIImage)) async {
         importBusy = true
+        progress = nil
         defer { if !Task.isCancelled { importBusy = false } }
         let generation = inspiration.clearGeneration
-        let quick = photos.count == 1
-        let picked = ContinuousClock.now
-        var imported: [UUID] = []
+        let loading = Task {
+            let (data, image) = try await load()
+            return (data, image, await ImportInspection.crop(data))
+        }
+        if previous == nil {
+            try? await Task.sleep(until: earliest, clock: .continuous)
+            while UIWindow.isCovered, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+            guard !Task.isCancelled else { return }
+        }
+        let opened = Review(id: previous?.id ?? UUID(), item: previous?.item, quick: previous?.quick ?? true, stage: .loading)
+        review = opened
+        showingReview = true
+        var left: Bool { Task.isCancelled || generation != inspiration.clearGeneration || review?.id != opened.id }
+        do {
+            let (data, image, crop) = try await loading.value
+            guard !left else { return }
+            review?.photo = crop ?? image
+            review?.stage = .reading
+            let found = try? await ImportInspection.inspect(image, crop: crop, includeStickers: true)
+            guard !left else { return }
+            let photo = found?.photo ?? image
+            let item = try inspiration.add(photo, source: .photoLibrary, originalData: data, needsReview: true,
+                                           replacing: previous?.item, sceneLabels: found?.sceneLabels)
+            if found?.people.count == 1 { readAhead(item, photo) }
+            placeID = "saved"
+            poseAnchor = nil
+            review?.item = item
+            review?.inspect = found
+            review?.photo = photo
+            review?.stage = .read
+        } catch {
+            guard !left else { return }
+            review?.stage = .failed((error as? LinkFailed)?.page)
+        }
+    }
+
+    /// They show up in Saved at once, and are looked at there one by one.
+    private func importPhotos(_ photos: [() async throws -> (Data, UIImage)]) async {
+        importBusy = true
+        defer {
+            if !Task.isCancelled {
+                importBusy = false
+                progress = nil
+            }
+        }
+        let generation = inspiration.clearGeneration
+        let motion: Animation = reduceMotion ? .poserFade : .poserRise
+        var left: Bool { Task.isCancelled || generation != inspiration.clearGeneration }
+        var added: [(item: InspirationItem, image: UIImage, crop: UIImage?)] = []
         var failed = 0
         var failedLink = false
-        for read in photos {
+        progress = ImportProgress(total: photos.count)
+        choseDuo = false
+        placeID = "saved"
+        poseAnchor = nil
+        // Backwards, so the first one picked ends up on top.
+        for read in photos.reversed() {
             do {
                 let (data, image) = try await read()
-                guard !Task.isCancelled else { return }
-                let inspection = try? await ImportInspection.inspect(image, from: data, includeStickers: quick)
-                guard !Task.isCancelled, generation == inspiration.clearGeneration else { return }
-                let needsReview = quick || inspection?.people.count != 1 || inspection?.people.first?.topHalf == true
-                let item = try inspiration.add(inspection?.photo ?? image, source: .photoLibrary,
-                                               originalData: data, needsReview: needsReview,
-                                               sceneLabels: inspection?.sceneLabels)
-                imported.append(item.id)
-                if inspection?.people.count == 1 {
-                    let photo = inspection?.photo ?? image
-                    Task { _ = await StickerRenderer.sticker(from: photo) }
-                    Task {
-                        guard await !hasModel(PoseChoice(id: item.id, image: photo)) else { return }
-                        try? inspiration.setNeedsReview(true, for: item)
-                    }
-                }
-                if quick {
-                    // Opening while the picker is still closing leaves the screen without its safe area, or not opening at all.
-                    try? await Task.sleep(until: picked + .milliseconds(800), clock: .continuous)
-                    while choosingPhotos, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
-                    guard !Task.isCancelled else { return }
-                    review = Review(item: item, inspect: inspection, photo: inspection?.photo ?? image, quick: true)
-                    showingReview = true
+                let crop = await ImportInspection.crop(data)
+                guard !left else { return }
+                try withAnimation(motion) {
+                    let item = try inspiration.add(crop ?? image, source: .photoLibrary, originalData: data, needsReview: true)
+                    added.insert((item, image, crop), at: 0)
+                    progress?.waiting.insert(item.id, at: 0)
                 }
             } catch {
-                if Task.isCancelled { return }
+                guard !left else { return }
                 failed += 1
+                progress?.done += 1
                 if error is LinkFailed { failedLink = true }
             }
         }
-        if !imported.isEmpty {
-            placeID = "saved"
-            poseAnchor = nil
+        for index in added.indices {
+            let (item, image, crop) = added[index]
+            let found = try? await ImportInspection.inspect(image, crop: crop, includeStickers: false)
+            guard !left else { return }
+            // Nobody was in the crop, so the whole screenshot is what gets reviewed.
+            if crop != nil, found?.usedCrop != true, let data = inspiration.originalData(for: item),
+               let whole = try? inspiration.add(image, source: .photoLibrary, originalData: data, needsReview: true, replacing: item) {
+                added[index].item = whole
+            }
+            let clear = found?.people.count == 1 && found?.people.first?.topHalf == false
+            if clear, let photo = inspiration.image(for: item) {
+                // Cut out first, so the person pops out the moment the pigeon moves on.
+                _ = await StickerRenderer.sticker(from: photo)
+                guard !left else { return }
+                readAhead(item, photo)
+            }
+            withAnimation(motion) {
+                _ = try? inspiration.setNeedsReview(!clear, for: added[index].item, sceneLabels: found?.sceneLabels)
+                progress?.waiting.removeFirst()
+                progress?.done += 1
+            }
         }
-        if !quick, !imported.isEmpty {
-            let ids = Set(imported)
-            let added = inspiration.items.filter { ids.contains($0.id) }.count
-            if added > 0 { choseDuo = false }
-            notice = added == 0 ? nil : Notice(title: added == 1 ? "1 pose added" : "\(added) poses added",
-                                               actionTitle: "Undo") { try inspiration.remove(ids: ids) }
+        let ids = Set(added.map(\.item.id)), count = inspiration.items.filter { ids.contains($0.id) }.count
+        if count > 0 {
+            notice = Notice(title: count == 1 ? "1 pose added" : "\(count) poses added", actionTitle: "Undo") { try inspiration.remove(ids: ids) }
         }
         if failed > 0 {
             error = failedLink ? "That link’s photo didn’t load. Take a screenshot of the post and share that instead."
                 : failed == 1 ? "One photo couldn’t be imported. Try choosing it again."
                 : "\(failed) photos couldn’t be imported. Try choosing them again."
+        }
+    }
+
+    /// So using the pose doesn't have to wait. One that can't be copied goes back to the photos that need a look.
+    private func readAhead(_ item: InspirationItem, _ photo: UIImage) {
+        Task { _ = await StickerRenderer.sticker(from: photo) }
+        Task {
+            guard await !hasModel(PoseChoice(id: item.id, image: photo)) else { return }
+            _ = try? inspiration.setNeedsReview(true, for: item)
         }
     }
 
@@ -2715,43 +2833,24 @@ struct HomeView: View {
         return (data, image)
     }
 
-    private func replacePhoto(_ photo: PhotosPickerItem, in previous: Review) async {
-        guard !importBusy else { return }
-        importBusy = true
-        defer { importBusy = false }
-        do {
-            let (data, image) = try await readPhoto(photo)
-            let result = try? await ImportInspection.inspect(image, from: data, includeStickers: true)
-            guard let old = previous.item, inspiration.pending.contains(where: { $0.id == old.id }) else { return }
-            let item = try inspiration.add(result?.photo ?? image, source: .photoLibrary, originalData: data,
-                                           needsReview: true, replacing: old, sceneLabels: result?.sceneLabels)
-            if showingReview {
-                review = Review(item: item, inspect: result, photo: result?.photo ?? image, quick: previous.quick)
-            }
-        } catch { self.error = error.message(or: "That photo couldn’t be opened. Try again, or choose another one.") }
-    }
-
     private func openNextReview() {
-        guard let item = inspiration.pending.last else {
-            showingReview = false
-            review = nil
-            return
-        }
-        guard let photo = inspiration.image(for: item) else {
-            let placeholder = UIGraphicsImageRenderer(size: CGSize(width: 3, height: 4)).image { _ in }
-            review = Review(item: item, inspect: nil, photo: placeholder, quick: false)
-            showingReview = true
-            return
-        }
+        guard let item = inspiration.pending.last else { return closeReview() }
         showingReview = true
-        review = nil
+        guard let photo = inspiration.image(for: item) else {
+            review = Review(item: item, quick: false)
+            return
+        }
+        let next = Review(item: item, photo: photo, quick: false, stage: .reading)
+        review = next
         importBusy = true
-        Task {
-            let result = try? await ImportInspection.inspect(photo, includeStickers: true)
+        importing = Task {
+            let found = try? await ImportInspection.inspect(photo, includeStickers: true)
+            guard !Task.isCancelled else { return }
             importBusy = false
-            if showingReview {
-                review = Review(item: item, inspect: result, photo: result?.photo ?? photo, quick: false)
-            }
+            guard review?.id == next.id else { return }
+            review?.inspect = found
+            review?.photo = found?.photo ?? photo
+            review?.stage = .read
         }
     }
 
@@ -2761,9 +2860,9 @@ struct HomeView: View {
     }
 
     private func finishPhoto(_ review: Review, people: [ImportInspection.Person]) async {
-        guard let person = people.first else { return }
+        guard let person = people.first, let photo = review.photo else { return }
         guard let original = review.item else {
-            afterReview = Launch(pose: PoseChoice(id: review.library[person.id].id, image: review.photo))
+            afterReview = Launch(pose: PoseChoice(id: review.library[person.id].id, image: photo))
             closeReview()
             return
         }
@@ -2800,8 +2899,13 @@ struct HomeView: View {
             choseDuo = pair != nil
             Task { _ = await StickerRenderer.sticker(from: image) }
             if review.quick {
-                afterReview = Launch(pose: choice)
-                closeReview()
+                // The camera grows out of the new card in Saved.
+                afterReview = Launch(pose: choice, source: item.id)
+                if handsOver, Self.cameraAllowed {
+                    backdrop = UIWindow.picture
+                    // On its own, or it still slides along with the button's change.
+                    Task { withoutSlide { closeReview() } }
+                } else { closeReview() }
             } else { openNextReview() }
         } catch { self.error = error.message(or: "This pose couldn’t be saved. Try again.") }
     }
@@ -2820,35 +2924,30 @@ struct HomeView: View {
     }
 
     private func closeReview() {
+        if review?.stage == .loading || review?.stage == .reading {
+            importing?.cancel()
+            importBusy = false
+        }
         showingReview = false
+        closedReview = review
         review = nil
     }
 
-    private var reviewScreen: some View {
-        Group {
-            if let review {
-                PhotoImportScreen(review: review, importBusy: importBusy, replacement: $replacementPhotos,
-                                  onClose: closeReview, onAccept: { people in Task { await finishPhoto(review, people: people) } },
-                                  onScan: { scanPhoto(review) }, onSkip: {
-                    do {
-                        if let item = review.item { try inspiration.remove(item) }
-                        if review.quick { closeReview() } else { openNextReview() }
-                    } catch { self.error = error.message(or: "This photo couldn’t be skipped. Try again.") }
-                })
-                .id(review.id)
-            } else {
-                VStack(alignment: .leading) {
-                    Button(action: closeReview) { circle("close") }
-                        .buttonStyle(.poser)
-                        .accessibilityLabel("Close photo review")
-                    ProgressView("Reading photo…").font(.poser(17))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .padding(20)
-            }
+    @ViewBuilder private var reviewScreen: some View {
+        if let review = review ?? closedReview {
+            PhotoImportScreen(review: review, importBusy: importBusy, replacement: $replacementPhotos,
+                              onClose: closeReview, onAccept: { people in Task { await finishPhoto(review, people: people) } },
+                              onScan: { scanPhoto(review) }, onRetry: { link in
+                importing = Task { await openPhoto(replacing: review) { try await Self.readLink(link) } }
+            }, onSkip: {
+                do {
+                    if let item = review.item { try inspiration.remove(item) }
+                    if review.quick { closeReview() } else { openNextReview() }
+                } catch { self.error = error.message(or: "This photo couldn’t be skipped. Try again.") }
+            })
+            .id(review.id)
+            .foregroundStyle(Color.poserInk)
         }
-        .background(Color.poserPage.ignoresSafeArea())
-        .foregroundStyle(Color.poserInk)
     }
 
     private struct PhotoImportScreen: View {
@@ -2858,6 +2957,7 @@ struct HomeView: View {
         let onClose: () -> Void
         let onAccept: ([ImportInspection.Person]) -> Void
         let onScan: () -> Void
+        let onRetry: (URL) -> Void
         let onSkip: () -> Void
 
         /// Who they tapped. Nil until then, so the suggestion shows.
@@ -2865,12 +2965,38 @@ struct HomeView: View {
         /// The two who are picked, cut out as one.
         @State private var pairing: (ids: [Int], sticker: Sticker)?
         @State private var textHeight: CGFloat = 27
+        @State private var waitHeight: CGFloat = 27
         @State private var buttonsHeight: CGFloat = 108
+        @State private var choosing = false
+        /// When the pigeon started looking. Nil for a photo that was read before it got here.
+        @State private var began: ContinuousClock.Instant?
+        @State private var revealed = false
+        @State private var looking = false
+        /// Where on the page the pigeon looks, from 0 to 1.
+        @State private var gaze = Self.middle
+        @State private var onFace = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+        private static let middle = CGPoint(x: 0.51, y: 0.58)
+
+        /// The photo's window on the page, and the whole photo inside it.
+        private struct Layout {
+            var box: CGRect
+            var photo: CGRect
+            /// A wide group photo is too short to fill the screen, so it sits in the middle instead.
+            var isWide = false
+            /// Turned into a card like the ones in Saved.
+            var isCard = false
+            var gap: CGFloat = 22
+            var below: CGFloat = 22
+            var isInset: Bool { isWide || isCard }
+        }
+
+        /// The answer is on the page, not just known.
+        private var isShown: Bool { revealed || began == nil && review.stage == .read }
         private var people: [ImportInspection.Person] { review.noModel ? [] : review.inspect?.people ?? [] }
         /// A library photo already knows who can be copied together.
-        private var allowsPairs: Bool { review.item != nil && people.count > 1 }
+        private var allowsPairs: Bool { review.library.isEmpty && people.count > 1 }
         private var chosen: [ImportInspection.Person] {
             let biggest = people.max { $0.box.width * $0.box.height < $1.box.width * $1.box.height }.map { Set([$0.id]) } ?? []
             let ids = picked ?? (allowsPairs ? review.inspect?.suggested ?? [] : biggest)
@@ -2882,6 +3008,11 @@ struct HomeView: View {
         private var together: Sticker? { isPair && pairing?.ids == chosen.map(\.id) ? pairing?.sticker : nil }
         /// Someone whose cutout failed can only be copied together with the other one.
         private var canSplit: Bool { chosen.allSatisfy { review.inspect?.stickers[$0.id] != nil } }
+        /// The one person in someone's own photo, all of them in view.
+        private var found: Sticker? {
+            guard review.library.isEmpty, people.count == 1, let person, !person.topHalf else { return nil }
+            return review.inspect?.stickers[person.id]
+        }
 
         private func canJoin(_ id: Int) -> Bool {
             allowsPairs && chosen.contains { $0.id != id && review.inspect?.pair(of: [$0.id, id]) != nil }
@@ -2902,52 +3033,146 @@ struct HomeView: View {
             GeometryReader { geometry in
                 // Opened right after the photo picker, this screen can be told it has no safe area.
                 let top = max(geometry.safeAreaInsets.top, UIWindow.topInset)
-                let screen = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
-                let room = max(185, screen - textHeight - buttonsHeight - 68)
-                let full = photoFrame(in: CGSize(width: geometry.size.width, height: room))
-                // A wide group photo is too short to fill the screen, so it sits in the middle as a card instead.
-                let isCard = full.height < room - 1
-                let width = isCard ? geometry.size.width - 40 : geometry.size.width
-                let above = isCard ? min(top + 67, room - 120) : 0
-                let frame = isCard ? photoFrame(in: CGSize(width: width, height: room - above)) : full
-                let height = min(room - above, frame.height)
-                let spare = room - above - height
+                let screen = CGSize(width: geometry.size.width,
+                                    height: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
+                let end = result(on: screen, top: top)
+                let layout = isShown ? end : waiting(on: screen)
                 ScrollView {
                     VStack(spacing: 0) {
-                        photo(frame)
-                            .frame(width: width, height: height, alignment: .topLeading)
-                            .background(Color.poserTile)
-                            .clipShape(UnevenRoundedRectangle(topLeadingRadius: isCard ? 20 : 0, bottomLeadingRadius: isCard ? 20 : 30,
-                                                              bottomTrailingRadius: isCard ? 20 : 30, topTrailingRadius: isCard ? 20 : 0))
-                            .padding(.top, above + spare / 2)
-                        message
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
-                            .padding(.top, 22)
-                            .padding(.bottom, 22 + spare / 2)
+                        picture(layout, end: end)
+                            .padding(.top, layout.box.minY)
+                            // The pigeon and the head stand in front of the words.
+                            .zIndex(1)
+                        words
+                            .padding(.top, layout.gap)
+                            .padding(.bottom, layout.below)
                         buttons
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
                             .padding(.bottom, 24)
+                            .offset(y: isShown || reduceMotion ? 0 : 40)
+                            .opacity(isShown ? 1 : 0)
+                            .animation(reduceMotion ? .poserFade : .poserRise.delay(0.2), value: isShown)
+                            .geometryGroup()
+                            .allowsHitTesting(isShown)
+                            .accessibilityHidden(!isShown)
                     }
+                    .frame(maxWidth: .infinity)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .scrollDisabled(!isShown)
                 .ignoresSafeArea(edges: .vertical)
                 .overlay(alignment: .topLeading) {
-                    ReviewCircle("Close photo review", symbol: "close", overPhoto: !isCard, action: onClose)
-                    .padding(.leading, 16)
-                    .padding(.top, top - geometry.safeAreaInsets.top + 9)
+                    ReviewCircle("Close photo review", symbol: "close", overPhoto: review.photo != nil && !layout.isInset, action: onClose)
+                        .environment(\.pagePaper, layout.isCard ? .blue : .plain)
+                        .padding(.leading, 16)
+                        .padding(.top, top - geometry.safeAreaInsets.top + 9)
+                }
+                .background((layout.isCard ? Color.poserField : .poserPage).ignoresSafeArea())
+            }
+            .photosPicker(isPresented: $choosing, selection: $replacement, maxSelectionCount: 1, matching: .images)
+            .sensoryFeedback(.impact(weight: .medium), trigger: revealed) { _, now in now && !people.isEmpty }
+            .task(id: review.stage, follow)
+        }
+
+        /// The photo as big as it gets, with one line under it.
+        private func waiting(on screen: CGSize) -> Layout {
+            let size = CGSize(width: screen.width, height: max(185, screen.height - waitHeight - 87))
+            return Layout(box: CGRect(origin: .zero, size: size), photo: photoFrame(in: size, around: []), gap: 24)
+        }
+
+        private func result(on screen: CGSize, top: CGFloat) -> Layout {
+            let room = max(185, screen.height - textHeight - buttonsHeight - 68)
+            let free = room - top - 67
+            // Big text leaves no room for a card.
+            if let found, free > 240 {
+                let height = min(free / 1.3, (screen.width - 108) * 4 / 3), size = CGSize(width: height * 3 / 4, height: height)
+                let (scale, x, y) = PopoutCard.placement(found, in: size)
+                let box = CGRect(origin: CGPoint(x: (screen.width - size.width) / 2, y: top + 67 + (free - height) / 2), size: size)
+                let lift = max(0, (room - box.maxY - 18) / 2)
+                return Layout(box: box, photo: CGRect(x: x, y: y, width: found.source.width * scale, height: found.source.height * scale),
+                              isCard: true, gap: room + 22 - lift - box.maxY, below: 22 + lift)
+            }
+            let full = photoFrame(in: CGSize(width: screen.width, height: room), around: people)
+            let isWide = full.height < room - 1
+            let width = isWide ? screen.width - 40 : screen.width
+            let above = isWide ? min(top + 67, room - 120) : 0
+            let frame = isWide ? photoFrame(in: CGSize(width: width, height: room - above), around: people) : full
+            let height = min(room - above, frame.height), spare = room - above - height
+            return Layout(box: CGRect(x: (screen.width - width) / 2, y: above + spare / 2, width: width, height: height),
+                          photo: frame, isWide: isWide, below: 22 + spare / 2)
+        }
+
+        private func follow() async {
+            switch review.stage {
+            case .loading, .reading:
+                revealed = false
+                looking = false
+                onFace = false
+                gaze = Self.middle
+                picked = nil
+                pairing = nil
+                began = review.stage == .reading ? .now : nil
+                if review.stage == .reading, !reduceMotion { await look() }
+            case .failed:
+                reveal()
+            case .read:
+                guard let began, !revealed else { return }
+                // Long enough to see the pigeon look, even when the answer is quick.
+                try? await Task.sleep(until: began + .milliseconds(1100), clock: .continuous)
+                if looking, !chosen.isEmpty {
+                    withAnimation(.poserRise) { onFace = true }
+                    try? await Task.sleep(for: .milliseconds(400))
+                }
+                guard !Task.isCancelled else { return }
+                reveal()
+            }
+        }
+
+        private func reveal() {
+            withAnimation(reduceMotion ? nil : .poserFly) { revealed = true }
+            AccessibilityNotification.Announcement(title).post()
+        }
+
+        /// The moments the pigeon's eye moves in its clip, which takes 3.4 seconds.
+        private func look() async {
+            let far = CGPoint(x: 0.3, y: 0.46), near = CGPoint(x: 0.72, y: 0.38)
+            let start = ContinuousClock.now
+            for lap in 0... {
+                for (time, spot, seconds) in [(0.4, far, 0.4), (1.2, near, 0.5), (2, Self.middle, 0.45)] {
+                    try? await Task.sleep(until: start + .seconds(Double(lap) * 3.4 + time), clock: .continuous)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeInOut(duration: seconds)) { gaze = spot }
+                    if !looking { withAnimation(.poserRise) { looking = true } }
                 }
             }
         }
 
+        private var words: some View {
+            ZStack(alignment: .top) {
+                message
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+                    .scaleEffect(isShown || reduceMotion || found == nil ? 1 : 0.86)
+                    .rises(isShown, by: reduceMotion ? 0 : 18)
+                    .animation(reduceMotion ? .poserFade : .poserSlap.delay(0.14), value: isShown)
+                    .geometryGroup()
+                    .accessibilityHidden(!isShown)
+                Text(review.stage == .loading ? "Getting your photo" : "Finding the pose")
+                    .font(.poser(22, .semibold))
+                    .contentTransition(.opacity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { waitHeight = $0 }
+                    .opacity(isShown ? 0 : 1)
+                    .animation(.easeOut(duration: 0.1), value: isShown)
+                    .accessibilityHidden(isShown)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 20)
+        }
+
         private var message: some View {
             VStack(spacing: 6) {
-                if people.isEmpty {
-                    PigeonView(.land, review.noModel || review.inspect == nil ? .peck : .look, height: 150)
-                        .padding(.top, -124)
-                        .padding(.bottom, 16)
-                }
                 Text(title)
-                    .font(.poser(22, .semibold))
+                    .font(found == nil ? .poser(22, .semibold) : .poser(36, .bold))
+                    .tracking(found == nil ? 0 : -1)
                     .contentTransition(.opacity)
                     .accessibilityAddTraits(.isHeader)
                 // Keeps its line while switching between people, so nothing moves.
@@ -2958,36 +3183,38 @@ struct HomeView: View {
                         .foregroundStyle(Color.poserSecondary)
                 }
             }
-            .animation(.poserFade, value: chosen.map(\.id))
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 20)
+            // Only when they tap someone, or the title fades from what it said before the photo was read.
+            .animation(picked == nil ? nil : .poserFade, value: chosen.map(\.id))
         }
 
         private var buttons: some View {
             VStack(spacing: 10) {
                 if !chosen.isEmpty {
                     BusyAction(title: review.quick ? "Use this pose" : "Save this pose", busy: importBusy, ready: true) { onAccept(chosen) }
-                    if review.item == nil {
+                    if !review.library.isEmpty {
                         EmptyView()
                     } else if review.quick {
-                        replacementButton(primary: false)
+                        replacementButton
                     } else {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 0) {
-                                replacementButton(primary: false).fixedSize()
+                                replacementButton.fixedSize()
                                 Spacer(minLength: 20)
                                 skipButton.fixedSize()
                             }
                             .padding(.horizontal, 12)
                             VStack(spacing: 10) {
-                                replacementButton(primary: false)
+                                replacementButton
                                 skipButton
                             }
                         }
                     }
                 } else {
-                    replacementButton(primary: true)
-                    if review.quick {
+                    FilledAction("Choose another photo") { choosing = true }
+                        .disabled(importBusy)
+                    if case .failed(let link) = review.stage {
+                        if let link { TextAction("Try again", wide: true) { onRetry(link) } }
+                    } else if review.quick {
                         TextAction("Find poses for this place", wide: true, action: onScan)
                             .disabled(importBusy)
                     } else {
@@ -2998,12 +3225,18 @@ struct HomeView: View {
             .padding(.horizontal, 20)
         }
 
+        private var replacementButton: some View {
+            TextAction("Choose another photo", wide: true) { choosing = true }
+                .disabled(importBusy)
+        }
+
         private var skipButton: some View {
             TextAction("Skip this one", wide: true, action: onSkip)
                 .disabled(importBusy)
         }
 
         private var title: String {
+            if case .failed = review.stage { return "That photo didn’t load" }
             if review.inspect == nil { return "Couldn’t check this photo" }
             if review.noModel { return "Couldn’t make a 3D model" }
             if people.isEmpty { return "Couldn’t spot a pose" }
@@ -3013,6 +3246,9 @@ struct HomeView: View {
         }
 
         private var detail: String? {
+            if case .failed(let link) = review.stage {
+                return link == nil ? "Try choosing it again." : "Screenshot the post and share that instead."
+            }
             if review.inspect == nil {
                 return review.quick ? "Choose another photo or try a place scan." : "Choose another photo, or skip this one."
             }
@@ -3028,8 +3264,8 @@ struct HomeView: View {
         }
 
         /// Where the whole photo goes so it fills `room`, or as much of it as keeps everyone in view.
-        private func photoFrame(in room: CGSize) -> CGRect {
-            let size = review.photo.size
+        private func photoFrame(in room: CGSize, around people: [ImportInspection.Person]) -> CGRect {
+            let size = review.photo?.size ?? room
             let across = room.width / max(1, size.width), down = room.height / max(1, size.height)
             let found = people.dropFirst().reduce(people.first?.box) { $0?.union($1.box) }
             let focus = found?.insetBy(dx: -0.03, dy: -0.03) ?? CGRect(x: 0.5, y: 0.6, width: 0, height: 0)
@@ -3040,15 +3276,94 @@ struct HomeView: View {
                           y: min(0, max(room.height - height, room.height / 2 - focus.midY * height)), width: width, height: height)
         }
 
-        private func photo(_ frame: CGRect) -> some View {
+        private func picture(_ layout: Layout, end: Layout) -> some View {
+            let box = layout.box.size, frame = layout.photo
+            let corners: CGFloat = layout.isInset ? 20 : 0, bottom: CGFloat = layout.isInset ? 20 : 30
+            let shape = UnevenRoundedRectangle(topLeadingRadius: corners, bottomLeadingRadius: bottom,
+                                               bottomTrailingRadius: bottom, topTrailingRadius: corners)
+            // On a card the head comes out over the top.
+            let reach = found.flatMap { layout.isCard ? PopoutCard.reach($0, in: box) : nil } ?? CGRect(origin: .zero, size: box)
+            return ZStack(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    Color.poserBlank
+                    if let photo = review.photo {
+                        Image(uiImage: photo).resizable()
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
+                            .accessibilityLabel(review.library.isEmpty ? "Imported photo" : "Photo")
+                            .transition(.opacity)
+                        if isShown, !people.isEmpty, !layout.isCard { Color.black.opacity(0.5) }
+                    }
+                }
+                .animation(.poserFade, value: review.photo == nil)
+                .frame(width: box.width, height: box.height, alignment: .topLeading)
+                .clipShape(shape)
+                // The part that is cut off would still catch taps meant for the buttons.
+                .allowsHitTesting(false)
+                figures(frame, drawn: end.photo.width)
+                    .offset(x: frame.minX, y: frame.minY)
+                    .frame(width: box.width, height: box.height, alignment: .topLeading)
+                    .mask { shape.frame(width: reach.width, height: reach.height).position(x: reach.midX, y: reach.midY) }
+                    // Snaps on, or it would look like the white edge is fading in.
+                    .animation(.easeOut(duration: 0.08)) { $0.opacity(isShown ? 1 : 0) }
+                    .allowsHitTesting(isShown)
+                    .accessibilityHidden(!isShown)
+                glass(box, frame)
+            }
+            .frame(width: box.width, height: box.height)
+            .rotationEffect(.degrees(layout.isCard ? -2.5 : 0))
+            .overlay { pigeon(box, onCard: layout.isCard) }
+        }
+
+        /// What the pigeon sees through its magnifying glass.
+        @ViewBuilder private func glass(_ box: CGSize, _ frame: CGRect) -> some View {
+            if looking, !isShown, let photo = review.photo {
+                let zoom: CGFloat = 1.25, size: CGFloat = 104
+                let face = chosen.first.map { $0.body?.head ?? CGPoint(x: $0.box.midX, y: $0.box.minY + $0.box.height * 0.1) }
+                let spot = onFace ? face.map { CGPoint(x: frame.minX + $0.x * frame.width, y: frame.minY + $0.y * frame.height) } : nil
+                let x = spot?.x ?? gaze.x * box.width, y = spot?.y ?? gaze.y * box.height
+                Image(uiImage: photo).resizable()
+                    .frame(width: frame.width * zoom, height: frame.height * zoom)
+                    .offset(x: size / 2 - (x - frame.minX) * zoom, y: size / 2 - (y - frame.minY) * zoom)
+                    .frame(width: size, height: size, alignment: .topLeading)
+                    .clipShape(Circle())
+                    .overlay { Circle().strokeBorder(.white, lineWidth: 3) }
+                    .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                    .position(x: x, y: y)
+                    .transition(.asymmetric(insertion: .scale(scale: 0.8).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.07))))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+
+        /// Looks for the pose, then waves from the card, or looks lost when there is nothing to copy.
+        @ViewBuilder private func pigeon(_ box: CGSize, onCard: Bool) -> some View {
+            if !review.library.isEmpty {
+                EmptyView()
+            } else if review.photo == nil {
+                PigeonView(.blank, height: 190)
+                    .position(x: box.width / 2, y: box.height + 5 - 95)
+                    .transition(.opacity.animation(.easeOut(duration: 0.1)))
+            } else if !isShown || onCard || people.isEmpty {
+                let pecks = isShown && people.isEmpty && (review.noModel || review.inspect == nil)
+                let height: CGFloat = pecks ? 120 : 150
+                PigeonView(!isShown ? [.check] : onCard ? [.wave, .wave, .idle] : pecks ? [.peck] : [.look], height: height, turn: isShown ? 1 : 0)
+                    // Faces the photo.
+                    .scaleEffect(x: -1)
+                    .arrives(after: 0.3)
+                    .hops(onCard ? 70 : 0, when: isShown)
+                    .position(x: onCard ? box.width - 18 : pecks ? box.width / 2 : box.width - 80, y: box.height + (onCard ? 18 : 5) - height / 2)
+                    .transition(.opacity.animation(.easeOut(duration: 0.1)))
+                    .allowsHitTesting(false)
+            }
+        }
+
+        private func figures(_ frame: CGRect, drawn: CGFloat) -> some View {
             ZStack(alignment: .topLeading) {
-                Image(uiImage: review.photo).resizable()
-                    .accessibilityLabel(review.item == nil ? "Photo" : "Imported photo")
-                if !people.isEmpty { Color.black.opacity(0.5) }
                 ForEach(people) { found in
                     let chosen = chosen.contains { $0.id == found.id }
                     let width = found.box.width * frame.width, height = found.box.height * frame.height
-                    figure(found, chosen: chosen, covered: chosen && together != nil, frame: frame)
+                    figure(found, chosen: chosen, covered: chosen && together != nil, frame: frame, drawn: drawn)
                         .frame(width: width, height: height)
                         .accessibilityHidden(true)
                         // The picture inside can be as big as the whole photo, and VoiceOver would outline all of it.
@@ -3064,7 +3379,7 @@ struct HomeView: View {
                 }
                 if let together {
                     let scale = frame.width / together.source.width, place = together.frame
-                    StickerArt(image: together.image, width: place.width * scale)
+                    StickerArt(image: together.image, width: place.width * drawn / together.source.width)
                         .frame(width: place.width * scale, height: place.height * scale)
                         .stickerShadow()
                         .position(x: place.midX * scale, y: place.midY * scale)
@@ -3091,17 +3406,18 @@ struct HomeView: View {
             }
             .animation(reduceMotion ? .poserFade : .poserSlap, value: chosen.map(\.id))
             .sensoryFeedback(.selection, trigger: picked)
-            .offset(x: frame.minX, y: frame.minY)
         }
 
         /// The picked person is a sticker. Someone who couldn't be cut out stays lit, fading into the dimmed photo.
-        @ViewBuilder private func figure(_ found: ImportInspection.Person, chosen: Bool, covered: Bool, frame: CGRect) -> some View {
+        @ViewBuilder private func figure(_ found: ImportInspection.Person, chosen: Bool, covered: Bool, frame: CGRect, drawn: CGFloat) -> some View {
             let width = found.box.width * frame.width
             if let sticker = review.inspect?.stickers[found.id] {
                 let scale = frame.width / sticker.source.width, place = sticker.frame
-                StickerArt(image: sticker.image, width: place.width * scale)
+                // Its edge is drawn for the size it ends up at.
+                StickerArt(image: sticker.image, width: place.width * drawn / sticker.source.width)
                     .frame(width: place.width * scale, height: place.height * scale)
                     .stickerShadow()
+                    .pops(when: isShown)
                     .offset(x: place.midX * scale - found.box.midX * frame.width, y: place.midY * scale - found.box.midY * frame.height)
                     .scaleEffect(chosen || reduceMotion ? 1 : 0.94)
                     .opacity(chosen && !covered ? 1 : 0)
@@ -3109,7 +3425,7 @@ struct HomeView: View {
                     .animation(covered ? .poserFade.delay(0.2) : nil, value: covered)
             } else {
                 let height = found.box.height * frame.height, soft = min(width, height) * 0.12
-                Image(uiImage: review.photo).resizable()
+                Image(uiImage: review.photo ?? UIImage()).resizable()
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.width * (0.5 - found.box.midX), y: frame.height * (0.5 - found.box.midY))
                     .frame(width: width + soft * 4, height: height + soft * 4)
@@ -3117,14 +3433,6 @@ struct HomeView: View {
                     .opacity(chosen && !covered ? 1 : 0)
                     .animation(covered ? .poserFade.delay(0.2) : nil, value: covered)
             }
-        }
-
-        private func replacementButton(primary: Bool) -> some View {
-            PhotosPicker(selection: $replacement, maxSelectionCount: 1, matching: .images) {
-                if primary { FilledActionLabel(title: "Choose another photo") } else { TextActionLabel(title: "Choose another photo", wide: true) }
-            }
-            .buttonStyle(.poser)
-            .disabled(importBusy)
         }
     }
 }
@@ -3151,6 +3459,17 @@ private struct ZoomFrom: ViewModifier {
 }
 
 private extension UIWindow {
+    /// What is on the screen right now.
+    static var picture: UIImage? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        guard let window = windows.first else { return nil }
+        return UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: false) }
+    }
+
+    static var isCovered: Bool {
+        UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController != nil }
+    }
+
     static var topInset: CGFloat {
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.safeAreaInsets.top }.max() ?? 0
     }

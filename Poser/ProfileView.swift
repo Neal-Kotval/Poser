@@ -1161,42 +1161,6 @@ struct ReviewCircle: View {
     }
 }
 
-struct FilledAction: View {
-    let title: String
-    var quiet: Bool
-    var fill: Color
-    let action: () -> Void
-
-    init(_ title: String, quiet: Bool = false, fill: Color = .poserBlue, action: @escaping () -> Void) {
-        self.title = title
-        self.quiet = quiet
-        self.fill = fill
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) { FilledActionLabel(title: title, quiet: quiet, fill: fill) }
-            .buttonStyle(.poser)
-    }
-}
-
-struct FilledActionLabel: View {
-    let title: String
-    var quiet = false
-    var fill = Color.poserBlue
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        Text(title).font(.poser(17, .semibold))
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .foregroundStyle(quiet ? Color.poserInk : .white)
-            .background(quiet ? Color.poserTile : fill, in: Capsule())
-            .opacity(isEnabled ? 1 : 0.55)
-    }
-}
-
 struct TextAction: View {
     let title: String
     var size: CGFloat

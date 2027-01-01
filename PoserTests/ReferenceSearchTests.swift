@@ -240,4 +240,24 @@ final class ReferenceSearchTests: XCTestCase {
         XCTAssertEqual(try store.setNeedsReview(false, for: item)?.id, item.id)
         XCTAssertEqual(store.items.map(\.id), [item.id])
     }
+
+    @MainActor
+    func testPhotosBeingReadKeepTheirPlace() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = InspirationStore(folder: folder)
+        let added = try (0..<3).map { shade in
+            let photo = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image {
+                UIColor(white: CGFloat(shade) / 3, alpha: 1).setFill()
+                $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            }
+            return try store.add(photo, source: .photoLibrary, needsReview: true)
+        }
+        let order = store.items(including: added.map(\.id)).map(\.id)
+        XCTAssertEqual(order, added.reversed().map(\.id), "newest first")
+        try store.setNeedsReview(false, for: added[2], sceneLabels: ["cafe": 1])
+        XCTAssertEqual(store.items(including: [added[1].id, added[0].id]).map(\.id), order)
+        XCTAssertEqual(store.items.map(\.id), [added[2].id])
+        XCTAssertEqual(store.items.first?.sceneLabels, ["cafe": 1])
+    }
 }

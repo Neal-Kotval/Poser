@@ -70,6 +70,9 @@
 		5C2EE45407A1B2C3D4E5F6A1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5C2EE45407A1B2C3D4E5F6A2 /* PrivacyInfo.xcprivacy */; };
 		5C2EE45407A1B2C3D4E5F6B1 /* Libraries-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 5C2EE45407A1B2C3D4E5F6B2 /* Libraries-LICENSE.txt */; };
 		5AA2E0C1D2B3A49586790001 /* SharedPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790002 /* SharedPhotos.swift */; };
+		5AA2E0C1D2B3A49586790021 /* Basics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790020 /* Basics.swift */; };
+		5AA2E0C1D2B3A49586790022 /* Basics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790020 /* Basics.swift */; };
+		5AA2E0C1D2B3A49586790024 /* ShareNote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790023 /* ShareNote.swift */; };
 		5AA2E0C1D2B3A49586790003 /* SharedPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790002 /* SharedPhotos.swift */; };
 		5AA2E0C1D2B3A49586790004 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790005 /* ShareViewController.swift */; };
 		5AA2E0C1D2B3A49586790006 /* PoserShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AA2E0C1D2B3A49586790007 /* PoserShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -115,6 +118,8 @@
 		2F796CF4EF566BF4C674566A /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design.swift; sourceTree = "<group>"; };
 		5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerCutout.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A52 /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
+		5AA2E0C1D2B3A49586790020 /* Basics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Basics.swift; sourceTree = "<group>"; };
+		5AA2E0C1D2B3A49586790023 /* ShareNote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareNote.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304B52 /* Boards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Boards.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829305C52 /* Compare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compare.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304A64 /* StickerInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerInk.swift; sourceTree = "<group>"; };
@@ -242,6 +247,7 @@
 				2F796CF4EF566BF4C674566A /* Design.swift */,
 				5C1C0E7A11D24F0B9A3E61D2 /* StickerCutout.swift */,
 				D1E2F3A4B5C6071829304A52 /* Motion.swift */,
+				5AA2E0C1D2B3A49586790020 /* Basics.swift */,
 				D1E2F3A4B5C6071829304B52 /* Boards.swift */,
 				D1E2F3A4B5C6071829305C52 /* Compare.swift */,
 				D1E2F3A4B5C6071829304A64 /* StickerInk.swift */,
@@ -290,6 +296,7 @@
 			isa = PBXGroup;
 			children = (
 				5AA2E0C1D2B3A49586790005 /* ShareViewController.swift */,
+				5AA2E0C1D2B3A49586790023 /* ShareNote.swift */,
 				5AA2E0C1D2B3A49586790002 /* SharedPhotos.swift */,
 				5AA2E0C1D2B3A4958679000B /* Info.plist */,
 				5AA2E0C1D2B3A4958679000C /* PoserShare.entitlements */,
@@ -447,6 +454,7 @@
 				8A5B17C7CAB2E10F0F0A3F29 /* Design.swift in Sources */,
 				5C1C0E7A11D24F0B9A3E61D3 /* StickerCutout.swift in Sources */,
 				D1E2F3A4B5C6071829304A51 /* Motion.swift in Sources */,
+				5AA2E0C1D2B3A49586790021 /* Basics.swift in Sources */,
 				D1E2F3A4B5C6071829304B51 /* Boards.swift in Sources */,
 				D1E2F3A4B5C6071829305C51 /* Compare.swift in Sources */,
 				D1E2F3A4B5C6071829304A63 /* StickerInk.swift in Sources */,
@@ -493,6 +501,8 @@
 			files = (
 				5AA2E0C1D2B3A49586790004 /* ShareViewController.swift in Sources */,
 				5AA2E0C1D2B3A49586790003 /* SharedPhotos.swift in Sources */,
+				5AA2E0C1D2B3A49586790022 /* Basics.swift in Sources */,
+				5AA2E0C1D2B3A49586790024 /* ShareNote.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

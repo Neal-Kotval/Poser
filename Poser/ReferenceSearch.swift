@@ -516,6 +516,7 @@ struct ImportInspection {
     let selections: [Int: UIImage]
     let stickers: [Int: Sticker]
     var sceneLabels: [String: Double] = [:]
+    private(set) var usedCrop = false
 
     private typealias Found = (box: CGRect, topHalf: Bool, body: Body3D?)
 
@@ -535,10 +536,15 @@ struct ImportInspection {
         ![PoseJoint.leftKnee, .rightKnee].contains { body.visible[$0].map(box.contains) == true }
     }
 
-    /// Someone's own photo. A screenshot is cropped to the photo in it, unless that leaves nobody to copy.
-    static func inspect(_ image: UIImage, from data: Data, includeStickers: Bool) async throws -> ImportInspection {
-        let photo = await Task.detached(priority: .userInitiated) { Screenshot.photo(in: data) }.value
-        if let photo, let found = try? await inspect(UIImage(cgImage: photo), includeStickers: includeStickers), !found.people.isEmpty {
+    /// Just the photo when this is a screenshot of one.
+    static func crop(_ data: Data) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { Screenshot.photo(in: data).map { UIImage(cgImage: $0) } }.value
+    }
+
+    /// Someone's own photo. A screenshot is read by its crop, unless that leaves nobody to copy.
+    static func inspect(_ image: UIImage, crop: UIImage?, includeStickers: Bool) async throws -> ImportInspection {
+        if let crop, var found = try? await inspect(crop, includeStickers: includeStickers), !found.people.isEmpty {
+            found.usedCrop = true
             return found
         }
         return try await inspect(image, includeStickers: includeStickers)
