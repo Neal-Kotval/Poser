@@ -14,7 +14,9 @@
 		7B0D3F1A2C4E5D6F80912A31 /* PoseBody.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0D3F1A2C4E5D6F80912A32 /* PoseBody.swift */; };
 		7B0D3F1A2C4E5D6F80912A41 /* BodyReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0D3F1A2C4E5D6F80912A42 /* BodyReader.swift */; };
 		7B0D3F1A2C4E5D6F80912A43 /* BodyPose.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 7B0D3F1A2C4E5D6F80912A44 /* BodyPose.mlpackage */; };
+		C0F11E7A2B3C4D5E6F708101 /* ContentModel.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = C0F11E7A2B3C4D5E6F708102 /* ContentModel.mlpackage */; };
 		7B0D3F1A2C4E5D6F80912A45 /* BodyPose-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7B0D3F1A2C4E5D6F80912A46 /* BodyPose-LICENSE.txt */; };
+		C0F11E7A2B3C4D5E6F708105 /* ContentModel-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = C0F11E7A2B3C4D5E6F708106 /* ContentModel-LICENSE.txt */; };
 		2EEC321518B836FE4F1F9201 /* PoseTutorial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CFBB70FB62CEEB43C5F311C /* PoseTutorial.swift */; };
 		350C719386422C12520F1ED4 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00E9C851F5E46FCB3464F117 /* Camera.swift */; };
 		529BAAE2787F053604F8E491 /* InspirationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65CF4B431723F11B20C72D26 /* InspirationStore.swift */; };
@@ -31,6 +33,7 @@
 		D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */; };
 		D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B72 /* PagePaper.swift */; };
 		D1E2F3A4B5C6071829304BA1 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */; };
+		C0F11E7A2B3C4D5E6F708103 /* ContentFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F11E7A2B3C4D5E6F708104 /* ContentFilter.swift */; };
 		D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */; };
 		D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C282 /* AccountView.swift */; };
 		D1E2F3A4B5C607182930C181 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C182 /* Account.swift */; };
@@ -97,6 +100,7 @@
 		D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerBoard.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304B72 /* PagePaper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PagePaper.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
+		C0F11E7A2B3C4D5E6F708104 /* ContentFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentFilter.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilePicture.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C282 /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C182 /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
@@ -116,7 +120,9 @@
 		7B0D3F1A2C4E5D6F80912A32 /* PoseBody.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoseBody.swift; sourceTree = "<group>"; };
 		7B0D3F1A2C4E5D6F80912A42 /* BodyReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BodyReader.swift; sourceTree = "<group>"; };
 		7B0D3F1A2C4E5D6F80912A44 /* BodyPose.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = BodyPose.mlpackage; sourceTree = "<group>"; };
+		C0F11E7A2B3C4D5E6F708102 /* ContentModel.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = ContentModel.mlpackage; sourceTree = "<group>"; };
 		7B0D3F1A2C4E5D6F80912A46 /* BodyPose-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "BodyPose-LICENSE.txt"; sourceTree = "<group>"; };
+		C0F11E7A2B3C4D5E6F708106 /* ContentModel-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "ContentModel-LICENSE.txt"; sourceTree = "<group>"; };
 		8CFBB70FB62CEEB43C5F311C /* PoseTutorial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoseTutorial.swift; sourceTree = "<group>"; };
 		AB2A125C99445696F76111D3 /* PoseMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoseMatcher.swift; sourceTree = "<group>"; };
 		EA439CA4C1F6EC46A8193FFE /* Poser.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Poser.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -217,6 +223,7 @@
 				D1E2F3A4B5C6071829304A72 /* StickerBoard.swift */,
 				D1E2F3A4B5C6071829304B72 /* PagePaper.swift */,
 				D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */,
+				C0F11E7A2B3C4D5E6F708104 /* ContentFilter.swift */,
 				D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */,
 				D1E2F3A4B5C607182930C282 /* AccountView.swift */,
 				D1E2F3A4B5C607182930C182 /* Account.swift */,
@@ -233,7 +240,9 @@
 				7B0D3F1A2C4E5D6F80912A32 /* PoseBody.swift */,
 				7B0D3F1A2C4E5D6F80912A42 /* BodyReader.swift */,
 				7B0D3F1A2C4E5D6F80912A44 /* BodyPose.mlpackage */,
+				C0F11E7A2B3C4D5E6F708102 /* ContentModel.mlpackage */,
 				7B0D3F1A2C4E5D6F80912A46 /* BodyPose-LICENSE.txt */,
+				C0F11E7A2B3C4D5E6F708106 /* ContentModel-LICENSE.txt */,
 				5C2EE45407A1B2C3D4E5F6B2 /* Libraries-LICENSE.txt */,
 				5C2EE45407A1B2C3D4E5F6A2 /* PrivacyInfo.xcprivacy */,
 				8CFBB70FB62CEEB43C5F311C /* PoseTutorial.swift */,
@@ -347,6 +356,7 @@
 				113D6761988EB0B77F608C21 /* Fonts in Resources */,
 				A17D91B2C3D4E5F60718293A /* PinterestLibrary in Resources */,
 				7B0D3F1A2C4E5D6F80912A45 /* BodyPose-LICENSE.txt in Resources */,
+				C0F11E7A2B3C4D5E6F708105 /* ContentModel-LICENSE.txt in Resources */,
 				5C2EE45407A1B2C3D4E5F6B1 /* Libraries-LICENSE.txt in Resources */,
 				5C2EE45407A1B2C3D4E5F6A1 /* PrivacyInfo.xcprivacy in Resources */,
 				7B0D3F1A2C4E5D6F80912A53 /* BodyModels in Resources */,
@@ -389,6 +399,7 @@
 				D1E2F3A4B5C6071829304A71 /* StickerBoard.swift in Sources */,
 				D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */,
 				D1E2F3A4B5C6071829304BA1 /* ShareSheet.swift in Sources */,
+				C0F11E7A2B3C4D5E6F708103 /* ContentFilter.swift in Sources */,
 				D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */,
 				D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */,
 				D1E2F3A4B5C607182930C181 /* Account.swift in Sources */,
@@ -403,6 +414,7 @@
 				7B0D3F1A2C4E5D6F80912A31 /* PoseBody.swift in Sources */,
 				7B0D3F1A2C4E5D6F80912A41 /* BodyReader.swift in Sources */,
 				7B0D3F1A2C4E5D6F80912A43 /* BodyPose.mlpackage in Sources */,
+				C0F11E7A2B3C4D5E6F708101 /* ContentModel.mlpackage in Sources */,
 				2EEC321518B836FE4F1F9201 /* PoseTutorial.swift in Sources */,
 				535CF5C4A1BE29E55BF9D3B1 /* PoserApp.swift in Sources */,
 				6FF8C0E0A6131401CC767EB2 /* ReferenceCatalog.swift in Sources */,

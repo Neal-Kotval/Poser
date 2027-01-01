@@ -19,8 +19,8 @@ final class SharingTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func open(_ service: SharingService?, username: String? = "sam") async throws -> SharingStore {
-        let store = SharingStore(service: service, defaults: defaults, folder: folder)
+    private func open(_ service: SharingService?, username: String? = "sam", finding kind: ContentFilter.Kind? = nil) async throws -> SharingStore {
+        let store = SharingStore(service: service, defaults: defaults, folder: folder, check: { _ in kind })
         store.username = { username }
         store.open("account")
         if service != nil { try await wait { store.on } }
@@ -67,6 +67,35 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(store.poses.count, before + 1)
         try await store.remove(store.submissions[0].id)
         try await wait { store.poses.count == before }
+    }
+
+    func testABlockedPhotoIsNeverSent() async throws {
+        let store = try await open(DemoSharing(delay: .zero), finding: .hate)
+        do {
+            try await store.send(picture, place: "grass", showingName: false)
+            XCTFail("it was sent")
+        } catch { XCTAssertEqual(error as? SharingError, .blocked(.hate)) }
+        XCTAssertFalse(store.submissions.contains { $0.status == .waiting })
+    }
+
+    func testOnlyClearCasesAreBlocked() {
+        XCTAssertNil(ContentFilter.Scores().blocked)
+        XCTAssertEqual(ContentFilter.Scores(explicit: 0.95, nude: 0.6, art: 0.1).blocked, .nudity)
+        XCTAssertNil(ContentFilter.Scores(explicit: 0.95, nude: 0.3, art: 0.6).blocked, "nude paintings and statues are allowed")
+        XCTAssertNil(ContentFilter.Scores(explicit: 0.95, nude: 0.1).blocked, "both models have to agree")
+        XCTAssertNil(ContentFilter.Scores(explicit: 0.5, nude: 0.8).blocked, "both models have to agree")
+        XCTAssertEqual(ContentFilter.Scores(hate: 0.8).blocked, .hate)
+        XCTAssertEqual(ContentFilter.Scores(violence: 0.9).blocked, .violence)
+    }
+
+    /// Runs the real model on photos everyone agrees are fine.
+    func testTheModelLetsLibraryPhotosThrough() throws {
+        let model = try ContentFilter.load()
+        for asset in ReferenceCatalog.items.prefix(12) {
+            let scores = try ContentFilter.scores(for: XCTUnwrap(asset.image), with: model)
+            XCTAssertNil(scores.blocked, "\(asset.assetName) \(scores)")
+            XCTAssertGreaterThan(scores.nude + scores.art + scores.hate + scores.violence + scores.explicit, 0)
+        }
     }
 
     private func body(at x: Double, scale: Double = 0.3) throws -> Body3D {
