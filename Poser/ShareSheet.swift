@@ -83,6 +83,7 @@ struct ShotSharePreview: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var adding = false
+    @State private var sending = false
     @State private var wantsAnotherTake = false
     @State private var choice: Choice?
     @State private var ready: [Choice: Ready] = [:]
@@ -119,7 +120,13 @@ struct ShotSharePreview: View {
                     share
                     SaveButton(data: ready[picked]?.data, title: "Save to Photos").id(picked)
                 }
-                if sharing.on, accounts.offered { addToPoses }
+                if sharing.on, accounts.offered {
+                    VStack(spacing: 10) {
+                        row("Add to Poses", "Let other people copy this one", icon: "pose") { adding = true }
+                        row("Send to a friend", "Only they can see it", icon: "share") { sending = true }
+                    }
+                    .padding(.top, -8)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 34)
@@ -130,11 +137,12 @@ struct ShotSharePreview: View {
         .foregroundStyle(Color.poserInk)
         .presentationBackground(Color.poserSheet)
         .presentationCornerRadius(36)
-        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(sharing.on && accounts.offered ? 756 : 664)])
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(sharing.on && accounts.offered ? 758 : 664)])
         .presentationDragIndicator(.visible)
         .fullScreenCover(isPresented: $adding, onDismiss: { if wantsAnotherTake { dismiss() } }) {
             ShareFlow(photo: photo, guess: SharedPlace.guess(from: reference, shared: sharing.poses), pair: pair) { wantsAnotherTake = true }
         }
+        .fullScreenCover(isPresented: $sending) { SendToFriend(photo: photo) { sending = false } }
         .task(id: scheme) { await prepare() }
     }
 
@@ -173,7 +181,8 @@ struct ShotSharePreview: View {
         }
         .id(picked)
         .transition(.opacity)
-        .frame(maxWidth: 344)
+        // Smaller when there are more ways to share, so they all fit without scrolling.
+        .frame(maxWidth: sharing.on && accounts.offered ? 264 : 344)
         .aspectRatio(1, contentMode: .fit)
         .accessibilityElement()
         .accessibilityLabel(ready[picked] == nil ? "Preparing \(picked.rawValue.lowercased())" : "\(picked.rawValue) preview")
@@ -225,13 +234,13 @@ struct ShotSharePreview: View {
         }
     }
 
-    private var addToPoses: some View {
-        Button { adding = true } label: {
+    private func row(_ title: String, _ detail: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 14) {
-                Icon(name: "pose", size: 26)
+                Icon(name: icon, size: 26)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Add to Poses").font(.poser(17, .semibold))
-                    Text("Let other people copy this one").font(.poser(15)).foregroundStyle(Color.poserSecondary)
+                    Text(title).font(.poser(17, .semibold))
+                    Text(detail).font(.poser(15)).foregroundStyle(Color.poserSecondary)
                 }
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
@@ -245,6 +254,5 @@ struct ShotSharePreview: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.poser)
-        .padding(.top, -8)
     }
 }

@@ -3,7 +3,7 @@ import Foundation
 /// The shots, saved poses, stickers and profile that are open. Each account has its own on the phone, and so does nobody being logged in.
 @MainActor final class Belongings {
     static let shared: Belongings = {
-        let belongings = Belongings(accounts: .standard, sharing: .standard, shelves: Shelves())
+        let belongings = Belongings(accounts: .standard, sharing: .standard, friends: .standard, shelves: Shelves())
         #if DEBUG
         if belongings.shelves.open == nil, ProcessInfo.processInfo.arguments.contains("-PoserDemoProfile") {
             belongings.shoots.seedDemo()
@@ -21,11 +21,12 @@ import Foundation
     let profile: UserProfileStore
     let bookmarks: ReferenceLikeStore
     let sharing: SharingStore
+    let friends: FriendStore
     private let shelves: Shelves
     /// What other accounts on this phone have put away. Only looked up while nobody is logged in.
     private(set) var hidden: Shelves.Hidden
 
-    init(accounts: AccountStore, sharing: SharingStore? = nil, shelves: Shelves) {
+    init(accounts: AccountStore, sharing: SharingStore? = nil, friends: FriendStore? = nil, shelves: Shelves) {
         shelves.catchUp(with: accounts.account?.id)
         self.accounts = accounts
         self.shelves = shelves
@@ -37,8 +38,10 @@ import Foundation
         let sharing = sharing ?? SharingStore(service: nil, defaults: shelves.defaults)
         self.sharing = sharing
         sharing.username = { [weak accounts] in accounts?.account?.username }
+        self.friends = friends ?? FriendStore(service: nil, defaults: shelves.defaults)
         accounts.belongings = self
         sharing.open(shelves.open)
+        self.friends.open(shelves.open)
     }
 
     /// What was saved while nobody was logged in, or nil when there is nothing to ask about.
@@ -63,6 +66,7 @@ import Foundation
         profile.open(shelves.folder("Profile"))
         bookmarks.reload()
         sharing.open(shelves.open)
+        friends.open(shelves.open)
     }
 }
 

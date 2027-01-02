@@ -24,7 +24,7 @@ private struct PopsIn: ViewModifier {
 }
 
 /// A title next to a round button, with the main action at the bottom.
-private struct SharePage<Content: View, Footer: View>: View {
+struct SharePage<Content: View, Footer: View>: View {
     let title: String
     var symbol = "close"
     /// More room at the top of a sheet, for its handle.
@@ -63,7 +63,7 @@ private struct SharePage<Content: View, Footer: View>: View {
     }
 }
 
-private struct SmallText: View {
+struct SmallText: View {
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -73,7 +73,7 @@ private struct SmallText: View {
 }
 
 /// A line that has to be ticked before the main button works.
-private struct ConfirmRow: View {
+struct ConfirmRow: View {
     let title: String
     @Binding var on: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -115,7 +115,7 @@ private struct SharedThumbnail: View {
 }
 
 /// Where sharing can't go on: what happened, and what they can still do.
-private struct SharingStop: View {
+struct SharingStop: View {
     var pigeon: PigeonView.Clip?
     let title: String
     let text: String
@@ -160,47 +160,67 @@ private struct HiddenPigeon: View {
 
 // MARK: Adding a pose
 
-/// From a take to waiting for a check. Asks for an account and shows the rules only when they are still missing.
+/// From a take to waiting for a check.
 struct ShareFlow: View {
     let photo: UIImage
     let guess: String?
     /// The pair that was copied, when it was a duo pose.
     let pair: [Body3D]?
     let onAnotherTake: () -> Void
-    @EnvironmentObject private var sharing: SharingStore
-    @EnvironmentObject private var accounts: AccountStore
     @Environment(\.dismiss) private var dismiss
-    @State private var joined = false
-    @State private var standing: SharingStanding?
-    @State private var problem: String?
     @State private var sent = false
 
     var body: some View {
         // Not a Group, which would give every page its own copy of the animation, so none of them would see the change.
         ZStack {
-            if !sharing.on {
-                SharePage(title: "Add to Poses") { dismiss() } content: {
-                    SharingStop(pigeon: .nap, title: "Sharing is paused", text: "Nothing was sent. Your shot is still on your phone, so you can try again another day.")
-                } footer: { FilledAction("Done") { dismiss() } }
-            } else if !joined {
-                AccountStep { dismiss() } onDone: {
-                    if accounts.account?.username == nil { dismiss() } else { joined = true }
-                }
-            } else if sent {
+            if sent {
                 SharedPoses(symbol: "close") { dismiss() }
             } else {
+                SharingGate(title: "Add to Poses") { dismiss() } inside: {
+                    SendPose(photo: photo, guess: guess, pair: pair) { sent = true } onAnotherTake: {
+                        onAnotherTake()
+                        dismiss()
+                    } onClose: { dismiss() }
+                }
+            }
+        }
+        .transition(.opacity)
+        .animation(.poserFade, value: sent)
+        .sensoryFeedback(.impact(weight: .light), trigger: sent)
+    }
+}
+
+/// Asks for an account and shows the rules, only when they are still missing. Then shows what is inside.
+struct SharingGate<Inside: View>: View {
+    let title: String
+    let onClose: () -> Void
+    @ViewBuilder let inside: () -> Inside
+    @EnvironmentObject private var sharing: SharingStore
+    @EnvironmentObject private var accounts: AccountStore
+    @State private var joined = false
+    @State private var standing: SharingStanding?
+    @State private var problem: String?
+
+    var body: some View {
+        ZStack {
+            if !sharing.on {
+                SharePage(title: title, onClose: onClose) {
+                    SharingStop(pigeon: .nap, title: "Sharing is paused", text: "Nothing was sent. Your shot is still on your phone, so you can try again another day.")
+                } footer: { FilledAction("Done", action: onClose) }
+            } else if !joined {
+                AccountStep(onLeave: onClose) {
+                    if accounts.account?.username == nil { onClose() } else { joined = true }
+                }
+            } else {
                 switch standing {
-                case .new?: ShareRules { standing = .agreed } onClose: { dismiss() }
-                case .agreed?: SendPose(photo: photo, guess: guess, pair: pair) { sent = true } onAnotherTake: {
-                    onAnotherTake()
-                    dismiss()
-                } onClose: { dismiss() }
+                case .new?: ShareRules(title: title) { standing = .agreed } onClose: { onClose() }
+                case .agreed?: inside()
                 case .banned?:
-                    SharePage(title: "Add to Poses") { dismiss() } content: {
+                    SharePage(title: title, onClose: onClose) {
                         SharingStop(pigeon: .down, title: "You can’t share anymore", text: "Something you shared broke the community rules. You can still copy poses and take photos. If you think we got it wrong, tell us.", showsContact: true)
-                    } footer: { FilledAction("Done") { dismiss() } }
+                    } footer: { FilledAction("Done", action: onClose) }
                 case nil:
-                    SharePage(title: "Add to Poses") { dismiss() } content: {
+                    SharePage(title: title, onClose: onClose) {
                         if let problem { Text(problem).font(.poser(17)) } else { ProgressView().frame(maxWidth: .infinity).padding(.top, 120) }
                     } footer: { if problem != nil { FilledAction("Try again") { Task { await check() } } } }
                 }
@@ -208,11 +228,9 @@ struct ShareFlow: View {
         }
         .transition(.opacity)
         .animation(.poserFade, value: standing)
-        .animation(.poserFade, value: sent)
         .animation(.poserFade, value: sharing.on)
         .animation(.poserFade, value: joined)
         .animation(.poserFade, value: problem)
-        .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .onAppear { if accounts.account?.username != nil { joined = true } }
         .task(id: joined) { if joined { await check() } }
     }
@@ -220,6 +238,27 @@ struct ShareFlow: View {
     private func check() async {
         problem = nil
         do { standing = try await sharing.standing() } catch { problem = SharingError.message(for: error) }
+    }
+}
+
+/// What the phone found in a photo that wasn't sent.
+struct BlockedPhoto: View {
+    let kind: ContentFilter.Kind
+    @State private var showsRules = false
+
+    private var found: String {
+        switch kind {
+        case .nudity: "nudity"
+        case .hate: "a hate symbol"
+        case .violence: "violence or a weapon"
+        }
+    }
+
+    var body: some View {
+        SharingStop(pigeon: .down, title: "This photo can’t be shared",
+                    text: "It looks like it shows \(found). Nothing was sent, and the shot is still on your phone. If you think we got it wrong, tell us.", showsContact: true)
+        TextAction("Read the community rules") { showsRules = true }
+            .sheet(isPresented: $showsRules) { NavigationStack { SharingTextPage(text: .rules) } }
     }
 }
 
@@ -239,6 +278,7 @@ private struct AccountStep: View {
 }
 
 private struct ShareRules: View {
+    let title: String
     let onAgree: () -> Void
     let onClose: () -> Void
     @EnvironmentObject private var sharing: SharingStore
@@ -250,7 +290,7 @@ private struct ShareRules: View {
 
     var body: some View {
         if isTooYoung {
-            SharePage(title: "Add to Poses", onClose: onClose) {
+            SharePage(title: title, onClose: onClose) {
                 SharingStop(pigeon: .chick, title: "Sharing is for adults", text: "You have to be 18 or older to share a pose. You can still copy any pose, and your shots stay on your phone.")
             } footer: { FilledAction("Done", action: onClose) }
         } else { rules }
@@ -266,7 +306,7 @@ private struct ShareRules: View {
             rule("No nudity, hate or violence")
         } footer: {
             AccountProblem(text: problem)
-            SmallText("A person looks at every photo before anyone sees it. By agreeing you accept the terms and community rules.")
+            SmallText("A person looks at every photo before it goes in Poses. Photos you send to a friend are only checked by your phone. By agreeing you accept the terms and community rules.")
                 .multilineTextAlignment(.center)
             HStack(spacing: 22) {
                 TextAction("Terms", size: 15) { reading = .terms }
@@ -343,7 +383,6 @@ private struct SendPose: View {
     @State private var reading: ShareReading?
     /// What the phone found in the photo, so it wasn't sent.
     @State private var blocked: ContentFilter.Kind?
-    @State private var showsRules = false
 
     init(photo: UIImage, guess: String?, pair: [Body3D]?, onSent: @escaping () -> Void, onAnotherTake: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.photo = photo
@@ -392,17 +431,7 @@ private struct SendPose: View {
     }
 
     private func stopped(_ kind: ContentFilter.Kind) -> some View {
-        let found = switch kind {
-        case .nudity: "nudity"
-        case .hate: "a hate symbol"
-        case .violence: "violence or a weapon"
-        }
-        return SharePage(title: "Add to Poses", onClose: onClose) {
-            SharingStop(pigeon: .down, title: "This photo can’t be shared",
-                        text: "It looks like it shows \(found). Nothing was sent, and the shot is still on your phone. If you think we got it wrong, tell us.", showsContact: true)
-            TextAction("Read the community rules") { showsRules = true }
-        } footer: { FilledAction("Pick another take", action: onAnotherTake) }
-        .sheet(isPresented: $showsRules) { NavigationStack { SharingTextPage(text: .rules) } }
+        SharePage(title: "Add to Poses", onClose: onClose) { BlockedPhoto(kind: kind) } footer: { FilledAction("Pick another take", action: onAnotherTake) }
     }
 
     @ViewBuilder private var card: some View {
@@ -1073,11 +1102,13 @@ enum SharingText: String, Identifiable {
             No nudity or sexual photos, hate, bullying, violence, weapons or drugs. Nothing that shows an address, a license plate or anything else private.
 
             Software looks for things like nudity first, and then a person checks every photo before it’s added. We remove photos that break these rules, and people who keep breaking them can’t share anymore.
+
+            The same rules go for photos you send to a friend. Nobody else sees those, unless your friend reports one.
             """
         case .terms: """
             You have to be 18 or older to share a pose.
 
-            You keep the rights to your photos. When you share one, you let Poser store it, show it to people using the app, and let them use it as a guide for their own photos. That ends when you remove it.
+            You keep the rights to your photos. When you share one, you let Poser store it, show it to people using the app, and let them use it as a guide for their own photos. That ends when you remove it. A photo you send to a friend is only shown to them, until one of you deletes it.
 
             You’re responsible for having the right to share a photo and a yes from everyone in it.
 
@@ -1087,6 +1118,8 @@ enum SharingText: String, Identifiable {
             """
         case .reporting: """
             Hold a photo in Poses and tap Report. While the camera is open, tap the small sticker at the top and then Report. You don’t need an account, and nobody finds out who reported it.
+
+            To report a photo a friend sent you, open it in Friends and tap Report. It’s taken away from both of you and we get a copy.
 
             If you’re in the photo and didn’t say yes to it, choose “I’m in this photo”. It’s hidden from everyone right away while we check.
 

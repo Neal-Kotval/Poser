@@ -1557,6 +1557,7 @@ private struct PoserSettings: View {
     @EnvironmentObject private var likes: ReferenceLikeStore
     @EnvironmentObject private var accounts: AccountStore
     @EnvironmentObject private var sharing: SharingStore
+    @EnvironmentObject private var friends: FriendStore
     @AppStorage("poser.appearance") private var appearance = "system"
     @AppStorage("poser.autoSave") private var autoSave = false
     @AppStorage("poser.recentSearches") private var recent = Data()
@@ -1582,6 +1583,9 @@ private struct PoserSettings: View {
                     if let account = accounts.account {
                         NavigationLink { AccountSettings() } label: {
                             SettingsLink(account.username.map { "@\($0)" } ?? account.email ?? account.method.title)
+                        }
+                        if sharing.on {
+                            NavigationLink { FriendsLink() } label: { SettingsLink("Friends", value: friends.asking.isEmpty ? nil : "\(friends.asking.count) new") }
                         }
                         Button { leaving = true } label: {
                             SettingsRow { Text("Log out"); Spacer() }
@@ -1639,7 +1643,7 @@ private struct PoserSettings: View {
                 }
                 NavigationLink {
                     SettingsText(title: "Privacy policy",
-                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. If you share a link to Poser, it opens that page to get the photo. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. Making one doesn’t upload your photos. Each account has its own shots, saved poses, stickers and profile on this phone, hidden while it’s logged out. Delete everything only removes what you can see, so log in to an account first to remove its photos. You can delete your account in Settings, and its photos stay on this phone." : "")\(sharing.on ? " Photos you add to Poses are stored there too, without where they were taken, and shown to everyone once they have been checked, first by software running on GitHub, which doesn’t keep them, and then by a person. Before you share, Apple asks if we can know whether you’re 18 or older. We don’t get your birthday or store the answer. You can remove them any time, and deleting your account removes them all. If you report a photo, we keep what you write so we can handle it." : "")")
+                                 text: "Poser keeps your shots, saved poses, favorite places, profile and recent searches on this phone. It uses the camera to help you line up a pose, and processes photos on your device. Photo Library access is used when you choose a photo or save one to Photos. If you share a link to Poser, it opens that page to get the photo. When you share, you choose where your image goes. You can remove Poser’s local data in Settings.\(accounts.offered ? " If you make an account, your email, name and username are stored online with Firebase, a Google service. Making one doesn’t upload your photos. Each account has its own shots, saved poses, stickers and profile on this phone, hidden while it’s logged out. Delete everything only removes what you can see, so log in to an account first to remove its photos. You can delete your account in Settings, and its photos stay on this phone." : "")\(sharing.on ? " Photos you add to Poses are stored there too, without where they were taken, and shown to everyone once they have been checked, first by software running on GitHub, which doesn’t keep them, and then by a person. Before you share, Apple asks if we can know whether you’re 18 or older. We don’t get your birthday or store the answer. You can remove them any time, and deleting your account removes them all. Photos you send to a friend are stored there as well, and only the two of you can see them unless your friend reports one. If you report a photo, we keep what you write so we can handle it." : "")")
                 } label: { SettingsLink("Privacy policy") }
                 NavigationLink { SettingsText(title: "Licenses", text: Self.licenses) } label: { SettingsLink("Licenses") }
 

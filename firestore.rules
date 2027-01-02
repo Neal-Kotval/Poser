@@ -124,12 +124,83 @@ service cloud.firestore {
       allow delete: if isReviewer() || sent(id);
     }
 
+    // Friends, and photos sent to one of them. See `Poser/FirebaseFriends.swift`.
+
+    function mayShare() {
+      return request.auth != null && sharingIsOn() && !exists(at('bans', request.auth.uid)) && exists(at('sharers', request.auth.uid));
+    }
+    function pairOf(a, b) { return a < b ? a + '_' + b : b + '_' + a; }
+
+    // One for each two people, named after both. Whoever blocks becomes its only member, so the other can't see it or ask again.
+    match /friendships/{id} {
+      function me() { return request.auth.uid; }
+      function other() { return request.resource.data.members[0] == me() ? request.resource.data.members[1] : request.resource.data.members[0]; }
+      function myName() { return get(user(me())).data.username; }
+
+      allow read, delete: if request.auth != null && me() in resource.data.members;
+      allow create: if mayShare()
+        && request.resource.data.keys().hasOnly(['members', 'from', 'names', 'status', 'createdAt'])
+        && request.resource.data.members is list && request.resource.data.members.size() == 2
+        && me() in request.resource.data.members && other() != me()
+        && id == pairOf(me(), other())
+        && request.resource.data.from == me() && request.resource.data.status == 'asked'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.names.keys().hasOnly(request.resource.data.members)
+        && request.resource.data.names[me()] == myName()
+        && get(claim(request.resource.data.names[other()])).data.uid == other();
+      // Only the one who was asked can say yes.
+      allow update: if mayShare() && me() in resource.data.members && resource.data.from != me()
+        && resource.data.status == 'asked' && request.resource.data.status == 'friends' && changesOnly(['status']);
+      allow update: if request.auth != null && me() in resource.data.members
+        && changesOnly(['status', 'from', 'members']) && request.resource.data.status == 'blocked'
+        && request.resource.data.from == me() && request.resource.data.members == [me()];
+      allow update: if request.auth != null && me() in resource.data.members && changesOnly(['names'])
+        && request.resource.data.names.diff(resource.data.names).affectedKeys().hasOnly([me()])
+        && request.resource.data.names[me()] == myName();
+    }
+
+    // Only the two of them can see these, and either can delete one. No reviewer can, unless it is reported.
+    match /sends/{id} {
+      function isMine() { return request.auth != null && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid); }
+
+      allow read, delete: if isMine();
+      allow create: if mayShare()
+        && id.matches('^[0-9A-F-]{36}$')
+        && request.resource.data.keys().hasOnly(['from', 'to', 'createdAt'])
+        && request.resource.data.from == request.auth.uid && request.resource.data.to is string
+        && request.resource.data.createdAt == request.time
+        && get(at('friendships', pairOf(request.auth.uid, request.resource.data.to))).data.status == 'friends'
+        && existsAfter(at('sentPhotos', id));
+    }
+
+    match /sentPhotos/{id} {
+      function isTheirs() { return request.auth != null && request.auth.uid in [get(at('sends', id)).data.from, get(at('sends', id)).data.to]; }
+
+      allow get, delete: if isTheirs();
+      allow create: if request.auth != null && !exists(at('sends', id))
+        && getAfter(at('sends', id)).data.from == request.auth.uid
+        && request.resource.data.keys().hasOnly(['jpeg'])
+        && request.resource.data.jpeg is bytes && request.resource.data.jpeg.size() < 900000;
+    }
+
+    // A copy of a reported photo, named after its report. It has to be the photo that was really sent, by the person the report names.
+    match /evidence/{report} {
+      allow get, delete: if isReviewer();
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['jpeg', 'send'])
+        && !exists(at('reports', report))
+        && get(at('sends', request.resource.data.send)).data.to == request.auth.uid
+        && get(at('sends', request.resource.data.send)).data.from == getAfter(at('reports', report)).data.sender
+        && get(at('sentPhotos', request.resource.data.send)).data.jpeg == request.resource.data.jpeg;
+    }
+
     // Anyone can report, with or without an account, and nobody else can see who did.
     match /reports/{id} {
       function short(field, most) { return !(field in request.resource.data) || (request.resource.data[field] is string && request.resource.data[field].size() <= most); }
 
       allow create: if id.matches('^[A-Z0-9]{8}$')
-        && request.resource.data.keys().hasOnly(['reason', 'author', 'pose', 'status', 'createdAt', 'name', 'email', 'intimate', 'forSomeoneElse', 'details'])
+        && request.resource.data.keys().hasOnly(['reason', 'author', 'pose', 'status', 'createdAt', 'name', 'email', 'intimate', 'forSomeoneElse', 'details', 'sender'])
+        && (!('sender' in request.resource.data) || existsAfter(at('evidence', id)))
         && request.resource.data.reason in ['inPhoto', 'myPhoto', 'minor', 'sexual', 'hate', 'other']
         && request.resource.data.status == 'open' && request.resource.data.createdAt == request.time
         && short('author', 60) && short('pose', 36) && short('name', 100) && short('email', 200) && short('details', 2000)
