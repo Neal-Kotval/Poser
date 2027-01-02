@@ -1567,7 +1567,7 @@ private struct PoserSettings: View {
     @State private var leaving = false
     @State private var problem: String?
 
-    private static let licenses = [("BodyPose-LICENSE", ""), ("Libraries-LICENSE", ""), ("OFL", "Fonts")]
+    private static let licenses = [("BodyPose-LICENSE", ""), ("ContentModel-LICENSE", ""), ("Libraries-LICENSE", ""), ("OFL", "Fonts")]
         .compactMap { name, folder in Bundle.main.url(forResource: name, withExtension: "txt", subdirectory: folder) }
         .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
         .joined(separator: "\n\n\n")
