@@ -49,6 +49,10 @@ def value(item):
         return {"booleanValue": item}
     if isinstance(item, int):
         return {"integerValue": str(item)}
+    if isinstance(item, list):
+        return {"arrayValue": {"values": [value(one) for one in item]}}
+    if isinstance(item, dict):
+        return {"mapValue": {"fields": {key: value(one) for key, one in item.items()}}}
     if isinstance(item, bytes):
         return {"bytesValue": base64.b64encode(item).decode()}
     return {"stringValue": item}
@@ -238,6 +242,125 @@ class SharingRules(unittest.TestCase):
         self.assertFalse(commit("bot", put("reports/ABCD2345", {"status": "closed"}, only=["status"])))
         self.assertTrue(commit("rev", put("reports/ABCD2345", {"status": "closed"}, only=["status"])))
         self.assertFalse(read("bot", "reports/ABCD2345"))
+
+    # Friends. Sam and Kim know each other, and Lee is someone else.
+
+    def ask(self, uid="sam", other="kim", names=None, **changes):
+        pair = sorted([uid, other])
+        fields = {"members": pair, "from": uid, "names": names or {uid: uid, other: other}, "status": "asked"}
+        return commit(uid, put(f"friendships/{'_'.join(pair)}", {**fields, **changes}, now="createdAt"))
+
+    def answer(self, uid, **fields):
+        return commit(uid, put("friendships/kim_sam", fields, only=list(fields)))
+
+    def meet(self):
+        self.assertTrue(commit(OWNER, put("usernames/kim", {"uid": "kim"}), put("users/lee", {"username": "lee"}), put("usernames/lee", {"uid": "lee"})))
+        self.assertTrue(commit("lee", put("sharers/lee", {"named": NAMED, "unnamed": UNNAMED, "version": 1}, now="agreed")))
+
+    def befriend(self):
+        self.meet()
+        self.assertTrue(self.ask())
+        self.assertTrue(self.answer("kim", status="friends"))
+
+    def mail(self, uid="sam", to="kim", pose=POSE, photo=b"jpeg", **changes):
+        return commit(uid, put(f"sends/{pose}", {"from": uid, "to": to, **changes}, now="createdAt"), put(f"sentPhotos/{pose}", {"jpeg": photo}))
+
+    def test_friends_have_to_say_yes(self):
+        self.meet()
+        self.assertFalse(self.ask(status="friends"))
+        self.assertFalse(self.ask(**{"from": "kim"}), "asking for someone else")
+        self.assertFalse(self.ask(names={"sam": "poser", "kim": "kim"}), "a made up name")
+        self.assertFalse(self.ask(names={"sam": "sam", "kim": "lee"}), "someone else's name")
+        self.assertFalse(self.ask(other="sam"))
+        self.assertFalse(self.mail(), "not friends yet")
+        self.assertTrue(self.ask())
+        self.assertFalse(self.mail(), "only asked")
+        self.assertFalse(self.answer("sam", status="friends"), "can't say yes for them")
+        self.assertFalse(self.answer("lee", status="friends"))
+        for uid, sees in (("sam", True), ("kim", True), ("lee", False), ("rev", False), (None, False)):
+            self.assertEqual(read(uid, "friendships/kim_sam"), sees, uid)
+        self.assertTrue(self.answer("kim", status="friends"))
+        self.assertTrue(self.mail())
+        self.assertTrue(self.mail("kim", "sam", OTHER))
+
+    def test_the_rules_and_bans_count_for_friends_too(self):
+        self.meet()
+        self.assertTrue(commit("sam", drop("sharers/sam")))
+        self.assertFalse(self.ask())
+        self.assertTrue(self.ask("kim", "sam"))
+        self.assertFalse(self.answer("sam", status="friends"), "hasn't agreed to the rules")
+        self.assertTrue(commit("sam", put("sharers/sam", {"named": NAMED, "unnamed": UNNAMED, "version": 1}, now="agreed")))
+        self.assertTrue(self.answer("sam", status="friends"))
+        self.assertTrue(commit("rev", put("bans/sam", {"on": True})))
+        self.assertFalse(self.mail())
+        self.assertTrue(commit(OWNER, drop("bans/sam"), put("config/sharing", {"on": False})))
+        self.assertFalse(self.mail())
+
+    def test_only_the_two_of_them_see_a_sent_photo(self):
+        self.befriend()
+        self.assertFalse(self.mail(to="lee"))
+        self.assertFalse(self.mail(photo=b"x" * 900001))
+        self.assertFalse(commit("sam", put(f"sends/{POSE}", {"from": "sam", "to": "kim"}, now="createdAt")), "no photo")
+        self.assertFalse(commit("kim", put(f"sends/{POSE}", {"from": "sam", "to": "kim"}, now="createdAt"), put(f"sentPhotos/{POSE}", {"jpeg": b"jpeg"})), "from someone else")
+        self.assertTrue(self.mail())
+        for path in (f"sends/{POSE}", f"sentPhotos/{POSE}"):
+            for uid, sees in (("sam", True), ("kim", True), ("lee", False), ("rev", False), ("bot", False), (None, False)):
+                self.assertEqual(read(uid, path), sees, f"{uid} {path}")
+        self.assertFalse(commit("sam", put(f"sentPhotos/{POSE}", {"jpeg": b"swapped"})))
+        both = [drop(f"sends/{POSE}"), drop(f"sentPhotos/{POSE}")]
+        self.assertFalse(commit("lee", *both))
+        self.assertTrue(commit("kim", *both))
+        self.assertTrue(self.mail())
+        self.assertTrue(commit("sam", *both))
+
+    def test_lists_only_work_for_your_own(self):
+        self.befriend()
+        self.assertTrue(self.mail())
+        def find(uid, collection, field, op, who):
+            query = {"structuredQuery": {"from": [{"collectionId": collection}], "where": {"fieldFilter": {"field": {"fieldPath": field}, "op": op, "value": value(who)}}}}
+            worked, reply = call(f"{ROOT}:runQuery", query, uid)
+            return sum("document" in row for row in reply) if worked else None
+        self.assertEqual(find("kim", "sends", "to", "EQUAL", "kim"), 1)
+        self.assertEqual(find("sam", "sends", "from", "EQUAL", "sam"), 1)
+        self.assertEqual(find("sam", "friendships", "members", "ARRAY_CONTAINS", "sam"), 1)
+        self.assertIsNone(find("lee", "sends", "to", "EQUAL", "kim"))
+        self.assertIsNone(find("lee", "friendships", "members", "ARRAY_CONTAINS", "sam"))
+
+    def test_blocking_ends_it_and_stays_secret(self):
+        self.befriend()
+        self.assertFalse(self.answer("lee", status="blocked", **{"from": "lee"}, members=["lee"]))
+        self.assertFalse(self.answer("kim", status="blocked", **{"from": "sam"}, members=["sam"]), "blocking for someone else")
+        self.assertTrue(self.answer("kim", status="blocked", **{"from": "kim"}, members=["kim"]))
+        self.assertFalse(self.mail())
+        self.assertFalse(self.ask())
+        self.assertFalse(read("sam", "friendships/kim_sam"))
+        self.assertFalse(commit("sam", drop("friendships/kim_sam")))
+        self.assertTrue(commit("kim", drop("friendships/kim_sam")))
+        self.assertTrue(self.ask())
+
+    def test_a_new_username_reaches_friends(self):
+        self.befriend()
+        self.assertFalse(self.answer("sam", names={"sam": "samuel", "kim": "kim"}), "not theirs yet")
+        self.assertTrue(commit(OWNER, put("users/sam", {"username": "samuel"})))
+        self.assertFalse(self.answer("sam", names={"sam": "samuel", "kim": "x"}))
+        self.assertTrue(self.answer("sam", names={"sam": "samuel", "kim": "kim"}))
+
+    def test_a_reported_photo_reaches_reviewers_as_it_was_sent(self):
+        self.befriend()
+        self.assertTrue(self.mail(photo=b"p" * 800000))
+        def tell(uid="kim", photo=b"p" * 800000, sender="sam", evidence=True):
+            report = put("reports/ABCD2345", {"reason": "sexual", "status": "open", "sender": sender}, now="createdAt")
+            return commit(uid, report, *([put("evidence/ABCD2345", {"jpeg": photo, "send": POSE})] if evidence else []), drop(f"sends/{POSE}"), drop(f"sentPhotos/{POSE}"))
+        self.assertFalse(tell(photo=b"fake"), "not what was sent")
+        self.assertFalse(tell(sender="lee"), "blaming someone else")
+        self.assertFalse(tell(uid="lee"))
+        self.assertFalse(tell(evidence=False))
+        self.assertTrue(tell())
+        self.assertTrue(read("rev", "evidence/ABCD2345"))
+        for uid in ("sam", "kim", "lee", None):
+            self.assertFalse(read(uid, "evidence/ABCD2345"))
+        self.assertFalse(read("sam", f"sends/{POSE}"), "looks like it was deleted")
+        self.assertTrue(commit("rev", drop("evidence/ABCD2345"), put("bans/sam", {"on": True}), put("reports/ABCD2345", {"status": "closed"}, only=["status"])))
 
     def test_nobody_can_make_themselves_a_reviewer(self):
         self.assertFalse(commit("sam", put("robots/sam", {"on": True})))

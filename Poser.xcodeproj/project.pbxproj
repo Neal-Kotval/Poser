@@ -34,6 +34,9 @@
 		D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B72 /* PagePaper.swift */; };
 		D1E2F3A4B5C6071829304BA1 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */; };
 		C0F11E7A2B3C4D5E6F708103 /* ContentFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F11E7A2B3C4D5E6F708104 /* ContentFilter.swift */; };
+		F12E4D5A2B3C4D5E6F708103 /* Friends.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12E4D5A2B3C4D5E6F708104 /* Friends.swift */; };
+		F12E4D5A2B3C4D5E6F708113 /* FirebaseFriends.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12E4D5A2B3C4D5E6F708114 /* FirebaseFriends.swift */; };
+		F12E4D5A2B3C4D5E6F708123 /* FriendsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12E4D5A2B3C4D5E6F708124 /* FriendsView.swift */; };
 		D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */; };
 		D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C282 /* AccountView.swift */; };
 		D1E2F3A4B5C607182930C181 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C182 /* Account.swift */; };
@@ -61,6 +64,7 @@
 		D1E2F3A4B5C607182930C381 /* AccountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930C382 /* AccountTests.swift */; };
 		D1E2F3A4B5C607182930D381 /* BoardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C607182930D382 /* BoardTests.swift */; };
 		5A4E0C1D2B3A495867700011 /* SharingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0C1D2B3A495867700012 /* SharingTests.swift */; };
+		F12E4D5A2B3C4D5E6F708133 /* FriendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12E4D5A2B3C4D5E6F708134 /* FriendTests.swift */; };
 		5A0C1E7B2D4F6A8B9C0D1E18 /* ReferenceSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */; };
 		FBA5E0C1D2B3A49586770010 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770020 /* FirebaseAuth */; };
 		FBA5E0C1D2B3A49586770011 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = FBA5E0C1D2B3A49586770021 /* FirebaseCore */; };
@@ -131,6 +135,9 @@
 		D1E2F3A4B5C6071829304B72 /* PagePaper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PagePaper.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		C0F11E7A2B3C4D5E6F708104 /* ContentFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentFilter.swift; sourceTree = "<group>"; };
+		F12E4D5A2B3C4D5E6F708104 /* Friends.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Friends.swift; sourceTree = "<group>"; };
+		F12E4D5A2B3C4D5E6F708114 /* FirebaseFriends.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseFriends.swift; sourceTree = "<group>"; };
+		F12E4D5A2B3C4D5E6F708124 /* FriendsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FriendsView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilePicture.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C282 /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930C182 /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
@@ -173,6 +180,7 @@
 		D1E2F3A4B5C607182930C382 /* AccountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountTests.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C607182930D382 /* BoardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardTests.swift; sourceTree = "<group>"; };
 		5A4E0C1D2B3A495867700012 /* SharingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingTests.swift; sourceTree = "<group>"; };
+		F12E4D5A2B3C4D5E6F708134 /* FriendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FriendTests.swift; sourceTree = "<group>"; };
 		5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceSearchTests.swift; sourceTree = "<group>"; };
 		FBA5E0C1D2B3A49586770002 /* FirebaseAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseAccounts.swift; sourceTree = "<group>"; };
 		5A4E0C1D2B3A495867700006 /* SharingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingView.swift; sourceTree = "<group>"; };
@@ -234,6 +242,7 @@
 				D1E2F3A4B5C607182930C382 /* AccountTests.swift */,
 				D1E2F3A4B5C607182930D382 /* BoardTests.swift */,
 				5A4E0C1D2B3A495867700012 /* SharingTests.swift */,
+				F12E4D5A2B3C4D5E6F708134 /* FriendTests.swift */,
 				5A0C1E7B2D4F6A8B9C0D1E17 /* ReferenceSearchTests.swift */,
 			);
 			path = PoserTests;
@@ -262,6 +271,9 @@
 				D1E2F3A4B5C6071829304B72 /* PagePaper.swift */,
 				D1E2F3A4B5C6071829304BA2 /* ShareSheet.swift */,
 				C0F11E7A2B3C4D5E6F708104 /* ContentFilter.swift */,
+				F12E4D5A2B3C4D5E6F708104 /* Friends.swift */,
+				F12E4D5A2B3C4D5E6F708114 /* FirebaseFriends.swift */,
+				F12E4D5A2B3C4D5E6F708124 /* FriendsView.swift */,
 				D1E2F3A4B5C6071829304B82 /* ProfilePicture.swift */,
 				D1E2F3A4B5C607182930C282 /* AccountView.swift */,
 				D1E2F3A4B5C607182930C182 /* Account.swift */,
@@ -452,6 +464,7 @@
 				D1E2F3A4B5C607182930C381 /* AccountTests.swift in Sources */,
 				D1E2F3A4B5C607182930D381 /* BoardTests.swift in Sources */,
 				5A4E0C1D2B3A495867700011 /* SharingTests.swift in Sources */,
+				F12E4D5A2B3C4D5E6F708133 /* FriendTests.swift in Sources */,
 				5A0C1E7B2D4F6A8B9C0D1E18 /* ReferenceSearchTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -473,6 +486,9 @@
 				D1E2F3A4B5C6071829304B71 /* PagePaper.swift in Sources */,
 				D1E2F3A4B5C6071829304BA1 /* ShareSheet.swift in Sources */,
 				C0F11E7A2B3C4D5E6F708103 /* ContentFilter.swift in Sources */,
+				F12E4D5A2B3C4D5E6F708103 /* Friends.swift in Sources */,
+				F12E4D5A2B3C4D5E6F708113 /* FirebaseFriends.swift in Sources */,
+				F12E4D5A2B3C4D5E6F708123 /* FriendsView.swift in Sources */,
 				D1E2F3A4B5C6071829304B81 /* ProfilePicture.swift in Sources */,
 				D1E2F3A4B5C607182930C281 /* AccountView.swift in Sources */,
 				D1E2F3A4B5C607182930C181 /* Account.swift in Sources */,

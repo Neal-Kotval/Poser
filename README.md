@@ -8,6 +8,7 @@ Photos and coaching stay on the phone, except poses someone chooses to share. Sa
 
 **Shared poses:** people can add one of their shots to Poses. It is off until `config/sharing` in Firestore has `on` set to `true` and a `contact` email, and turning it off hides everything about it right away. Nothing is public until a reviewer adds it on `web/review.html`, and `web/report.html` lets people without the app report a photo. The app side is `Poser/Sharing.swift`, `Poser/FirebaseSharing.swift` and `Poser/SharingView.swift`, and `firestore.rules` decides who can do what.
 
+- **Friends:** someone can send a shot to one friend (`Poser/Friends.swift`, `Poser/FirebaseFriends.swift`, `Poser/FriendsView.swift`). The same switch, 18+ rules, bans and phone check apply. Only the two of them can open the photo. If whoever got it reports it, both lose it and a copy goes to the review page.
 - **Picking this up?** [Where it stands, what was decided and what goes wrong](docs/sharing-handoff.md).
 - **Set it up:** the rules, index and pages are live at https://poser-d7d98.web.app/review and https://poser-d7d98.web.app/report. After changing them, run `firebase deploy --only firestore,hosting --project poser-d7d98`. To let someone review, add a document to `reviewers` named after their account ID, which the review page shows after they log in.
 - **Check on the phone:** nudity, hate and violence are blocked before a photo is sent. [How it works and how well](docs/content-filter.md).

@@ -56,6 +56,7 @@ Duo poses have `duo` (`tall` or `wide`) on the submission and pose, and `pair` w
 - A person approves every photo. The automatic check only flags, or turns away clear nudity. Since December 30 the phone also blocks clear nudity, hate and violence before sending ([details](content-filter.md)).
 - One "I'm in this photo" report from the app hides the photo right away. A web report can't, because it only describes the photo.
 - The name shows when you hold a card, never under it. No likes, comments or followers.
+- Friends have to say yes before anyone can send them a photo (January 1, 2027). People are found by their exact username, and nobody is told when they are blocked. Ending a friendship deletes the photos they sent each other. No reviewer sees a private photo unless whoever got it reports it, so only the phone checks those before they are sent.
 - No lawyer. This is four college students, so only suggest things that are free or a few dollars and that four people can keep up with.
 - The Pinterest photos came out of the app on December 30, 2026.
 

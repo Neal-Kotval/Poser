@@ -203,6 +203,7 @@ struct HomeView: View {
     @StateObject private var bookmarks = Belongings.shared.bookmarks
     @StateObject private var accounts = Belongings.shared.accounts
     @StateObject private var sharing = Belongings.shared.sharing
+    @StateObject private var friends = Belongings.shared.friends
 
     @AppStorage("poser.onboarding") private var intro: Intro = .welcome
     @AppStorage("poser.sawWelcome") private var sawWelcome = false
@@ -244,6 +245,7 @@ struct HomeView: View {
     @State private var reported: SharedPose?
     @State private var sharer: Sharer?
     @State private var showingShared = false
+    @State private var showingFriends = false
     @State private var notice: Notice?
     @State private var deletionNotice: UUID?
     @State private var error: String?
@@ -488,6 +490,12 @@ struct HomeView: View {
             }
         }
         .fullScreenCover(isPresented: $showingShared, onDismiss: { newsAbout = nil }) { SharedPoses(symbol: "close", opened: newsAbout) { showingShared = false } }
+        .fullScreenCover(isPresented: $showingFriends) { FriendsPage(symbol: "close") { showingFriends = false } }
+        .onChange(of: friends.news) { _, news in
+            guard let news, sharing.on else { return }
+            friends.news = nil
+            notice = Notice(title: news, actionTitle: "View") { showingFriends = true }
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
             sharing.arrive()
@@ -530,6 +538,7 @@ struct HomeView: View {
         .environmentObject(bookmarks)
         .environmentObject(accounts)
         .environmentObject(sharing)
+        .environmentObject(friends)
         .task(configureDemo)
         .task {
             // The first camera opened after a launch should not have to wait for the newest imports.
@@ -2633,7 +2642,7 @@ struct HomeView: View {
     }
 
     private var canImportShared: Bool {
-        !sharedPhotos.isEmpty && !importBusy && !isOnboarding && !choosingPhotos && !showingReview && !showingProfile && !showingShared
+        !sharedPhotos.isEmpty && !importBusy && !isOnboarding && !choosingPhotos && !showingReview && !showingProfile && !showingShared && !showingFriends
             && launch == nil && permission == nil && openedShot == nil && peeledShot == nil && reported == nil && sharer == nil
     }
 
@@ -2643,6 +2652,7 @@ struct HomeView: View {
         openedShot = nil
         sharer = nil
         showingShared = false
+        showingFriends = false
         if showingReview { closeReview() }
         if let launch {
             if launch.handsOver, !handedOver { withoutSlide { self.launch = nil } } else { cameraInterruptions += 1 }

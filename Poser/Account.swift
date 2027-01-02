@@ -153,6 +153,7 @@ enum Password {
         guard let account, name != account.name || username != account.username else { return }
         self.account = try await live().save(name: name, username: username)
         await belongings?.sharing.fixNames()
+        await belongings?.friends.fixNames(to: username)
     }
 
     func resetPassword(email: String) async throws { try await live().resetPassword(email: email) }

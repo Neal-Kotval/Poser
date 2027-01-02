@@ -11,7 +11,7 @@ import FirebaseFirestore
     private static let most = 100
 
     private let auth: Auth
-    private let database: Firestore
+    let database: Firestore
 
     convenience init?() {
         guard FirebaseAccounts.connect() else { return nil }
@@ -23,9 +23,9 @@ import FirebaseFirestore
         self.database = database
     }
 
-    private func document(_ collection: String, _ id: String) -> DocumentReference { database.collection(collection).document(id) }
+    func document(_ collection: String, _ id: String) -> DocumentReference { database.collection(collection).document(id) }
 
-    private func me() throws -> String {
+    func me() throws -> String {
         guard let id = auth.currentUser?.uid else { throw SharingError.unknown }
         return id
     }
@@ -54,7 +54,7 @@ import FirebaseFirestore
         listen(to: database.collection("submissions").whereField("uid", isEqualTo: account), Self.submission) { $0.sorted { $0.createdAt > $1.createdAt } }
     }
 
-    private func listen<Item>(to query: Query, _ read: @escaping (String, [String: Any]) -> Item?,
+    func listen<Item>(to query: Query, _ read: @escaping (String, [String: Any]) -> Item?,
                               then arrange: @escaping ([Item]) -> [Item] = { $0 }) -> AsyncStream<[Item]> {
         AsyncStream { stream in
             let listener = query.addSnapshotListener { snapshot, _ in
@@ -146,6 +146,7 @@ import FirebaseFirestore
     /// Everything this person shared, for when they delete their account.
     func removeEverything() async throws {
         let id = try me()
+        try await removeFriends()
         try await reporting {
             for entry in try await database.collection("submissions").whereField("uid", isEqualTo: id).getDocuments(source: .server).documents {
                 try await remove(entry.documentID)
@@ -178,7 +179,7 @@ import FirebaseFirestore
     }
 
     /// A transaction fails without a connection. A plain write would wait for one without ever saying so.
-    private func write(_ work: @escaping (Transaction) throws -> Void) async throws {
+    func write(_ work: @escaping (Transaction) throws -> Void) async throws {
         try await reporting {
             _ = try await database.runTransaction { transaction, failure in
                 do { try work(transaction) } catch { failure?.pointee = error as NSError }
@@ -187,7 +188,7 @@ import FirebaseFirestore
         }
     }
 
-    private func reporting<Result>(_ work: () async throws -> Result) async throws -> Result {
+    func reporting<Result>(_ work: () async throws -> Result) async throws -> Result {
         do { return try await work() } catch let error as SharingError { throw error } catch {
             let error = error as NSError
             throw error.domain == FirestoreErrorDomain && error.code == FirestoreErrorCode.unavailable.rawValue ? SharingError.offline : SharingError.unknown

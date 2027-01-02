@@ -75,8 +75,8 @@
     return button;
   }
 
-  async function picture(id) {
-    const photo = (await db.getDoc(at("photos", id))).data()?.jpeg;
+  async function picture(id, from = "photos") {
+    const photo = (await db.getDoc(at(from, id))).data()?.jpeg;
     if (!photo) return make("p", "The photo is gone.", { className: "soft" });
     const url = URL.createObjectURL(new Blob([photo.toUint8Array()], { type: "image/jpeg" }));
     urls.push(url);
@@ -192,7 +192,27 @@
     return card;
   }
 
+  // A photo one friend sent another. Only the copy that came with the report can be seen here.
+  async function friendReportCard(entry) {
+    const data = entry.data(), card = make("article"), side = make("div"), row = make("div", null, { className: "actions" });
+    side.append(make("p", reasons[data.reason], { style: "font-weight:600" }), make("p", "Sent privately to whoever reported it, and already gone for both of them."),
+      make("p", `Report ${entry.id}, sent ${data.createdAt.toDate().toLocaleString()}`, { className: "soft" }));
+    const settle = banning => async () => {
+      if (!confirm(banning ? "Delete our copy and stop whoever sent it from sharing?" : "Delete our copy and close this report?")) return;
+      const batch = db.writeBatch(store);
+      if (banning) ban(batch, data.sender);
+      batch.delete(at("evidence", entry.id));
+      close(batch, entry.id, banning ? "banned" : "closed");
+      await batch.commit();
+    };
+    row.append(action("Close report", "", settle(false)), action("Delete and ban", "red", settle(true)));
+    side.append(row);
+    card.append(await picture(entry.id, "evidence"), side);
+    return card;
+  }
+
   async function reportCard(entry) {
+    if (entry.data().sender) return friendReportCard(entry);
     const data = entry.data(), card = make("article"), side = make("div");
     const due = data.createdAt.toMillis() + 48 * 3600e3, hours = Math.floor((due - Date.now()) / 3600e3);
     const sent = data.pose ? (await db.getDoc(at("submissions", data.pose))).data() : null;
