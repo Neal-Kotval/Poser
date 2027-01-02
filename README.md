@@ -73,6 +73,7 @@ python3 -m unittest discover -s Tests -p 'test_*.py'
 
 ## More docs
 
+- [Team test](docs/team-test.md): how the four of us try sharing and friends before anyone else
 - [Picking up shared poses](docs/sharing-handoff.md): what is unfinished and what to do next
 - [Live coaching](docs/live-coaching.md): how tips are chosen, measured results, and what to do next
 - [How the photo advice works](docs/photo-advice.md): the model, measured results, limits, and what was tried and dropped
